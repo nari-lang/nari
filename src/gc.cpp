@@ -239,6 +239,9 @@ size_t GarbageCollector::sweep() {
             continue;
         }
         HeapHeader *g = objs[i];
+        if (i + 8 < total) {
+            NARI_PREFETCH(objs[i + 8]);
+        }
         if (fl & kGcFlagMarked) {
             g->gc_index = live_count;
             g->gc_marked = false;
@@ -266,14 +269,16 @@ size_t GarbageCollector::sweep() {
             }
             case ValueTag::String: {
                 auto *sobj = static_cast<StringObj *>(g);
-                if (NARI_LIKELY(memory_limit == 0 && recycled_strings.size() < 32768 && sobj->s.capacity() <= 256)) {
+                const size_t cap = sobj->s.capacity();
+                auto &bucket = (cap > 22) ? recycled_strings_heap : recycled_strings;
+                if (NARI_LIKELY(memory_limit == 0 && bucket.size() < 32768 && cap <= 256)) {
                     if (NARI_UNLIKELY(sobj->field_id != UINT32_MAX || sobj->cached_shape != nullptr)) {
                         sobj->invalidate_field_cache();
                     }
                     sobj->immutable = false;
                     sobj->gc_marked = false;
                     sobj->gc_tracked = false;
-                    recycled_strings.push_back(sobj);
+                    bucket.push_back(sobj);
                 } else {
                     delete sobj;
                 }

@@ -356,8 +356,33 @@ Value ScriptRuntime::make_variant_value(uint16_t desc_id, const Value *args, siz
     ex.variant_kind = desc->payload_kind;
     ex.lazy_payload = payload;
     // Tag fields stay out of the field table, access goes through the variant helpers.
-    for (const auto &[mname, mfn] : desc->methods) {
-        o->set_field(mname, mfn);
+    if (!desc->methods.empty()) {
+        if (NARI_UNLIKELY(desc->cached_shape == nullptr)) {
+            const ObjectShape *sh = object_shape_registry().empty_shape();
+            desc->cached_method_vals.clear();
+            desc->cached_method_vals.reserve(desc->methods.size());
+            for (const auto &[mname, mfn] : desc->methods) {
+                uint32_t fid = intern_field(mname);
+                uint32_t existing = sh->slot_of(fid);
+                if (existing != ObjectShape::NoSlot) {
+                    desc->cached_method_vals[existing] = mfn;
+                } else {
+                    sh = object_shape_registry().extend(sh, fid);
+                    desc->cached_method_vals.push_back(mfn);
+                }
+            }
+            desc->cached_shape = sh;
+        }
+        const size_t n = desc->cached_method_vals.size();
+        o->shape = desc->cached_shape;
+        o->shape_version++;
+        if (o->inline_fields_active && n > ObjectObj::kInlineFieldCap) {
+            o->detach_inline_fields_for_grow(n);
+        } else if (!o->inline_fields_active && o->fields.capacity() < n) {
+            o->fields.reserve(n);
+        }
+        std::memcpy(o->fields.storage_begin, desc->cached_method_vals.data(), n * sizeof(Value));
+        o->fields.storage_end = o->fields.storage_begin + n;
     }
     return obj;
 }

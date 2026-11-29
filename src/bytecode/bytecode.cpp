@@ -110,6 +110,9 @@ VM::VM(int argc, char **argv, bool enable_jit)
     };
 
     register_all_builtins();
+    make_object_ic_data = make_object_ic;
+    aot_shutdown_flag = reinterpret_cast<const uint8_t *>(&Runtime::g_shutdown_requested);
+    aot_gc_trigger = reinterpret_cast<const uint8_t *>(GarbageCollector::instance().trigger_collection_ptr());
 
 #ifndef DISABLE_JIT
     if (enable_jit) {

@@ -159,6 +159,8 @@ struct ObjectDict {
     };
     std::vector<Bucket> buckets;
     uint32_t mask = 0;
+    mutable uint32_t last_fid = kEmpty;
+    mutable uint32_t last_slot = kEmpty;
     std::vector<Value> values;
     std::vector<uint32_t> key_fids;
 
@@ -191,6 +193,9 @@ struct ObjectDict {
     }
 
     NARI_ALWAYS_INLINE uint32_t find_slot(uint32_t fid) const noexcept {
+        if (NARI_LIKELY(fid == last_fid && last_slot != kEmpty)) {
+            return last_slot;
+        }
         if (NARI_UNLIKELY(buckets.empty())) {
             return kEmpty;
         }
@@ -200,6 +205,8 @@ struct ObjectDict {
         for (;;) {
             const uint32_t bf = b[idx].fid;
             if (bf == fid) {
+                last_fid = fid;
+                last_slot = b[idx].slot;
                 return b[idx].slot;
             }
             if (bf == kEmpty) {
@@ -210,6 +217,10 @@ struct ObjectDict {
     }
 
     bool set_by_id(uint32_t fid, Value val) {
+        if (NARI_LIKELY(fid == last_fid && last_slot != kEmpty)) {
+            values[last_slot] = std::move(val);
+            return false;
+        }
         if (NARI_UNLIKELY(buckets.empty())) {
             init_capacity(16);
         } else if (NARI_UNLIKELY((values.size() + 1) * 10 >= buckets.size() * 7)) {
@@ -221,6 +232,8 @@ struct ObjectDict {
         for (;;) {
             const uint32_t bf = b[idx].fid;
             if (bf == fid) {
+                last_fid = fid;
+                last_slot = b[idx].slot;
                 values[b[idx].slot] = std::move(val);
                 return false;
             }
@@ -229,6 +242,8 @@ struct ObjectDict {
                 b[idx] = Bucket{fid, slot};
                 values.push_back(std::move(val));
                 key_fids.push_back(fid);
+                last_fid = fid;
+                last_slot = slot;
                 return true;
             }
             idx = (idx + 1) & m;
@@ -239,6 +254,8 @@ struct ObjectDict {
         for (Bucket &b : buckets) {
             b.fid = kEmpty;
         }
+        last_fid = kEmpty;
+        last_slot = kEmpty;
         values.clear();
         key_fids.clear();
     }
@@ -438,6 +455,57 @@ bool ObjectObj::has_field_by_id(uint32_t fid) const noexcept {
         return dict->find_slot(fid) != ObjectDict::kEmpty;
     }
     return shape->slot_of(fid) != ObjectShape::NoSlot;
+}
+
+bool ObjectObj::dict_has_cached(StringObj *sk) const noexcept {
+    if (NARI_UNLIKELY(!dict)) {
+        return false;
+    }
+    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+    if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
+        return true;
+    }
+    const uint32_t slot = dict->find_slot(sk->field_id);
+    if (slot != ObjectDict::kEmpty) {
+        sk->cached_shape = tag_ptr;
+        sk->cached_slot = slot;
+        return true;
+    }
+    return false;
+}
+
+const Value *ObjectObj::dict_get_cached(StringObj *sk) const noexcept {
+    if (NARI_UNLIKELY(!dict)) {
+        return nullptr;
+    }
+    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+    if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
+        return &dict->values[sk->cached_slot];
+    }
+    const uint32_t slot = dict->find_slot(sk->field_id);
+    if (slot != ObjectDict::kEmpty) {
+        sk->cached_shape = tag_ptr;
+        sk->cached_slot = slot;
+        return &dict->values[slot];
+    }
+    return nullptr;
+}
+
+void ObjectObj::dict_set_cached(StringObj *sk, Value val) {
+    if (NARI_LIKELY(dict != nullptr)) {
+        const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+        if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
+            dict->values[sk->cached_slot] = std::move(val);
+            return;
+        }
+        dict->set_by_id(sk->field_id, std::move(val));
+        if (dict->last_fid == sk->field_id && dict->last_slot != ObjectDict::kEmpty) {
+            sk->cached_shape = tag_ptr;
+            sk->cached_slot = dict->last_slot;
+        }
+        return;
+    }
+    set_field_by_id(sk->field_id, std::move(val));
 }
 
 static const std::vector<Value> g_empty_dict_values;

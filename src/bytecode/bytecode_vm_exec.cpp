@@ -1024,6 +1024,12 @@ void VM::drain_frames() {
     }
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+bool VM::execute_instruction() {
+    // The bytecode dispatch loop is compiled out of AOT binaries without the interpreter.
+    return false;
+}
+#else
 bool VM::execute_instruction() {
     {
         if (NARI_UNLIKELY(jit_bail)) {
@@ -2360,6 +2366,7 @@ bool VM::execute_instruction() {
         return true;
     }
 }
+#endif // NARI_AOT_NO_INTERPRETER
 
 } // namespace bytecode
 } // namespace nari
@@ -2436,9 +2443,29 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 #endif
 
-    // Set up longjmp recovery for fatal errors raised from JIT helpers
+    // Set up longjmp recovery for fatal errors raised from JIT helpers execute instructions until done. 
+    // In AOT builds the top-level function has a native jit_entry installed by nari_aot_run(), invoke that directly.
     entry_result_set = false; // ignore __stdlib_init__'s return, captured above
-    const int jmp_val = run_with_recovery(true, [&] { drain_frames(); });
+    bool aot_entry_called = false;
+    const int jmp_val = run_with_recovery(true, [&] {
+#ifndef DISABLE_JIT
+        if (main_func->jit_entry != nullptr && !aot_entry_called) {
+            aot_entry_called = true;
+            auto *prev_captures = jit_captures_raw;
+            set_jit_captures_raw(nullptr);
+            jit_call_depth++;
+            main_func->jit_entry(this);
+            jit_call_depth--;
+            set_jit_captures_raw(prev_captures);
+            if (!stack.empty()) {
+                entry_result = stack.back();
+                entry_result_set = true;
+            }
+            return;
+        }
+#endif
+        drain_frames();
+    });
     if (jmp_val == 1) {
         return false;
     }

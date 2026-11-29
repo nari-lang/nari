@@ -317,7 +317,7 @@ void VM::register_chunk_functions(size_t from) {
 
 // Backs the eval() builtin: compile into the live chunk, register the new names so
 // calls (and later evals) resolve them, run any eval'd module top-levels, then the entry.
-#ifdef NARI_BYTECODE_ONLY
+#if defined(NARI_BYTECODE_ONLY) || defined(NARI_AOT_NO_INTERPRETER)
 Value VM::eval_compile_run(const FuncList &, const std::string &) {
     return Value::none();
 }

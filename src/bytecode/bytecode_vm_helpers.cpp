@@ -49,6 +49,16 @@ uint32_t VM::field_id_for_name(uint16_t name_idx) {
 Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
     auto &ic = prop_ic[(static_cast<unsigned>(name_idx)) & PROP_IC_MASK];
     if (!oobj->dict_mode && ic.shape == oobj->shape && ic.name_idx == name_idx && ic.slot < oobj->fields.size()) {
+        if (aot_string_consts != nullptr && name_idx < chunk->strings.size()) {
+            Value sv = Value::from_raw(aot_string_consts[name_idx]);
+            if (sv.is_string() && !sv.is_sso()) {
+                auto *sk = static_cast<StringObj *>(sv.heap_ptr());
+                if (sk->cached_shape != oobj->shape) {
+                    sk->cached_shape = oobj->shape;
+                    sk->cached_slot = ic.slot;
+                }
+            }
+        }
         if (name_idx < prop_static_ic.size() && prop_static_ic[name_idx].shape != oobj->shape) {
             auto &sic = prop_static_ic[name_idx];
             sic.shape2 = sic.shape;
@@ -66,6 +76,14 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
             ic.shape = oobj->shape;
             ic.name_idx = name_idx;
             ic.slot = sit;
+            if (aot_string_consts != nullptr && name_idx < chunk->strings.size()) {
+                Value sv = Value::from_raw(aot_string_consts[name_idx]);
+                if (sv.is_string() && !sv.is_sso()) {
+                    auto *sk = static_cast<StringObj *>(sv.heap_ptr());
+                    sk->cached_shape = oobj->shape;
+                    sk->cached_slot = sit;
+                }
+            }
             if (name_idx < prop_static_ic.size()) {
                 auto &sic = prop_static_ic[name_idx];
                 if (sic.shape != oobj->shape) {
@@ -115,6 +133,24 @@ void VM::gc_collect_roots() {
         roots.push_back(&recv_root);
     }
     gc.collect(roots);
+}
+
+const ObjectShape *VM::aot_object_shape_for_site(const uint8_t *site, uint32_t size, const uint32_t *string_indices) {
+    MakeObjectIC &ic = make_object_ic[(reinterpret_cast<uintptr_t>(site) * 2654435761ull >> 24) & MAKE_OBJ_IC_MASK];
+    if (NARI_LIKELY(ic.site == site && ic.shape != nullptr && ic.shape->field_ids.size() == size)) {
+        return ic.shape;
+    }
+    const ObjectShape *sh = object_shape_registry().empty_shape();
+    for (uint32_t i = 0; i < size; i++) {
+        if (string_indices[i] >= chunk->strings.size()) {
+            return sh;
+        }
+        sh = object_shape_registry().extend(sh, intern_field(chunk->strings[string_indices[i]]));
+    }
+    ic.site = site;
+    ic.shape = sh;
+    ic.raw_keys_valid = 0;
+    return sh;
 }
 
 Value VM::make_object_cached(const uint8_t *site, uint32_t size) {
@@ -267,6 +303,40 @@ void VM::set_global(const std::string &name, const Value &val) {
     }
 }
 
+Value VM::append_global_string(uint32_t name_idx) {
+    const std::string &name = chunk->strings[name_idx];
+    Value rhs = pop();
+    // Pop rhs before taking a reference into globals to avoid aliasing if the same variable is also the right-hand side.
+    Value &slot = globals[name];
+    if (slot.is_mutable_heap_string()) {
+        static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
+        std::string &dst = slot.get_string();
+        if (rhs.is_sso()) {
+            uint8_t len = rhs.sso_len();
+            if (len == 1) {
+                dst += rhs.sso_char(0);
+            } else if (len > 0) {
+                char buf[5];
+                for (uint8_t i = 0; i < len; i++) {
+                    buf[i] = rhs.sso_char(i);
+                }
+                dst.append(buf, len);
+            }
+        } else if (rhs.is_string()) {
+            dst += ((const Value &)rhs).get_string();
+        } else {
+            slot = Value::make_string(slot.to_string() + rhs.to_string());
+        }
+    } else {
+        slot = Value::make_string(slot.to_string() + rhs.to_string());
+    }
+    if (name_idx < global_cache.size()) {
+        global_cache[name_idx] = slot;
+        global_cache_valid[name_idx] = 1;
+    }
+    return slot;
+}
+
 const Value &VM::get_global(const std::string &name) {
     static const Value none_val;
 
@@ -316,6 +386,7 @@ void VM::rebuild_global_cache() {
     class_method_ic_data = class_method_ic.data();
     class_prop_ic.assign(n, ClassPropIC{});
     class_prop_ic_data = class_prop_ic.data();
+    make_object_ic_data = make_object_ic;
     new_instance_ic.assign(n, NewInstanceIC{});
     for (size_t i = 0; i < n; i++) {
         const std::string &name = chunk->strings[i];
@@ -556,11 +627,12 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
         const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 &&
                              meta->var_names.size() <= 8;
         ClassMethodIC &ic = class_method_ic[method_name_idx];
+        const LeafMethodFn leaf = (fast_ok && meta->leaf_method) ? meta->leaf_method : &nari::bytecode::leaf_method_deopt_stub;
         if (ic.layout0 == nullptr || ic.layout0 == instance->layout) {
             ic.layout0 = instance->layout;
             ic.meta0 = meta;
             ic.compiled0 = nullptr;
-            ic.leaf0 = &nari::bytecode::leaf_method_deopt_stub;
+            ic.leaf0 = leaf;
             ic.func_idx0 = out_func_idx;
             ic.locals0 = static_cast<uint32_t>(meta->var_names.size());
             ic.priv0 = out_is_private ? 1 : 0;
@@ -569,7 +641,7 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
             ic.layout1 = instance->layout;
             ic.meta1 = meta;
             ic.compiled1 = nullptr;
-            ic.leaf1 = &nari::bytecode::leaf_method_deopt_stub;
+            ic.leaf1 = leaf;
             ic.func_idx1 = out_func_idx;
             ic.locals1 = static_cast<uint32_t>(meta->var_names.size());
             ic.priv1 = out_is_private ? 1 : 0;
@@ -587,16 +659,20 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
     ClassMethodIC &ic = class_method_ic[method_name_idx];
     if (ic.layout0 == layout && ic.fast0 && !ic.compiled0) {
         ic.compiled0 = resolve_jit_method(ic.func_idx0, {});
-        if (ic.compiled0 && jit_session) {
-            // TODO(jit): leaf-method inlining is not wired up yet; deopt to
-            // the interpreter until the emit-side support lands.
+        if (ic.meta0 && ic.meta0->leaf_method) {
+            ic.leaf0 = ic.meta0->leaf_method;
+        } else if (ic.compiled0 && jit_session) {
+            // TODO(jit): leaf-method inlining is not wired up yet! 
+            // deopt to the interpreter until the emit support lands.
             ic.leaf0 = &nari::bytecode::leaf_method_deopt_stub;
         }
     } else if (ic.layout1 == layout && ic.fast1 && !ic.compiled1) {
         ic.compiled1 = resolve_jit_method(ic.func_idx1, {});
-        if (ic.compiled1 && jit_session) {
-            // TODO(jit): leaf-method inlining is not wired up yet; deopt to
-            // the interpreter until the emit-side support lands.
+        if (ic.meta1 && ic.meta1->leaf_method) {
+            ic.leaf1 = ic.meta1->leaf_method;
+        } else if (ic.compiled1 && jit_session) {
+            // TODO(jit): leaf-method inlining is not wired up yet!
+            // deopt to the interpreter until the emit support lands.
             ic.leaf1 = &nari::bytecode::leaf_method_deopt_stub;
         }
     }
@@ -605,9 +681,15 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
 
 void VM::register_all_builtins() {
     // Public globals only!
+#ifdef NARI_AOT_NO_INTERPRETER
+    for (uint64_t i = 0; i < nari_aot_global_builtin_count; ++i) {
+        register_builtin(nari_aot_global_builtins[i].name);
+    }
+#else
 #define REGISTER_BUILTIN(bname, method) register_builtin(bname);
     BUILTIN_FUNCTIONS(REGISTER_BUILTIN)
 #undef REGISTER_BUILTIN
+#endif
     // Module-scoped internal builtins
     internal_builtins.assign(static_cast<size_t>(InternalBuiltin::Count), Value{});
     for (uint16_t id = 1; id < static_cast<uint16_t>(InternalBuiltin::Count); id++) {

@@ -101,13 +101,19 @@ class GarbageCollector {
     Stats get_stats() const;
 
     StringObj *pop_recycled_string() noexcept {
-        if (recycled_strings.empty()) {
-            return nullptr;
+        if (!recycled_strings.empty()) {
+            StringObj *s = recycled_strings.back();
+            recycled_strings.pop_back();
+            return s;
         }
-        StringObj *s = recycled_strings.back();
-        recycled_strings.pop_back();
-        return s;
+        if (!recycled_strings_heap.empty()) {
+            StringObj *s = recycled_strings_heap.back();
+            recycled_strings_heap.pop_back();
+            return s;
+        }
+        return nullptr;
     }
+    inline StringObj *pop_recycled_string_for(size_t len) noexcept;
     ArrayObj *pop_recycled_array() noexcept {
         if (recycled_arrays.empty()) {
             return nullptr;
@@ -131,6 +137,7 @@ class GarbageCollector {
     // without touching their 128-byte heap cache lines.
     std::vector<HeapHeader *> tracked_objects;
     std::vector<StringObj *> recycled_strings;
+    std::vector<StringObj *> recycled_strings_heap;
     std::vector<ArrayObj *> recycled_arrays;
     std::vector<uint8_t> tracked_flags;
     size_t tracked_count = 0;

@@ -12,6 +12,10 @@ namespace chrono = std::chrono;
 Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
     return runtime_fatal("eval is unavailable in bytecode-only builds", call);
 }
+#elif defined(NARI_AOT_NO_INTERPRETER)
+Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("eval is unavailable in AOT builds without interpreter!", call);
+}
 #else
 Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc != 1 || !argvals[0].is_string()) {

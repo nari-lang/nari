@@ -85,14 +85,14 @@ inline uint32_t intern_field(const std::string &name) {
         return id;
     }
 
-    // Repeated long property names are common. 
-    // Avoid hashing the whole string on a hit
+    // Repeated long property names are common in transpiled JavaScript. 
+    // Avoid hashing the whole string on a hit.
     struct LongNameEntry {
         uint64_t key = 0;
         uint32_t len = 0;
         uint32_t fid = 0;
     };
-    static LongNameEntry long_cache[4096];
+    static LongNameEntry long_cache[4096] = {};
     uint64_t first;
     uint64_t last;
     std::memcpy(&first, name.data(), sizeof(first));
@@ -232,18 +232,48 @@ inline Value Value::make_string(std::string val) {
     new_val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(str);
     return new_val;
 }
+inline StringObj *GarbageCollector::pop_recycled_string_for(size_t len) noexcept {
+    auto &bucket = (len > 22) ? recycled_strings_heap : recycled_strings;
+    const size_t n = bucket.size();
+    if (NARI_LIKELY(n > 0)) {
+        StringObj *s = bucket[n - 1];
+        if (NARI_UNLIKELY(s->cached_len != len && n >= 2)) {
+            StringObj *s2 = bucket[n - 2];
+            if (s2->cached_len == len) {
+                bucket[n - 2] = s;
+                bucket.pop_back();
+                return s2;
+            }
+        }
+        bucket.pop_back();
+        return s;
+    }
+    if (len > 22 && !recycled_strings.empty()) {
+        StringObj *s = recycled_strings.back();
+        recycled_strings.pop_back();
+        return s;
+    }
+    return nullptr;
+}
+
 inline Value Value::make_string_sv(const char *data, size_t len) {
     Value new_val;
     auto &gc = GarbageCollector::instance();
-    StringObj *str = gc.pop_recycled_string();
+    StringObj *str = gc.pop_recycled_string_for(len);
     if (NARI_LIKELY(str != nullptr)) {
-        str->s.assign(data, len);
-        str->cached_data = str->s.data();
-        str->cached_len = len;
+        if (NARI_LIKELY(str->cached_len == len)) {
+            if (len > 0) {
+                std::memcpy(str->s.data(), data, len);
+            }
+        } else {
+            str->s.assign(data, len);
+            str->cached_data = str->s.data();
+            str->cached_len = len;
+        }
     } else {
         str = new StringObj(data, len);
     }
-    gc.track_sized(str, static_cast<uint32_t>(sizeof(StringObj)));
+    gc.track_new_fast(str, static_cast<uint32_t>(sizeof(StringObj)));
     new_val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(str);
     return new_val;
 }

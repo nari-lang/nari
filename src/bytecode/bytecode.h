@@ -251,6 +251,7 @@ struct LineEntry {
 
 class VM;
 using LeafMethodFn = uint64_t (*)(VM *, void *);
+using AotFastFn = uint64_t (*)(VM *, uint64_t, uint64_t, uint64_t);
 inline constexpr uint64_t kLeafDeoptSentinel = 0xFFFFFFFFFFFFFFFFULL;
 inline uint64_t leaf_method_deopt_stub(VM *, void *) noexcept {
     return kLeafDeoptSentinel;
@@ -296,6 +297,7 @@ struct FunctionMeta {
     int64_t jit_inline_imm = 0;
     mutable void (*jit_entry)(VM *) = nullptr;
     mutable LeafMethodFn leaf_method = nullptr;
+    mutable AotFastFn aot_fast_entry = nullptr;
 
     FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), return_vt(0) {
     }
@@ -698,6 +700,13 @@ class VM {
     Array stack;
     FrameArray frames;
     Chunk *chunk;
+    // flat function-index -> FunctionMeta* table, nullptr outside of AOT
+    FunctionMeta **aot_function_meta = nullptr;
+    // flat raw Value table for chunk string constants, nullptr outside of AOT
+    const uint64_t *aot_string_consts = nullptr;
+    // AOT runtime flag pointers
+    const uint8_t *aot_shutdown_flag = nullptr;
+    const uint8_t *aot_gc_trigger = nullptr;
     bool gdb_nari_active = false;
     CallFrame &current_frame() {
         return frames.back();
@@ -872,7 +881,6 @@ class VM {
     ClassPropIC *class_prop_ic_data = nullptr;
     std::vector<NewInstanceIC> new_instance_ic;
 
-  private:
     // Per-site direct-mapped shape cache for OP_MAKE_OBJECT (object literals).
     struct MakeObjectIC {
         const uint8_t *site = nullptr;
@@ -882,17 +890,20 @@ class VM {
     };
     static constexpr size_t MAKE_OBJ_IC_SIZE = 256;
     static constexpr size_t MAKE_OBJ_IC_MASK = MAKE_OBJ_IC_SIZE - 1;
+    MakeObjectIC *make_object_ic_data = nullptr;
+
+  private:
     MakeObjectIC make_object_ic[MAKE_OBJ_IC_SIZE] = {};
 
   public:
     // Pop `size` key/value pairs and build an object, using the per-site shape cache keyed by `site`
     Value make_object_cached(const uint8_t *site, uint32_t size);
 
+    // return the ObjectShape for a constant-key literal site
+    const ObjectShape *aot_object_shape_for_site(const uint8_t *site, uint32_t size, const uint32_t *string_indices);
+
     // Count a call to `func_idx` made from JIT-compiled code and compile it once it crosses JIT_THRESHOLD.
     void note_jit_callee(uint32_t func_idx);
-
-    // True if `func_idx` has a compiled trace running a profitable (long-running) loop
-
   private:
     // Property inline cache
     // Direct-mapped, keyed by instruction pointer's name_idx hash.
@@ -1121,6 +1132,8 @@ class VM {
     const Value &get_global(const std::string &name);
     // the cached function value for a module-scoped internal builtin id
     const Value &get_internal_builtin(uint16_t id);
+    // OP_STR_APPEND_GLOBAL, append the popped stack value to a global string and return the updated value
+    Value append_global_string(uint32_t name_idx);
 
     // builtin registration
     void register_builtin(const std::string &name);

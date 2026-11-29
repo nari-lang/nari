@@ -48,6 +48,20 @@ std::string get_exported_function_local_name(const std::string &internal_name) {
             }
         }
     }
+    // AOT runtime chunks carry only FunctionMeta names (no parser session
+    // alias registry), so recover the local export name from the encoded
+    // "__module_export_N__name" form as well.
+    constexpr const char *prefix = "__module_export_";
+    constexpr size_t prefix_len = sizeof("__module_export_") - 1;
+    if (internal_name.size() > prefix_len && internal_name.compare(0, prefix_len, prefix) == 0) {
+        size_t i = prefix_len;
+        while (i < internal_name.size() && internal_name[i] >= '0' && internal_name[i] <= '9') {
+            i++;
+        }
+        if (i > prefix_len && i + 2 < internal_name.size() && internal_name.compare(i, 2, "__") == 0) {
+            return internal_name.substr(i + 2);
+        }
+    }
     return "";
 }
 

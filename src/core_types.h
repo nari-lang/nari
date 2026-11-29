@@ -1046,6 +1046,9 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     void set_field_by_id(uint32_t fid, Value val);
     bool has_field(const std::string &name) const noexcept;
     bool has_field_by_id(uint32_t fid) const noexcept;
+    bool dict_has_cached(StringObj *sk) const noexcept;
+    const Value *dict_get_cached(StringObj *sk) const noexcept;
+    void dict_set_cached(StringObj *sk, Value val);
     const std::vector<Value> &dict_values() const noexcept;
     bool is_empty() const noexcept;
     size_t field_count() const noexcept;
@@ -1149,6 +1152,8 @@ struct DelegateData : HeapHeader {
     // delegate_trap() resolution cache
     const ObjectShape *trap_shape = nullptr;
     int32_t trap_slots[4] = { -1, -1, -1, -1 };
+    uint64_t trap_fn_raw[4] = { 0, 0, 0, 0 };
+    void *trap_fast_entry[4] = { nullptr, nullptr, nullptr, nullptr };
     DelegateData(Value t, Value h) : target(t), handler(h) {
         type_tag = ValueTag::Delegate;
     }
