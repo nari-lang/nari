@@ -867,8 +867,13 @@ struct ObjectShape {
     std::vector<uint32_t> field_ids;
     mutable std::unordered_map<uint32_t, const ObjectShape *> transitions;
     uint64_t field_mask = 0;
-    // Lazily populated by JSON.stringify: index 0 is "\"k0\":", index i>0 is ",\"ki\":".
-    mutable std::vector<std::string> json_key_prefixes;
+    // Lazily populated by JSON.stringify/parse: packed key prefix arena with offset/len slices.
+    struct JsonKeySlice {
+        uint32_t off;
+        uint32_t len;
+    };
+    mutable std::string json_key_arena;
+    mutable std::vector<JsonKeySlice> json_key_slices;
     // Lazily populated by JSON.parse: 0 = unknown, 1 = all keys safe for raw memcmp, 2 = has special chars.
     mutable uint8_t json_keys_clean = 0;
 
@@ -936,11 +941,6 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     static constexpr size_t kInlineFieldCap = 6;
 
     const ObjectShape *shape = nullptr;
-    // Mutable: lazy-field materialization is logically const -- it memoizes
-    // factory results into fields[slot]. Never mutate observably from const methods.
-    // Layout places HeapHeader (0..15), shape (16..23), fields (24..47), and
-    // inline_fields_raw[0..1] (48..63) in cache line 0 so small-object reads
-    // (e.g. leaf tree nodes) touch only a single 64-byte cache line.
     mutable Array fields;
     alignas(Value) mutable unsigned char inline_fields_raw[sizeof(Value) * kInlineFieldCap];
     mutable uint64_t lazy_field_mask = 0;
@@ -958,8 +958,7 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     explicit ObjectObj(const ObjectShape *s) noexcept : shape(s) {
         type_tag = ValueTag::Object;
     }
-    // Fast constructor for shape-cached object literals with <= kInlineFieldCap fields:
-    // binds `fields` directly to inline storage with zero branches.
+    // Fast constructor for shape-cached object literals with <= kInlineFieldCap fields.
     ObjectObj(const ObjectShape *s, uint32_t inline_count) noexcept : shape(s), shape_version(inline_count), inline_fields_active(true) {
         type_tag = ValueTag::Object;
         gc_fast_obj = 1;
