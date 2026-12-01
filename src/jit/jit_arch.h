@@ -152,6 +152,15 @@ NARI_ALWAYS_INLINE Mem ptr(const Gp &base, int32_t offset = 0) {
 #endif
 }
 
+// Indexed 8-byte memory operand: [base + idx * 8]
+NARI_ALWAYS_INLINE Mem ptr_indexed8(const Gp &base, const Gp &idx) {
+#if NARI_JIT_ARM64
+    return asmjit::a64::ptr(base, idx, asmjit::a64::lsl(3));
+#else
+    return asmjit::x86::qword_ptr(base, idx, 3);
+#endif
+}
+
 // 16-bit memory access (for NaN-box tag checks)
 NARI_ALWAYS_INLINE Mem ptr16(const Gp &base, int32_t offset = 0) {
 #if NARI_JIT_ARM64
@@ -244,7 +253,14 @@ inline void cmp_imm_jcc(Compiler &cc, const Gp &a, int64_t imm, CC::Cond cond, c
     }
     cc.b(cond, label);
 #else
-    cc.cmp(a, asmjit::Imm(imm));
+    // x86 cmp only encodes a sign-extended imm32.
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        cc.cmp(a, asmjit::Imm(imm));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(imm));
+        cc.cmp(a, a.is_gp32() ? tmp.r32() : tmp);
+    }
     cc.j(cond, label);
 #endif
 }
@@ -292,7 +308,13 @@ inline void int_cmp_imm(Compiler &cc, const Gp &a, int64_t imm) {
         cc.cmp(a, tmp);
     }
 #else
-    cc.cmp(a, asmjit::Imm(imm));
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        cc.cmp(a, asmjit::Imm(imm));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(imm));
+        cc.cmp(a, a.is_gp32() ? tmp.r32() : tmp);
+    }
 #endif
 }
 
@@ -302,8 +324,9 @@ inline void cset(Compiler &cc, const Gp &dst, CC::Cond cond) {
 #if NARI_JIT_ARM64
     cc.cset(dst.w(), cond);
 #else
-    cc.set(cond, dst.r8());
-    cc.movzx(dst, dst.r8());
+    Gp b = cc.new_gp8();
+    cc.set(cond, b);
+    cc.movzx(dst.r32(), b);
 #endif
 }
 
@@ -545,6 +568,17 @@ inline void or_reg(Compiler &cc, const Gp &dst, const Gp &src) {
 #endif
 }
 
+// OR GP register with 64-bit memory operand: dst |= [mem]
+inline void or_mem(Compiler &cc, const Gp &dst, const Mem &mem) {
+#if NARI_JIT_ARM64
+    Gp tmp = cc.new_gp64();
+    cc.ldr(tmp, mem);
+    cc.orr(dst, dst, tmp);
+#else
+    cc.or_(dst, mem);
+#endif
+}
+
 // SUB two GP registers: dst = dst - src
 inline void sub_reg(Compiler &cc, const Gp &dst, const Gp &src) {
 #if NARI_JIT_ARM64
@@ -561,6 +595,16 @@ inline void imul(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
 #else
     cc.mov(dst, a);
     cc.imul(dst, b);
+#endif
+}
+
+inline void imul_imm(Compiler &cc, const Gp &dst, const Gp &a, int64_t imm) {
+#if NARI_JIT_ARM64
+    Gp tmp = cc.new_gp64();
+    cc.mov(tmp, asmjit::Imm(imm));
+    cc.mul(dst, a, tmp);
+#else
+    cc.imul(dst, a, asmjit::Imm(imm));
 #endif
 }
 
@@ -713,7 +757,7 @@ inline void add_imm(Compiler &cc, const Gp &dst, int64_t imm) {
 #if NARI_JIT_ARM64
     if (imm >= 0 && imm <= 4095) {
         cc.add(dst, dst, asmjit::Imm(imm));
-    } else if (imm < 0 && (-imm) >= 0 && (-imm) <= 4095) {
+    } else if (imm < 0 && imm != INT64_MIN && (-imm) >= 0 && (-imm) <= 4095) {
         cc.sub(dst, dst, asmjit::Imm(-imm));
     } else {
         Gp tmp = cc.new_gp64();
@@ -721,7 +765,14 @@ inline void add_imm(Compiler &cc, const Gp &dst, int64_t imm) {
         cc.add(dst, dst, tmp);
     }
 #else
-    cc.add(dst, asmjit::Imm(imm));
+    // x86 add/sub only encode a sign-extended imm32.
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        cc.add(dst, asmjit::Imm(imm));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(imm));
+        cc.add(dst, dst.is_gp32() ? tmp.r32() : tmp);
+    }
 #endif
 }
 
@@ -738,7 +789,13 @@ inline void sub_imm(Compiler &cc, const Gp &dst, int64_t imm) {
         cc.sub(dst, dst, tmp);
     }
 #else
-    cc.sub(dst, asmjit::Imm(imm));
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        cc.sub(dst, asmjit::Imm(imm));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(imm));
+        cc.sub(dst, dst.is_gp32() ? tmp.r32() : tmp);
+    }
 #endif
 }
 
@@ -912,6 +969,18 @@ inline void and3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
         cc.mov(dst, a);
     }
     cc.and_(dst, b);
+#endif
+}
+
+// XOR three GP registers: dst = a ^ b
+inline void xor3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
+#if NARI_JIT_ARM64
+    cc.eor(dst, a, b);
+#else
+    if (dst.id() != a.id()) {
+        cc.mov(dst, a);
+    }
+    cc.xor_(dst, b);
 #endif
 }
 
@@ -1146,7 +1215,17 @@ inline void lea(Compiler &cc, const Gp &dst, const Gp &base, int64_t offset) {
         cc.add(dst, base, tmp);
     }
 #else
-    cc.lea(dst, asmjit::x86::qword_ptr(base, static_cast<int32_t>(offset)));
+    // x86 LEA displacement is a sign-extended imm32; larger offsets need a temp.
+    if (offset >= INT32_MIN && offset <= INT32_MAX) {
+        cc.lea(dst, asmjit::x86::qword_ptr(base, static_cast<int32_t>(offset)));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(offset));
+        if (dst.id() != base.id()) {
+            cc.mov(dst, base);
+        }
+        cc.add(dst, tmp);
+    }
 #endif
 }
 
@@ -1232,7 +1311,14 @@ inline void store_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) {
     cc.mov(tmp, imm);
     cc.str(tmp, mem);
 #else
-    cc.mov(mem, imm);
+    // x86 MOV r/m64, imm only encodes a sign-extended imm32.
+    if (imm.value() >= INT32_MIN && imm.value() <= INT32_MAX) {
+        cc.mov(mem, imm);
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, imm);
+        cc.mov(mem, tmp);
+    }
 #endif
 }
 
@@ -1259,7 +1345,13 @@ inline void cmp_imm(Compiler &cc, const Gp &reg, const asmjit::Imm &imm) {
         cc.cmp(reg, tmp);
     }
 #else
-    cc.cmp(reg, imm);
+    if (imm.value() >= INT32_MIN && imm.value() <= INT32_MAX) {
+        cc.cmp(reg, imm);
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, imm);
+        cc.cmp(reg, reg.is_gp32() ? tmp.r32() : tmp);
+    }
 #endif
 }
 
@@ -1362,6 +1454,259 @@ inline void cmp_mem_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) {
 #else
     cc.cmp(mem, imm);
 #endif
+}
+
+// Signed modulo by compile-time positive constant d >= 2 (d <= INT32_MAX).
+// Replaces ~40-cycle idiv with 5-cycle bitmask (power of 2) or ~8-cycle
+// Granlund-Montgomery multiply-high sequence (arbitrary positive d).
+struct SignedDivMagic64 {
+    int64_t multiplier;
+    int shift;
+    bool add_lhs;
+};
+
+inline SignedDivMagic64 compute_signed_div_magic64(int64_t d) {
+    // Hacker's Delight (2nd ed.), Fig 10-1, 64-bit signed division by d >= 2.
+    const uint64_t ad = static_cast<uint64_t>(d);
+    const uint64_t t = (uint64_t{ 1 } << 63);
+    const uint64_t anc = t - 1 - (t % ad);
+    int p = 63;
+    uint64_t q1 = t / anc;
+    uint64_t r1 = t - q1 * anc;
+    uint64_t q2 = t / ad;
+    uint64_t r2 = t - q2 * ad;
+    uint64_t delta = 0;
+    do {
+        p++;
+        q1 <<= 1;
+        r1 <<= 1;
+        if (r1 >= anc) {
+            q1++;
+            r1 -= anc;
+        }
+        q2 <<= 1;
+        r2 <<= 1;
+        if (r2 >= ad) {
+            q2++;
+            r2 -= ad;
+        }
+        delta = ad - r2;
+    } while (q1 < delta || (q1 == delta && r1 == 0));
+    const uint64_t m = q2 + 1;
+    const int s = p - 64;
+    return { static_cast<int64_t>(m), s, (m >= (uint64_t{ 1 } << 63)) };
+}
+
+inline void smod_const(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
+    if (d == 1) {
+        cc.mov(rem, asmjit::Imm(0));
+        return;
+    }
+    const uint64_t ud = static_cast<uint64_t>(d);
+    if (d >= 2 && d <= (1LL << 30) && (ud & (ud - 1)) == 0) {
+        // Power-of-two exact signed remainder (truncation toward zero):
+        //   bias = (a >> 63) >>> (64 - k)   (0 if a >= 0, mask if a < 0)
+        //   rem  = ((a + bias) & mask) - bias
+        int k = 0;
+        while ((uint64_t{ 1 } << k) < ud) {
+            k++;
+        }
+        const int64_t mask = d - 1;
+        Gp bias = cc.new_gp64("modp2_b_");
+        mov_reg(cc, bias, a);
+        sar(cc, bias, 63);
+        shr(cc, bias, 64 - k);
+        add3(cc, rem, a, bias);
+        and_imm(cc, rem, rem, mask);
+        sub2(cc, rem, bias);
+        return;
+    }
+#if !NARI_JIT_ARM64
+    // Mersenne divisor fast path for d = 2^31 - 1 (0x7FFFFFFF):
+    // For any 0 <= a < 2^61, a = q * 2^31 + lo => a === (lo + q) (mod d) with
+    // 0 <= lo + q < 2*d, so a single conditional subtract computes the exact
+    // remainder without 64-bit multiplies or rax:rdx pinning.
+    if (d == 0x7FFFFFFFLL) {
+        asmjit::Label neg = cc.new_label();
+        asmjit::Label done = cc.new_label();
+        test_zero(cc, a);
+        jcc(cc, CC::kLT, neg);
+        Gp q = cc.new_gp64("modm_q_");
+        mov_reg(cc, q, a);
+        shr(cc, q, 31);
+        and_imm(cc, rem, a, 0x7FFFFFFFLL);
+        add2(cc, rem, q);
+        Gp tmp = cc.new_gp64("modm_t_");
+        lea(cc, tmp, rem, -0x7FFFFFFFLL);
+        cc.cmp(rem, asmjit::Imm(0x7FFFFFFFLL));
+        cc.cmovge(rem, tmp);
+        jmp(cc, done);
+        cc.bind(neg);
+        {
+            const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+            Gp q2 = cc.new_gp64("modc_q_");
+            Gp lo = cc.new_gp64("modc_lo_");
+            cc.mov(lo, asmjit::Imm(mg.multiplier));
+            cc.imul(q2, lo, a);
+            if (mg.multiplier < 0) {
+                add2(cc, q2, a);
+            }
+            if (mg.shift > 0) {
+                sar(cc, q2, mg.shift);
+            }
+            Gp sgn = cc.new_gp64("modc_s_");
+            mov_reg(cc, sgn, a);
+            shr(cc, sgn, 63);
+            add2(cc, q2, sgn);
+            Gp prod = cc.new_gp64("modc_p_");
+            imul_imm(cc, prod, q2, d);
+            sub3(cc, rem, a, prod);
+        }
+        cc.bind(done);
+        return;
+    }
+#endif
+    if (d >= 3 && d <= INT32_MAX) {
+        const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+        Gp q = cc.new_gp64("modc_q_");
+#if NARI_JIT_ARM64
+        Gp mreg = cc.new_gp64("modc_m_");
+        cc.mov(mreg, asmjit::Imm(mg.multiplier));
+        cc.smulh(q, a, mreg);
+#else
+        Gp lo = cc.new_gp64("modc_lo_");
+        cc.mov(lo, asmjit::Imm(mg.multiplier));
+        cc.imul(q, lo, a);
+#endif
+        if (mg.add_lhs) {
+            add2(cc, q, a);
+        }
+        if (mg.shift > 0) {
+            sar(cc, q, mg.shift);
+        }
+        Gp sign = cc.new_gp64("modc_sgn_");
+        mov_reg(cc, sign, q);
+        shr(cc, sign, 63);
+        add2(cc, q, sign);
+        Gp prod = cc.new_gp64("modc_p_");
+        imul_imm(cc, prod, q, d);
+        mov_reg(cc, rem, a);
+        sub2(cc, rem, prod);
+        return;
+    }
+    Gp rhs = cc.new_gp64("modc_d_");
+    cc.mov(rhs, asmjit::Imm(d));
+    smod_only(cc, rem, a, rhs);
+}
+
+// Fast remainder for proven non-negative `a >= 0` and positive constant `d > 0`:
+// - power-of-two: single AND
+// - bounded `a <= upper_bound` where a 31-bit multiplier fits: 2-operand imul
+//   (no rax:rdx pinning, no 64-bit movabs immediate)
+// - general d >= 3: Granlund-Montgomery signed division without negative-dividend fixup
+inline void smod_const_nonneg(Compiler &cc, const Gp &rem, const Gp &a, int64_t d, uint64_t upper_bound = UINT64_MAX) {
+    if (d == 1) {
+        cc.mov(rem, asmjit::Imm(0));
+        return;
+    }
+    const uint64_t ud = static_cast<uint64_t>(d);
+    if (d >= 2 && d <= (1LL << 30) && (ud & (ud - 1)) == 0) {
+        and_imm(cc, rem, a, d - 1);
+        return;
+    }
+    if (d >= 3 && d <= INT32_MAX && upper_bound < (1ULL << 32)) {
+        // Find shift k in [32..56] with multiplier m = ceil(2^k / d) <= INT32_MAX
+        // such that a * m < 2^64 and a * (m * d - 2^k) < 2^k for all 0 <= a <= upper_bound.
+        for (int k = 32; k <= 56; ++k) {
+            const unsigned __int128 two_k = (static_cast<unsigned __int128>(1) << k);
+            const unsigned __int128 m128 = (two_k + ud - 1) / ud;
+            if (m128 > static_cast<unsigned __int128>(INT32_MAX)) {
+                break;
+            }
+            const unsigned __int128 err = m128 * ud - two_k;
+            if (static_cast<unsigned __int128>(upper_bound) * m128 < (static_cast<unsigned __int128>(1) << 64) &&
+                static_cast<unsigned __int128>(upper_bound) * err < two_k) {
+                Gp q = cc.new_gp64("modcu_q_");
+                imul_imm(cc, q, a, static_cast<int64_t>(m128));
+                shr(cc, q, k);
+                Gp prod = cc.new_gp64("modcu_p_");
+                imul_imm(cc, prod, q, d);
+                mov_reg(cc, rem, a);
+                sub2(cc, rem, prod);
+                return;
+            }
+        }
+    }
+#if !NARI_JIT_ARM64
+    // Mersenne divisor fast path for d = 2^31 - 1 (0x7FFFFFFF):
+    // For any 0 <= a < 2^61, a = q * 2^31 + lo => a === (lo + q) (mod d) with
+    // 0 <= lo + q < 2*d, so a single conditional subtract computes the exact
+    // remainder without 64-bit multiplies or rax:rdx pinning.
+    if (d == 0x7FFFFFFFLL) {
+        asmjit::Label neg = cc.new_label();
+        asmjit::Label done = cc.new_label();
+        test_zero(cc, a);
+        jcc(cc, CC::kLT, neg);
+        Gp q = cc.new_gp64("modm_q_");
+        mov_reg(cc, q, a);
+        shr(cc, q, 31);
+        and_imm(cc, rem, a, 0x7FFFFFFFLL);
+        add2(cc, rem, q);
+        Gp tmp = cc.new_gp64("modm_t_");
+        lea(cc, tmp, rem, -0x7FFFFFFFLL);
+        cc.cmp(rem, asmjit::Imm(0x7FFFFFFFLL));
+        cc.cmovge(rem, tmp);
+        jmp(cc, done);
+        cc.bind(neg);
+        {
+            const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+            Gp q2 = cc.new_gp64("modc_q_");
+            Gp lo = cc.new_gp64("modc_lo_");
+            cc.mov(lo, asmjit::Imm(mg.multiplier));
+            cc.imul(q2, lo, a);
+            if (mg.multiplier < 0) {
+                add2(cc, q2, a);
+            }
+            if (mg.shift > 0) {
+                sar(cc, q2, mg.shift);
+            }
+            Gp sgn = cc.new_gp64("modc_s_");
+            mov_reg(cc, sgn, a);
+            shr(cc, sgn, 63);
+            add2(cc, q2, sgn);
+            Gp prod = cc.new_gp64("modc_p_");
+            imul_imm(cc, prod, q2, d);
+            sub3(cc, rem, a, prod);
+        }
+        cc.bind(done);
+        return;
+    }
+#endif
+    if (d >= 3 && d <= INT32_MAX) {
+        const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+        Gp q = cc.new_gp64("modcn_q_");
+#if NARI_JIT_ARM64
+        Gp mreg = cc.new_gp64("modcn_m_");
+        cc.mov(mreg, asmjit::Imm(mg.multiplier));
+        cc.smulh(q, a, mreg);
+#else
+        Gp lo = cc.new_gp64("modcn_lo_");
+        cc.mov(lo, asmjit::Imm(mg.multiplier));
+        cc.imul(q, lo, a);
+#endif
+        if (mg.add_lhs) {
+            add2(cc, q, a);
+        }
+        if (mg.shift > 0) {
+            sar(cc, q, mg.shift);
+        }
+        Gp prod = cc.new_gp64("modcn_p_");
+        imul_imm(cc, prod, q, d);
+        mov_reg(cc, rem, a);
+        sub2(cc, rem, prod);
+        return;
+    }
+    smod_const(cc, rem, a, d);
 }
 
 } // namespace arch
