@@ -91,6 +91,8 @@ static int p1_width(OpCode op) {
         case OpCode::OP_MAKE_OBJECT:
         case OpCode::OP_MAKE_CLOSURE:
         case OpCode::OP_CALL_METHOD:
+        case OpCode::OP_LOAD_THIS:
+        case OpCode::OP_NEW_INSTANCE:
             break;
         default:
             return 0; // outside the P1 subset
@@ -858,6 +860,36 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     instruction.op = Op::CallSpread;
                     instruction.imm_u32 = callee_label_idx;
                     instruction.operands = { callee, args };
+                    instruction.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_LOAD_THIS: {
+                    Inst instruction;
+                    instruction.op = Op::LoadThis;
+                    instruction.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_NEW_INSTANCE: {
+                    uint16_t name_idx = u16(pc);
+                    uint8_t argc = code[pc + 2];
+                    pc += 3;
+                    if (vstk.size() < argc) {
+                        return false;
+                    }
+                    std::vector<ValueId> ops;
+                    ops.reserve(argc);
+                    size_t base = vstk.size() - argc;
+                    for (size_t i = base; i < vstk.size(); i++) {
+                        ops.push_back(vstk[i]);
+                    }
+                    vstk.resize(base);
+                    Inst instruction;
+                    instruction.op = Op::NewInstance;
+                    instruction.imm_u32 = name_idx;
+                    instruction.imm_int = argc;
+                    instruction.operands = std::move(ops);
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
