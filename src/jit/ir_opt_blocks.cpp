@@ -35,9 +35,8 @@ bool numeric(Ty t) {
     return t == Ty::Int48 || t == Ty::Float || t == Ty::Number;
 }
 
-// Lattice join. Bottom is the identity (no info yet); Unknown is absorbing (top).
-// Numeric types merge to Number rather than collapsing to Unknown, so a loop that
-// mixes int and float stays numeric.
+// Lattice join. Bottom is the identity (no info yet), Unknown is absorbing (top).
+// Numeric types merge to Number rather than collapsing to Unknown
 Ty join(Ty a, Ty b) {
     if (a == Ty::Bottom) {
         return b;
@@ -71,12 +70,14 @@ Ty arith_type(Op op, Ty a, Ty b) {
             if ((is_float(a) || is_float(b)) && numeric(a) && numeric(b)) {
                 return Ty::Float;
             }
-            // Number is a boxed numeric result (for example an integer add
-            // that may overflow to float). Keep subsequent numeric operations
-            // numeric; widening it to Unknown poisons loop counters and then
-            // every float expression that depends on them.
+            // Number is a boxed numeric result (for example an integer add that may overflow to float).
+            // Keep subsequent numeric operations numeric, widening it to Unknown poisons loop counters and then
+            // every float expression that depends on them
             return (numeric(a) && numeric(b)) ? Ty::Number : Ty::Unknown;
         case Op::DynDiv:
+            if ((is_float(a) || is_float(b)) && numeric(a) && numeric(b)) {
+                return Ty::Float;
+            }
             return (numeric(a) && numeric(b)) ? Ty::Number : Ty::Unknown;
         default:
             return Ty::Unknown;
@@ -96,7 +97,7 @@ static bool multiply_fits_int48(int64_t a, int64_t b, int64_t &out) {
     }
     const uint64_t magnitude_a = a < 0 ? static_cast<uint64_t>(-a) : static_cast<uint64_t>(a);
     const uint64_t magnitude_b = b < 0 ? static_cast<uint64_t>(-b) : static_cast<uint64_t>(b);
-    const uint64_t limit = (a < 0) != (b < 0) ? (uint64_t{1} << 47) : ((uint64_t{1} << 47) - 1);
+    const uint64_t limit = (a < 0) != (b < 0) ? (uint64_t{ 1 } << 47) : ((uint64_t{ 1 } << 47) - 1);
     if (magnitude_b != 0 && magnitude_a > limit / magnitude_b) {
         return false;
     }
@@ -104,20 +105,31 @@ static bool multiply_fits_int48(int64_t a, int64_t b, int64_t &out) {
     return true;
 }
 
-static bool reaches_without(const Func &f, BlockId start, BlockId target, BlockId excluded) {
-    if (start == excluded || start < 0 || static_cast<size_t>(start) >= f.blocks.size()) {
+static bool reaches_without(const Func &f, BlockId start, BlockId target, BlockId excluded, BlockId excluded2 = InvalidBlock) {
+    if (start < 0 || static_cast<size_t>(start) >= f.blocks.size()) {
+        return false;
+    }
+    if (start == target) {
+        return true;
+    }
+    if (start == excluded || start == excluded2) {
         return false;
     }
     std::vector<uint8_t> seen(f.blocks.size());
-    std::vector<BlockId> pending{start};
+    std::vector<BlockId> pending{ start };
     while (!pending.empty()) {
         BlockId b = pending.back();
         pending.pop_back();
-        if (b == excluded || b < 0 || static_cast<size_t>(b) >= seen.size() || seen[b]) {
+        if (b < 0 || static_cast<size_t>(b) >= seen.size() || seen[b]) {
             continue;
         }
+        // Reaching the target counts even when target == excluded: the first
+        // arrival at that block is the target itself, not a pass through it.
         if (b == target) {
             return true;
+        }
+        if (b == excluded || b == excluded2) {
+            continue;
         }
         seen[b] = 1;
         for (BlockId next : f.blocks[b].succs) {
@@ -127,9 +139,19 @@ static bool reaches_without(const Func &f, BlockId start, BlockId target, BlockI
     return false;
 }
 
+// True if every path from f.entry to `target` must go along the branch edge `guard -> taken`
+static bool edge_dominates(const Func &f, BlockId guard, BlockId taken, BlockId other, BlockId target) {
+    if (guard == InvalidBlock || taken == InvalidBlock || other == InvalidBlock || target == InvalidBlock) {
+        return false;
+    }
+    if (taken == other || target == guard) {
+        return false;
+    }
+    return !reaches_without(f, f.entry, target, guard) && !reaches_without(f, other, target, guard);
+}
+
 void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_t length_method_name_idx) {
-    if (f.entry == InvalidBlock || f.blocks.empty() || f.num_slots > 256 ||
-        f.blocks.size() > 512 || f.insts.size() > 4096) {
+    if (f.entry == InvalidBlock || f.blocks.empty() || f.num_slots > 256 || f.blocks.size() > 512 || f.insts.size() > 4096) {
         return;
     }
     std::unordered_map<ValueId, int64_t> fresh_lengths;
@@ -158,8 +180,8 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 bool untouched = true;
                 for (size_t i = source_pos + 1; i < pos; ++i) {
                     const Inst &between = f.inst(b.insts[i]);
-                    if (between.op != Op::StoreSlot || between.operands.size() != 1 ||
-                        between.operands[0] != array_id || between.imm_u32 >= f.num_slots ||
+                    if (between.op != Op::StoreSlot || between.operands.size() != 1 || between.operands[0] != array_id ||
+                        between.imm_u32 >= f.num_slots ||
                         (between.imm_u32 < f.captured_local_slots.size() && f.captured_local_slots[between.imm_u32])) {
                         untouched = false;
                         break;
@@ -180,12 +202,12 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             if (in.imm_u32 >= f.num_slots) {
                 continue;
             }
-            if (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
-                in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
+            if (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
                 uint32_t slot = in.imm_u32;
                 ++length_writes[slot];
-                if (b.id != f.entry || in.op != Op::StoreSlot || in.operands.size() != 1 ||
-                    slot < f.num_params || (slot < f.captured_local_slots.size() && f.captured_local_slots[slot])) {
+                if (b.id != f.entry || in.op != Op::StoreSlot || in.operands.size() != 1 || slot < f.num_params ||
+                    (slot < f.captured_local_slots.size() && f.captured_local_slots[slot])) {
                     continue;
                 }
                 auto length = fresh_lengths.find(in.operands[0]);
@@ -255,8 +277,8 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 continue;
             }
             Candidate &c = slots[in.imm_u32];
-            if (in.op == Op::StoreImmSlot || (in.op == Op::StoreSlot && in.operands.size() == 1 &&
-                                              f.inst(in.operands[0]).op == Op::IConst)) {
+            if (in.op == Op::StoreImmSlot ||
+                (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::IConst)) {
                 const int64_t value = in.op == Op::StoreImmSlot ? in.imm_int : f.inst(in.operands[0]).imm_int;
                 if (c.init_block != InvalidBlock || !fits_int48_i64(value)) {
                     c.bad = true;
@@ -268,19 +290,18 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             } else if (in.op == Op::StoreSlot && in.operands.size() == 1) {
                 ValueId value = in.operands[0];
                 const Inst &add = f.inst(value);
-                if (add.op != Op::DynAdd || add.operands.size() != 2 ||
-                    !load_from_slot(add.operands[0], in.imm_u32) || f.inst(add.operands[1]).op != Op::IConst) {
+                if (add.op != Op::DynAdd || add.operands.size() != 2 || !load_from_slot(add.operands[0], in.imm_u32) ||
+                    f.inst(add.operands[1]).op != Op::IConst) {
                     c.bad = true;
                 } else {
                     const int64_t delta = f.inst(add.operands[1]).imm_int;
                     if (delta <= 0 || delta > INT32_MAX) {
                         c.bad = true;
                     } else {
-                        c.increments.push_back({b.id, value, delta});
+                        c.increments.push_back({ b.id, value, delta });
                     }
                 }
-            } else if (in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot ||
-                       in.op == Op::CopySlot) {
+            } else if (in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
                 c.bad = true;
             }
         }
@@ -315,7 +336,11 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 const Inst &branch = f.inst(guard.terminator);
                 const Inst *cmp = nullptr;
                 BlockId true_target = InvalidBlock;
-                if (!positive_test(branch, cmp, true_target) || reaches_without(f, f.entry, inc.block, true_target)) {
+                if (!positive_test(branch, cmp, true_target)) {
+                    continue;
+                }
+                const BlockId false_target = true_target == branch.target0 ? branch.target1 : branch.target0;
+                if (!edge_dominates(f, guard.id, true_target, false_target, inc.block)) {
                     continue;
                 }
                 if (cmp->operands.size() != 2 || !load_from_slot(cmp->operands[0], slot)) {
@@ -344,11 +369,43 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     guarded = true;
                     c.max_value = std::max(c.max_value, limit + inc.delta);
                     const int64_t span = limit - c.init_value + (cmp->op == Op::DynCmpLe ? 1 : 0);
-                    const BlockId false_target = true_target == branch.target0 ? branch.target1 : branch.target0;
-                    if (span >= 0 && span <= 16 * inc.delta &&
-                        !reaches_without(f, true_target, guard.id, inc.block) &&
-                        !reaches_without(f, false_target, guard.id, inc.block)) {
-                        f.blocks[guard.id].short_bounded_loop = true;
+                    if (span >= 0 && span <= 256 * inc.delta && !reaches_without(f, true_target, guard.id, inc.block, false_target) &&
+                        !reaches_without(f, inc.block, c.init_block, false_target)) {
+                        // Allow a max of 256 iters without a shutdown poll only when the loop body is a leaf, if not then cap at 16.
+                        bool leaf_body = (span <= 16 * inc.delta);
+                        if (!leaf_body) {
+                            leaf_body = true;
+                            std::vector<uint8_t> vis(f.blocks.size(), 0);
+                            std::vector<BlockId> q{ true_target };
+                            while (!q.empty() && leaf_body) {
+                                BlockId cur = q.back();
+                                q.pop_back();
+                                if (cur < 0 || static_cast<size_t>(cur) >= vis.size() || cur == guard.id || cur == false_target ||
+                                    vis[cur]) {
+                                    continue;
+                                }
+                                vis[cur] = 1;
+                                const Block &cb = f.blocks[cur];
+                                for (ValueId vid : cb.insts) {
+                                    const Op cop = f.inst(vid).op;
+                                    if (cop == Op::Call || cop == Op::CallMethod || cop == Op::CallSpread) {
+                                        leaf_body = false;
+                                        break;
+                                    }
+                                }
+                                for (BlockId succ : cb.succs) {
+                                    if (succ >= 0 && static_cast<size_t>(succ) < vis.size() && succ != guard.id &&
+                                        f.blocks[succ].start_pc <= cb.start_pc) {
+                                        leaf_body = false;
+                                        break;
+                                    }
+                                    q.push_back(succ);
+                                }
+                            }
+                        }
+                        if (leaf_body) {
+                            f.blocks[guard.id].short_bounded_loop = true;
+                        }
                     }
                     break;
                 }
@@ -359,22 +416,21 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
         if (safe) {
-            slot_ranges[slot] = Range{c.init_value, c.max_value};
+            slot_ranges[slot] = Range{ c.init_value, c.max_value };
             for (const Increment &inc : c.increments) {
                 f.inst(inc.value).proven_int48 = true;
             }
         }
     }
-    // Propagate conservative intervals through expressions built from bounded
-    // counters and immutable slots. This proves grid indexes without assuming
-    // that arbitrary arithmetic stays inside the tagged integer range.
+    // Propagate conservative intervals through exprs built from bounded counters and immutable slots.
+    // This proves grid indexes without assuming that arbitrary arith stays inside the tagged int range.
     std::function<std::optional<Range>(ValueId, unsigned)> range_of = [&](ValueId id, unsigned depth) -> std::optional<Range> {
         if (id < 0 || static_cast<size_t>(id) >= f.insts.size() || depth > 32) {
             return std::nullopt;
         }
         const Inst &in = f.inst(id);
         if (in.op == Op::IConst) {
-            return fits_int48_i64(in.imm_int) ? std::optional<Range>(Range{in.imm_int, in.imm_int}) : std::nullopt;
+            return fits_int48_i64(in.imm_int) ? std::optional<Range>(Range{ in.imm_int, in.imm_int }) : std::nullopt;
         }
         if (in.op == Op::LoadSlot) {
             if (in.imm_u32 >= slot_ranges.size()) {
@@ -385,25 +441,25 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
             if (fixed_lengths[in.imm_u32]) {
                 const int64_t n = *fixed_lengths[in.imm_u32];
-                return Range{n, n};
+                return Range{ n, n };
             }
             return std::nullopt;
         }
         if (in.op == Op::CallMethod) {
             auto length = fresh_lengths.find(id);
             if (length != fresh_lengths.end()) {
-                return Range{length->second, length->second};
+                return Range{ length->second, length->second };
             }
         }
         if (in.op == Op::LoadGlobal) {
             auto global = global_ints.find(in.imm_u32);
-            return global != global_ints.end() ? std::optional<Range>(Range{global->second, global->second}) : std::nullopt;
+            return global != global_ints.end() ? std::optional<Range>(Range{ global->second, global->second }) : std::nullopt;
         }
         if (in.op == Op::Dup && in.operands.size() == 1) {
             return range_of(in.operands[0], depth + 1);
         }
-        if ((in.op != Op::DynAdd && in.op != Op::DynSub && in.op != Op::DynMul &&
-             in.op != Op::DynMod && in.op != Op::IMod) || in.operands.size() != 2) {
+        if ((in.op != Op::DynAdd && in.op != Op::DynSub && in.op != Op::DynMul && in.op != Op::DynMod && in.op != Op::IMod) ||
+            in.operands.size() != 2) {
             return std::nullopt;
         }
         auto lhs = range_of(in.operands[0], depth + 1);
@@ -418,8 +474,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             const int64_t bound = rhs->lo < 0 ? -rhs->lo : rhs->lo;
             // Integer remainder has the dividend's sign and magnitude below
             // the divisor's. This holds for either divisor sign.
-            return Range{lhs->lo >= 0 ? 0 : std::max(lhs->lo, 1 - bound),
-                         lhs->hi <= 0 ? 0 : std::min(lhs->hi, bound - 1)};
+            return Range{ lhs->lo >= 0 ? 0 : std::max(lhs->lo, 1 - bound), lhs->hi <= 0 ? 0 : std::min(lhs->hi, bound - 1) };
         }
         int64_t lo = 0, hi = 0;
         if (in.op == Op::DynAdd) {
@@ -430,10 +485,8 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             hi = lhs->hi - rhs->lo;
         } else {
             int64_t products[4];
-            if (!multiply_fits_int48(lhs->lo, rhs->lo, products[0]) ||
-                !multiply_fits_int48(lhs->lo, rhs->hi, products[1]) ||
-                !multiply_fits_int48(lhs->hi, rhs->lo, products[2]) ||
-                !multiply_fits_int48(lhs->hi, rhs->hi, products[3])) {
+            if (!multiply_fits_int48(lhs->lo, rhs->lo, products[0]) || !multiply_fits_int48(lhs->lo, rhs->hi, products[1]) ||
+                !multiply_fits_int48(lhs->hi, rhs->lo, products[2]) || !multiply_fits_int48(lhs->hi, rhs->hi, products[3])) {
                 return std::nullopt;
             }
             lo = *std::min_element(std::begin(products), std::end(products));
@@ -442,7 +495,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
         if (lo < kInt48Min || hi > kInt48Max) {
             return std::nullopt;
         }
-        return Range{lo, hi};
+        return Range{ lo, hi };
     };
     struct Write {
         BlockId block = InvalidBlock;
@@ -457,8 +510,8 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             if (in.imm_u32 >= writes.size()) {
                 continue;
             }
-            if (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
-                in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
+            if (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
                 Write &w = writes[in.imm_u32];
                 ++w.count;
                 w.block = b.id;
@@ -514,7 +567,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
         if (initialized) {
-            slot_ranges[slot] = Range{0, *modulus - 1};
+            slot_ranges[slot] = Range{ 0, *modulus - 1 };
             mul.proven_int48 = true;
             mod.proven_int48 = true;
         }
@@ -530,7 +583,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             const Inst &store = f.inst(w.value);
             std::optional<Range> value;
             if (store.op == Op::StoreImmSlot && fits_int48_i64(store.imm_int)) {
-                value = Range{store.imm_int, store.imm_int};
+                value = Range{ store.imm_int, store.imm_int };
             } else if (store.op == Op::StoreSlot && store.operands.size() == 1) {
                 value = range_of(store.operands[0], 0);
             }
@@ -544,8 +597,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     if (in.op != Op::LoadSlot || in.imm_u32 != slot) {
                         continue;
                     }
-                    if ((b.id == w.block && pos <= w.position) ||
-                        (b.id != w.block && reaches_without(f, f.entry, b.id, w.block))) {
+                    if ((b.id == w.block && pos <= w.position) || (b.id != w.block && reaches_without(f, f.entry, b.id, w.block))) {
                         dominates_reads = false;
                     }
                 }
@@ -573,10 +625,9 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
     for (const Block &b : f.blocks) {
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const Inst &in = f.inst(b.insts[pos]);
-            if (in.imm_u32 < all_writes.size() &&
-                (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::CopySlot ||
-                 in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot)) {
-                all_writes[in.imm_u32].push_back({b.id, pos, b.insts[pos]});
+            if (in.imm_u32 < all_writes.size() && (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::CopySlot ||
+                                                   in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot)) {
+                all_writes[in.imm_u32].push_back({ b.id, pos, b.insts[pos] });
             }
         }
     }
@@ -595,9 +646,8 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 const Inst &store = f.inst(w.id);
                 std::optional<Range> value;
                 if (store.op == Op::StoreImmSlot && fits_int48_i64(store.imm_int)) {
-                    value = Range{store.imm_int, store.imm_int};
-                } else if (store.op == Op::CopySlot && store.imm_int >= 0 &&
-                           static_cast<size_t>(store.imm_int) < slot_ranges.size()) {
+                    value = Range{ store.imm_int, store.imm_int };
+                } else if (store.op == Op::CopySlot && store.imm_int >= 0 && static_cast<size_t>(store.imm_int) < slot_ranges.size()) {
                     value = slot_ranges[static_cast<size_t>(store.imm_int)];
                 } else if (store.op == Op::StoreSlot && store.operands.size() == 1) {
                     const Inst &source = f.inst(store.operands[0]);
@@ -630,8 +680,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     for (size_t pos = 0; pos < b.insts.size(); ++pos) {
                         const Inst &in = f.inst(b.insts[pos]);
                         if (in.op == Op::LoadSlot && in.imm_u32 == slot &&
-                            ((b.id == w.block && pos <= w.position) ||
-                             (b.id != w.block && reaches_without(f, f.entry, b.id, w.block)))) {
+                            ((b.id == w.block && pos <= w.position) || (b.id != w.block && reaches_without(f, f.entry, b.id, w.block)))) {
                             dominates = false;
                         }
                     }
@@ -648,8 +697,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             for (const LocatedWrite &update : updates) {
                 const Inst &arithmetic = f.inst(f.inst(update.id).operands[0]);
                 auto step = range_of(arithmetic.operands[1], 0);
-                if (!step || initial->lo < 0 ||
-                    (arithmetic.op == Op::DynAdd && step->lo < 0) ||
+                if (!step || initial->lo < 0 || (arithmetic.op == Op::DynAdd && step->lo < 0) ||
                     (arithmetic.op == Op::DynMul && step->lo < 1)) {
                     valid = false;
                     break;
@@ -659,7 +707,11 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     const Inst &branch = f.inst(guard.terminator);
                     const Inst *cmp = nullptr;
                     BlockId true_target = InvalidBlock;
-                    if (!positive_test(branch, cmp, true_target) || reaches_without(f, f.entry, update.block, true_target)) {
+                    if (!positive_test(branch, cmp, true_target)) {
+                        continue;
+                    }
+                    const BlockId false_target = true_target == branch.target0 ? branch.target1 : branch.target0;
+                    if (!edge_dominates(f, guard.id, true_target, false_target, update.block)) {
                         continue;
                     }
                     if (cmp->operands.size() != 2 || !load_from_slot(cmp->operands[0], slot)) {
@@ -675,8 +727,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     }
                     int64_t result_max = 0;
                     if (arithmetic.op == Op::DynAdd) {
-                        if (step->hi > kInt48Max || old_max > kInt48Max - step->hi ||
-                            initial->hi > kInt48Max - step->hi) {
+                        if (step->hi > kInt48Max || old_max > kInt48Max - step->hi || initial->hi > kInt48Max - step->hi) {
                             continue;
                         }
                         result_max = old_max + step->hi;
@@ -707,8 +758,120 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     break;
                 }
             }
+            // companion-counter fallback: one init block dominates every update
+            // and is the only reset of a bounded witness counter bumped by each
+            // update (or its predecessor), bounding the increments between resets.
+            if (!valid && initial_writes.size() == 1 && !updates.empty() && initial->lo >= 0) {
+                const BlockId init_blk = initial_writes[0].block;
+                bool all_add_ok = true;
+                int64_t max_step = 0;
+                std::vector<uint32_t> updates_in_block(f.blocks.size(), 0);
+                for (const LocatedWrite &update : updates) {
+                    const Inst &arithmetic = f.inst(f.inst(update.id).operands[0]);
+                    auto step = range_of(arithmetic.operands[1], 0);
+                    if (arithmetic.op != Op::DynAdd || !step || step->lo < 0 || step->hi > (1LL << 30) || update.block == init_blk ||
+                        reaches_without(f, f.entry, update.block, init_blk)) {
+                        all_add_ok = false;
+                        break;
+                    }
+                    max_step = std::max(max_step, step->hi);
+                    if (++updates_in_block[update.block] > 1) {
+                        all_add_ok = false;
+                        break;
+                    }
+                }
+                if (all_add_ok) {
+                    // identify private slots with known slot_ranges whose every write outside
+                    // `init_blk` is a strictly positive increment `c = c + d` (d >= 1).
+                    std::vector<int64_t> witness_span(f.num_slots, -1);
+                    std::vector<std::vector<uint32_t>> block_witnesses(f.blocks.size());
+                    for (uint32_t c = 0; c < f.num_slots; ++c) {
+                        if (c == slot || !slot_ranges[c] || all_writes[c].empty()) {
+                            continue;
+                        }
+                        const int64_t span = slot_ranges[c]->hi - slot_ranges[c]->lo;
+                        if (span < 0 || span > (1LL << 38)) {
+                            continue;
+                        }
+                        bool c_ok = true;
+                        std::vector<BlockId> inc_blocks;
+                        for (const LocatedWrite &cw : all_writes[c]) {
+                            if (cw.block == init_blk) {
+                                continue;
+                            }
+                            const Inst &st = f.inst(cw.id);
+                            if (st.op != Op::StoreSlot || st.operands.size() != 1) {
+                                c_ok = false;
+                                break;
+                            }
+                            const Inst &ar = f.inst(st.operands[0]);
+                            if (ar.op != Op::DynAdd || ar.operands.size() != 2 || !load_from_slot(ar.operands[0], c)) {
+                                c_ok = false;
+                                break;
+                            }
+                            auto d = range_of(ar.operands[1], 0);
+                            if (!d || d->lo < 1) {
+                                c_ok = false;
+                                break;
+                            }
+                            inc_blocks.push_back(cw.block);
+                        }
+                        if (c_ok && !inc_blocks.empty()) {
+                            witness_span[c] = span;
+                            for (BlockId ib : inc_blocks) {
+                                block_witnesses[ib].push_back(c);
+                            }
+                        }
+                    }
+                    std::vector<bool> used_witness(f.num_slots, false);
+                    bool all_witnessed = true;
+                    for (const LocatedWrite &update : updates) {
+                        const Block &ub = f.blocks[update.block];
+                        if (!block_witnesses[ub.id].empty()) {
+                            used_witness[block_witnesses[ub.id][0]] = true;
+                            continue;
+                        }
+                        if (ub.preds.empty()) {
+                            all_witnessed = false;
+                            break;
+                        }
+                        bool preds_ok = true;
+                        for (BlockId p : ub.preds) {
+                            if (p == ub.id || p == init_blk || block_witnesses[p].empty()) {
+                                preds_ok = false;
+                                break;
+                            }
+                            used_witness[block_witnesses[p][0]] = true;
+                        }
+                        if (!preds_ok) {
+                            all_witnessed = false;
+                            break;
+                        }
+                    }
+                    if (all_witnessed) {
+                        int64_t total_budget = 0;
+                        bool budget_ok = true;
+                        for (uint32_t c = 0; c < f.num_slots; ++c) {
+                            if (!used_witness[c]) {
+                                continue;
+                            }
+                            if (witness_span[c] < 0 || total_budget > (1LL << 40) - witness_span[c]) {
+                                budget_ok = false;
+                                break;
+                            }
+                            total_budget += witness_span[c];
+                        }
+                        int64_t delta = 0;
+                        if (budget_ok && total_budget <= (1LL << 40) && multiply_fits_int48(total_budget * 2, max_step, delta) &&
+                            initial->hi <= kInt48Max - delta) {
+                            upper = initial->hi + delta;
+                            valid = true;
+                        }
+                    }
+                }
+            }
             if (valid) {
-                slot_ranges[slot] = Range{initial->lo, upper};
+                slot_ranges[slot] = Range{ initial->lo, upper };
                 for (const LocatedWrite &update : updates) {
                     f.inst(f.inst(update.id).operands[0]).proven_int48 = true;
                 }
@@ -729,14 +892,21 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
     }
 }
 
-// Recognize reads of a private, fixed-size integer array in a guarded stride
-// loop. For example, `while (pc < program.length()) { program[pc];
-// program[pc + 1]; pc += 2; }` is in bounds when the program length is a
-// multiple of two. Keeping this separate from integer-element analysis is
-// important: an integer-only array can still return None outside its bounds.
+/*
+    Recognize reads of a private, fixed-size integer array in a guarded stride loop.
+    For example,
+        while (pc < program.length()) {
+            program[pc];
+            program[pc + 1];
+            pc += 2;
+        }
+    is in bounds when the program length is a multiple of two
+
+    this check being separate from int element analysis is very important. an int only array can return None outside of it's bounds.
+*/
 void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slots, uint32_t length_method_name_idx) {
-    if (int_array_slots.empty() || length_method_name_idx == UINT32_MAX || f.entry == InvalidBlock ||
-        f.num_slots > 256 || f.blocks.size() > 512 || f.insts.size() > 4096) {
+    if (int_array_slots.empty() || length_method_name_idx == UINT32_MAX || f.entry == InvalidBlock || f.num_slots > 256 ||
+        f.blocks.size() > 512 || f.insts.size() > 4096) {
         return;
     }
     struct Write {
