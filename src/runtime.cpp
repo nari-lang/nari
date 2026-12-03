@@ -357,10 +357,9 @@ bool ScriptRuntime::initialize_result_template(
             cache.methods.clear();
             return false;
         }
-        cache.methods.push_back(
-            ResultMethodTmpl{ slot, fn.name, fn.jit_func_idx, fn.jit_locals_count, fn.jit_meta, fn.jit_inline_kind, fn.jit_native_kind,
-                              fn.jit_inline_imm, fn.jit_param_count, fn.jit_rest_param_index, fn.jit_js_undefined_params }
-        );
+        cache.methods.push_back(ResultMethodTmpl{ slot, fn.name, fn.jit_func_idx, fn.jit_locals_count, fn.jit_meta, fn.jit_inline_kind,
+                                                  fn.jit_native_kind, fn.jit_inline_imm, fn.jit_param_count, fn.jit_rest_param_index,
+                                                  fn.jit_js_undefined_params });
         cache.fields[slot] = Value::none();
     }
     cache.usable = found_data && !cache.methods.empty();

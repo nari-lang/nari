@@ -135,7 +135,5 @@ VM::VM(int argc, char **argv, bool enable_jit) : chunk(nullptr), gdb_nari_active
 #endif
 }
 
-
-
 } // namespace bytecode
 } // namespace nari

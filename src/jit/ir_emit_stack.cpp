@@ -541,9 +541,7 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         arch::Gp arr = cc.new_gp64("ir_push_arr");
         arch::load(cc, arr, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
         arch::zero_extend_48(cc, arr);
-        arch::cmp_mem8_imm(
-            cc, arch::ptr8(arr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._array))
-        );
+        arch::cmp_mem8_imm(cc, arch::ptr8(arr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._array)));
         arch::jcc(cc, arch::CC::kNE, slow);
 
         arch::Gp fin = cc.new_gp64("ir_push_fin");

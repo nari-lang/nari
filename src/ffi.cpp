@@ -1534,8 +1534,8 @@ std::string nari::FFIRegistry::find_library(const std::string &name) {
 // helper functions for struct marshalling
 std::shared_ptr<FFIStructDef> create_struct_def_from_type(const std::string &type_name) {
     std::vector<std::string> resolving;
-    std::function<std::shared_ptr<FFIStructDef>(const std::string &)> create =
-        [&](const std::string &requested_name) -> std::shared_ptr<FFIStructDef> {
+    std::function<std::shared_ptr<FFIStructDef>(const std::string &)> create = [&](const std::string &requested_name
+                                                                               ) -> std::shared_ptr<FFIStructDef> {
         const nari::TypeDecl *type_decl = Parser::get_registered_type(requested_name);
 
         if (!type_decl) {

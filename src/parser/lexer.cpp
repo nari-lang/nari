@@ -711,9 +711,8 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                     tok.line = start_line;
                     tok.col = start_col;
                     if (errors) {
-                        errors->push_back(
-                            { filename, start_line, start_col, "Invalid hex literal: expected at least one hex digit after 0x" }
-                        );
+                        errors->push_back({ filename, start_line, start_col,
+                                            "Invalid hex literal: expected at least one hex digit after 0x" });
                         push_tok(TokenKind::TK_EOF, "", line, col);
                         return tokens_out;
                     }

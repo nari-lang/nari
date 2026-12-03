@@ -30,14 +30,14 @@ inline constexpr BlockId InvalidBlock = -1;
 // Number is a value that may overflow to float.
 enum class Ty : uint8_t {
     Bottom = 0, // inference-internal: "no value computed yet"
-    
+
     // infer_types() never leaves this in a value's type (-> Unknown).
-    Unknown,    // not yet known / dynamically typed Value
-    Int48,      // integer in [INT48_MIN, INT48_MAX] (unboxed raw int64)
-    Float,      // IEEE-754 double (unboxed in xmm)
-    Number,     // int-or-float (e.g. an int op whose overflow may promote to float)
+    Unknown, // not yet known / dynamically typed Value
+    Int48,   // integer in [INT48_MIN, INT48_MAX] (unboxed raw int64)
+    Float,   // IEEE-754 double (unboxed in xmm)
+    Number,  // int-or-float (e.g. an int op whose overflow may promote to float)
     Bool,
-    Heap,       // heap pointer (string/array/object/function) - boxed Value
+    Heap, // heap pointer (string/array/object/function) - boxed Value
     None,
 };
 
@@ -104,41 +104,41 @@ enum class Op : uint16_t {
     DynStrictCmpNe,
 
     // generic boolean op on dynamic Values
-    Not,             // !operand using Nari truthiness -> Bool
-    JsTruthy,        // JavaScript truthiness conversion -> Bool
-    IsNone,          // exact None test -> Bool
+    Not,      // !operand using Nari truthiness -> Bool
+    JsTruthy, // JavaScript truthiness conversion -> Bool
+    IsNone,   // exact None test -> Bool
 
     // locals (replaced by SSA values + Phi after construction)
-    LoadSlot,        // imm_int = slot index -> Value
-    StoreSlot,       // operand[0] -> slot imm_int (no result)
-    LoadGlobal,      // imm_int = string/name index -> Value
-    StoreGlobal,     // operand[0] -> global name imm_int (no result)
-    LoadCapture,     // imm_u32 = capture cell index -> Value (closure upvalue read)
-    StoreCapture,    // operand[0] -> capture cell imm_u32 (peek; no result)
-    Pop,             // discard operand[0] (stack-machine bookkeeping; DCE'd in SSA)
-    Dup,             // copy of operand[0] (lowers OP_DUP; a copy in SSA, copy-prop'd)
+    LoadSlot,     // imm_int = slot index -> Value
+    StoreSlot,    // operand[0] -> slot imm_int (no result)
+    LoadGlobal,   // imm_int = string/name index -> Value
+    StoreGlobal,  // operand[0] -> global name imm_int (no result)
+    LoadCapture,  // imm_u32 = capture cell index -> Value (closure upvalue read)
+    StoreCapture, // operand[0] -> capture cell imm_u32 (peek; no result)
+    Pop,          // discard operand[0] (stack-machine bookkeeping; DCE'd in SSA)
+    Dup,          // copy of operand[0] (lowers OP_DUP; a copy in SSA, copy-prop'd)
 
     // fused slot-store forms (no result, no operand stack traffic).
-    StoreImmSlot,    // imm_int = int48 constant, imm_u32 = dst slot
-    StoreBImmSlot,   // imm_int = 0/1, imm_u32 = dst slot
-    StoreNSlot,      // imm_u32 = dst slot (writes NaN-boxed none)
-    StoreCSlot,      // imm_int = LoadConst pool index, imm_u32 = dst slot
-    CopySlot,        // imm_int = src slot, imm_u32 = dst slot
+    StoreImmSlot,  // imm_int = int48 constant, imm_u32 = dst slot
+    StoreBImmSlot, // imm_int = 0/1, imm_u32 = dst slot
+    StoreNSlot,    // imm_u32 = dst slot (writes NaN-boxed none)
+    StoreCSlot,    // imm_int = LoadConst pool index, imm_u32 = dst slot
+    CopySlot,      // imm_int = src slot, imm_u32 = dst slot
 
     // aggregate / string helpers
-    MakeArray,       // imm_u32 elements -> Value
-    ArrayPush,       // target/value -> mutated target Value
-    ArraySpread,     // target/iterable -> mutated target Value
-    MakeObject,      // imm_u32 pairs -> Value
-    MakeClosure,     // imm_u32 function index; capture descriptors remain at bytecode_pc
-    StrConcat,       // lhs/rhs -> string-ish Value
-    StrConcatN,      // imm_u32 = N (3..16) operands -> concatenated string Value
-    SubstrToNumber,  // str/start -> number Value (fused to_number(s.substr(start)))
-    LoadThis,        // -> current_frame().receiver / current_instance Value
-    NewInstance,     // imm_u32 = class_name_idx, imm_int = argc, operands[0..argc-1] -> ClassInstance Value
-    StrAppendSlot,   // operand[0] appended to local imm_u32; updated slot -> Value
-    FormatValue,     // operand[0], imm_u32 format spec -> string Value
-    IterArray,       // operand[0] iterable -> normalized array Value (for-in helper)
+    MakeArray,      // imm_u32 elements -> Value
+    ArrayPush,      // target/value -> mutated target Value
+    ArraySpread,    // target/iterable -> mutated target Value
+    MakeObject,     // imm_u32 pairs -> Value
+    MakeClosure,    // imm_u32 function index; capture descriptors remain at bytecode_pc
+    StrConcat,      // lhs/rhs -> string-ish Value
+    StrConcatN,     // imm_u32 = N (3..16) operands -> concatenated string Value
+    SubstrToNumber, // str/start -> number Value (fused to_number(s.substr(start)))
+    LoadThis,       // -> current_frame().receiver / current_instance Value
+    NewInstance,    // imm_u32 = class_name_idx, imm_int = argc, operands[0..argc-1] -> ClassInstance Value
+    StrAppendSlot,  // operand[0] appended to local imm_u32; updated slot -> Value
+    FormatValue,    // operand[0], imm_u32 format spec -> string Value
+    IterArray,      // operand[0] iterable -> normalized array Value (for-in helper)
 
     // memory
     LoadIndex,       // arr=operand[0], idx=operand[1] -> Value
@@ -151,8 +151,8 @@ enum class Op : uint16_t {
     CloseUpvalues,   // imm_u32 = first local slot to close; no operands, no result
 
     // calls
-    Call,            // callee/args via operands + imm
-    CallSpread,      // callee/args-array -> Value; imm_u32 = callee label index
+    Call,       // callee/args via operands + imm
+    CallSpread, // callee/args-array -> Value; imm_u32 = callee label index
     CallMethod,
 
     // SSA / control flow
@@ -163,7 +163,7 @@ enum class Op : uint16_t {
     Return,       // operand[0] = return value (or none)
 };
 
-// One SSA instruction. 
+// One SSA instruction.
 // `result` is its own ValueId (== index in Func::insts for real instructions) terminators / StoreSlot produce InvalidValue.
 struct Inst {
     Op op;
@@ -174,7 +174,7 @@ struct Inst {
     int64_t imm_int = 0;
     double imm_float = 0.0;
     uint32_t imm_u32 = 0; // slot index / const index / arg count / name index
-    
+
     // control-flow targets (Jump/Branch)
     BlockId target0 = InvalidBlock;
     BlockId target1 = InvalidBlock;
@@ -191,8 +191,8 @@ struct Block {
     ValueId terminator = InvalidValue; // Jump/Branch/Return
     std::vector<BlockId> preds;
     std::vector<BlockId> succs;
-    size_t start_pc = 0;               // bytecode offset of this block's first instruction
-    bool short_bounded_loop = false;   // every trip through this guard advances a counter; at most 16 trips
+    size_t start_pc = 0;             // bytecode offset of this block's first instruction
+    bool short_bounded_loop = false; // every trip through this guard advances a counter; at most 16 trips
 };
 
 struct Func {

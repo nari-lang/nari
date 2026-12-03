@@ -8,8 +8,8 @@
 
 #include "module_resolver.h"
 
-#include "../nari_fs.h"
 #include "../file_io.h"
+#include "../nari_fs.h"
 #include "../util.h"
 
 #include <ctype.h>

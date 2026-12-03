@@ -674,12 +674,10 @@ bool VM::execute_instruction() {
                                               : func_ref.is_array()  ? "array"
                                               : func_ref.is_object() ? "object"
                                                                      : "other";
-                    runtime_panic(
-                        Value::make_string(
-                            "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " +
-                            func_ref.to_string() + ")"
-                        )
-                    );
+                    runtime_panic(Value::make_string(
+                        "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " +
+                        func_ref.to_string() + ")"
+                    ));
                     return false;
                 }
 
@@ -2122,10 +2120,8 @@ bool VM::run(Chunk *compiled_chunk) {
         return call_function_value_sync(func_val, args, receiver);
     };
     // span form used by the hot delegate-trap path (no vector<Value> creation)
-    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc,
-                                                     const Value *receiver) -> Value {
-        return call_function_value_span(func_val, args, argc, receiver);
-    };
+    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc, const Value *receiver
+                                                 ) -> Value { return call_function_value_span(func_val, args, argc, receiver); };
     runtime->external_catch_function_value = [&](const Value &func_val) -> Value { return call_function_value_catching(func_val); };
     runtime->external_global_lookup = [&](const std::string &name) -> Value { return get_global(name); };
     runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value {

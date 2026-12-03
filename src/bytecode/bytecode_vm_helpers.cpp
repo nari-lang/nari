@@ -79,8 +79,8 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
 }
 
 void VM::run_event_loop() {
-    while (runtime->has_pending_events() && !has_error && !Runtime::g_shutdown_requested.load() &&
-           !Runtime::g_runtime_error_occurred.load()) {
+    while (runtime->has_pending_events() && !has_error && !Runtime::g_shutdown_requested.load() && !Runtime::g_runtime_error_occurred.load()
+    ) {
         runtime->process_completed_io(); // set_timeout completions
         runtime->fire_due_intervals();   // set_interval deadlines
         NARI_SLEEP_MILLIS(1);

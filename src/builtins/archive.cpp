@@ -243,8 +243,13 @@ struct FileGuard {
 #if !defined(_WIN32) && !defined(NARI_MCU) && !defined(__EMSCRIPTEN__)
 struct FdGuard {
     int fd = -1;
-    explicit FdGuard(int value = -1) : fd(value) {}
-    ~FdGuard() { if (fd >= 0) ::close(fd); }
+    explicit FdGuard(int value = -1) : fd(value) {
+    }
+    ~FdGuard() {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
     FdGuard(const FdGuard &) = delete;
     FdGuard &operator=(const FdGuard &) = delete;
 };
@@ -253,11 +258,19 @@ struct FdGuard {
 // or pre-existing symlink while creating parent directories.
 int open_archive_dir(int root_fd, const stdfs::path &relative, bool create) {
     int current = ::dup(root_fd);
-    if (current < 0) return -1;
+    if (current < 0) {
+        return -1;
+    }
     for (const auto &component : relative) {
         std::string name = component.string();
-        if (name.empty() || name == ".") continue;
-        if (name == "..") { ::close(current); errno = EINVAL; return -1; }
+        if (name.empty() || name == ".") {
+            continue;
+        }
+        if (name == "..") {
+            ::close(current);
+            errno = EINVAL;
+            return -1;
+        }
         if (create && ::mkdirat(current, name.c_str(), 0755) != 0 && errno != EEXIST) {
             int saved = errno;
             ::close(current);
@@ -430,7 +443,9 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
         }
 
         stdfs::path relative = stdfs::path(name).lexically_normal();
-        while (relative.filename().empty() && relative.has_parent_path()) relative = relative.parent_path();
+        while (relative.filename().empty() && relative.has_parent_path()) {
+            relative = relative.parent_path();
+        }
         const std::string relative_name = relative.generic_string();
         stdfs::path target = dest_root / relative;
         stdfs::path target_parent = target.parent_path();
@@ -474,7 +489,9 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
                 ARCHIVE_FAIL("Archive.extract: unsafe hardlink target '" + source_name + "'");
             }
             stdfs::path source_rel = stdfs::path(source_name).lexically_normal();
-            while (source_rel.filename().empty() && source_rel.has_parent_path()) source_rel = source_rel.parent_path();
+            while (source_rel.filename().empty() && source_rel.has_parent_path()) {
+                source_rel = source_rel.parent_path();
+            }
             if (source_rel == relative) {
                 ARCHIVE_FAIL("Archive.extract: hardlink entry '" + name + "' targets itself");
             }
@@ -483,7 +500,7 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
             }
 #if !defined(_WIN32) && !defined(NARI_MCU) && !defined(__EMSCRIPTEN__)
             FdGuard source_parent(open_archive_dir(root_fd.fd, source_rel.parent_path(), false));
-            struct stat source_stat{};
+            struct stat source_stat {};
             std::string source_leaf = source_rel.filename().string();
             if (source_parent.fd < 0 || ::fstatat(source_parent.fd, source_leaf.c_str(), &source_stat, AT_SYMLINK_NOFOLLOW) != 0 ||
                 !S_ISREG(source_stat.st_mode)) {
@@ -505,9 +522,13 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
                 ARCHIVE_FAIL("Archive.extract: hardlink target '" + source_name + "' escapes dest_dir");
             }
             stdfs::remove(target, err);
-            if (err) ARCHIVE_FAIL("Archive.extract: cannot replace hardlink entry '" + name + "': " + err.message());
+            if (err) {
+                ARCHIVE_FAIL("Archive.extract: cannot replace hardlink entry '" + name + "': " + err.message());
+            }
             stdfs::create_hard_link(source, target, err);
-            if (err) ARCHIVE_FAIL("Archive.extract: cannot create hardlink entry '" + name + "': " + err.message());
+            if (err) {
+                ARCHIVE_FAIL("Archive.extract: cannot create hardlink entry '" + name + "': " + err.message());
+            }
 #endif
             extracted_files.insert(relative_name);
             continue;
@@ -546,9 +567,13 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
 #else
             std::error_code lec;
             stdfs::remove(target, lec);
-            if (lec) ARCHIVE_FAIL("Archive.extract: cannot replace symlink '" + name + "': " + lec.message());
+            if (lec) {
+                ARCHIVE_FAIL("Archive.extract: cannot replace symlink '" + name + "': " + lec.message());
+            }
             stdfs::create_symlink(linkname, target, lec);
-            if (lec) ARCHIVE_FAIL("Archive.extract: cannot create symlink '" + name + "': " + lec.message());
+            if (lec) {
+                ARCHIVE_FAIL("Archive.extract: cannot create symlink '" + name + "': " + lec.message());
+            }
 #endif
             extracted_files.erase(relative_name);
             continue;
@@ -571,7 +596,7 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
             ARCHIVE_FAIL("Archive.extract: cannot replace file '" + name + "': " + std::strerror(errno));
         }
         FdGuard output_fd(::openat(parent_fd.fd, leaf.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644));
-        struct stat output_stat{};
+        struct stat output_stat {};
         if (output_fd.fd < 0 || ::fstat(output_fd.fd, &output_stat) != 0) {
             ARCHIVE_FAIL("Archive.extract: cannot open file '" + name + "' for write: " + std::strerror(errno));
         }
@@ -579,7 +604,9 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
             ARCHIVE_FAIL("Archive.extract: entry '" + name + "' is not a regular file on disk");
         }
         fg.fp = ::fdopen(output_fd.fd, "wb");
-        if (fg.fp != nullptr) output_fd.fd = -1;
+        if (fg.fp != nullptr) {
+            output_fd.fd = -1;
+        }
 #else
         stdfs::remove(target, err);
         if (err) {

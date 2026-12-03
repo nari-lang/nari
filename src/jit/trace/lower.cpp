@@ -1,7 +1,6 @@
 #ifndef DISABLE_JIT
-#include "trace/compiler.h"
-#include "asmjit_jit.h"
 #include "abi.h"
+#include "asmjit_jit.h"
 #include "asmjit_jit_async.h"
 #include "bytecode.h"
 #include "core_types.h"
@@ -9,6 +8,7 @@
 #include "jit_layout.h"
 #include "jit_tls.h"
 #include "stl_layout.h"
+#include "trace/compiler.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -133,7 +133,6 @@ static const int64_t tagInt = static_cast<int64_t>(0xFFFC);   // upper16 for Int
 static const int64_t tagFloat = static_cast<int64_t>(0x0000); // floats: upper16 < 0xFFFB
 static const int64_t tagBool = static_cast<int64_t>(0xFFFE);
 static const int64_t kIpOff = FrameIpOff;
-
 
 // VM::trace_last_iters, a compiled trace writes its loop iteration count here before returning.
 static const int64_t kVmTraceItersOff = VMTraceItersOff;
@@ -795,8 +794,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     };
     std::vector<SideExit> side_exits;
     auto append_deopt_arg = [&](SideExit &se, const AsmVEntry &value) {
-        if (value.is_lazy_cmp ||
-            (value.type != TraceType::Int && value.type != TraceType::Bool && value.type != TraceType::Float)) {
+        if (value.is_lazy_cmp || (value.type != TraceType::Int && value.type != TraceType::Bool && value.type != TraceType::Float)) {
             return false;
         }
         PushArg arg{};

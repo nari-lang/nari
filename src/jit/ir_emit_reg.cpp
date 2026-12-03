@@ -271,8 +271,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                         // Until a path-sensitive bounds proof exists, the register
                         // tier must keep its result boxed and dynamically typed.
                         if (in.type == ir::Ty::Int48 &&
-                            (!in.proven_inbounds || in.operands.size() < 2 ||
-                             irFuncs.inst(in.operands[1]).type != ir::Ty::Int48)) {
+                            (!in.proven_inbounds || in.operands.size() < 2 || irFuncs.inst(in.operands[1]).type != ir::Ty::Int48)) {
                             elig = false;
                             if (!reject) {
                                 reject = "array read inferred Int48 without bounds proof";
@@ -1587,8 +1586,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 break;
                             }
                             const bool is_add_op = in.op == ir::Op::DynAdd || in.op == ir::Op::IAdd;
-                            const void *helper = is_add_op ? reinterpret_cast<const void *>(jit_add)
-                                                           : reinterpret_cast<const void *>(jit_sub);
+                            const void *helper =
+                                is_add_op ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub);
                             const ir::Ty rty = esc_result_ty(in.type);
                             if (ra.ty != ir::Ty::Int48 || rb.ty != ir::Ty::Int48) {
                                 st.push_back(escape_ex(helper, 0, 0, 0, { &ra, &rb }, 2, true, rty));
@@ -1732,7 +1731,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             RE ra = st.back();
                             st.pop_back();
                             const bool multiply = in.op == ir::Op::DynMul || in.op == ir::Op::IMul;
-                            const void *helper = multiply ? reinterpret_cast<const void *>(jit_mul)
+                            const void *helper = multiply                  ? reinterpret_cast<const void *>(jit_mul)
                                                  : in.op == ir::Op::DynDiv ? reinterpret_cast<const void *>(jit_div)
                                                                            : reinterpret_cast<const void *>(jit_mod);
                             const ir::Ty rty = esc_result_ty(in.type);
@@ -1742,9 +1741,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 st.push_back({ result, ir::Ty::Int48 });
                                 break;
                             }
-                            const bool can_guard = in.op != ir::Op::DynDiv &&
-                                (ra.ty == ir::Ty::Int48 || raw_rep(ra.ty)) &&
-                                (rb.ty == ir::Ty::Int48 || raw_rep(rb.ty));
+                            const bool can_guard = in.op != ir::Op::DynDiv && (ra.ty == ir::Ty::Int48 || raw_rep(ra.ty)) &&
+                                                   (rb.ty == ir::Ty::Int48 || raw_rep(rb.ty));
                             if (!can_guard) {
                                 st.push_back(escape_ex(helper, 0, 0, 0, { &ra, &rb }, 2, true, rty));
                                 break;
@@ -1841,8 +1839,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                         break;
                                 }
                                 const bool can_guard =
-                                    (ra.ty == ir::Ty::Int48 || raw_rep(ra.ty)) &&
-                                    (rb.ty == ir::Ty::Int48 || raw_rep(rb.ty));
+                                    (ra.ty == ir::Ty::Int48 || raw_rep(ra.ty)) && (rb.ty == ir::Ty::Int48 || raw_rep(rb.ty));
                                 if (!can_guard) {
                                     st.push_back(escape_ex(h, 0, 0, 0, { &ra, &rb }, 2, true, ir::Ty::Bool));
                                     break;

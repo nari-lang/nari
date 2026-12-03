@@ -24,10 +24,14 @@ class JitSession final {
     // Returns true when a compiled trace handled the back edge and set VM::ip.
     bool on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_pc, bool was_recording);
     bool has_profitable_trace(uint32_t func_idx) const;
-    MethodJITBase::CompiledFunc method_entry(uint32_t idx) const { return this->method ? this->method->compiled_at(idx) : nullptr; }
-    bool method_compiled(uint32_t idx) const { return method_entry(idx) != nullptr; }
-    MethodJITBase::CompiledFunc compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr,
-                                               bool captures_ok = false);
+    MethodJITBase::CompiledFunc method_entry(uint32_t idx) const {
+        return this->method ? this->method->compiled_at(idx) : nullptr;
+    }
+    bool method_compiled(uint32_t idx) const {
+        return method_entry(idx) != nullptr;
+    }
+    MethodJITBase::CompiledFunc
+    compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr, bool captures_ok = false);
 
   private:
     const CompiledTrace *find_trace(uint32_t func_idx, size_t anchor_pc) const;

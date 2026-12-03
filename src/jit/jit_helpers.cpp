@@ -672,7 +672,8 @@ int64_t jit_check_none(VM *vm) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline, cold))
 #endif
-static void jit_call_depth_overflow(VM *vm) {
+static void
+jit_call_depth_overflow(VM *vm) {
     Value err = Value::make_string("Stack Overflow: maximum call-depth exceeded!");
     bool caught = vm->dispatch_throw(err);
     vm->has_error = !caught;
@@ -715,7 +716,8 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static bool jit_native_to_string(VM *vm, uint32_t argc, size_t args_base, size_t slot_base) {
+static bool
+jit_native_to_string(VM *vm, uint32_t argc, size_t args_base, size_t slot_base) {
     if (argc != 1) {
         return false;
     }
@@ -1045,7 +1047,8 @@ static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline, cold))
 #endif
-static void jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
+static void
+jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
     Value &func_val = vm->stack[slot_base];
     if (func_val.is_delegate()) {
         jit_call(vm, argc);
@@ -1061,12 +1064,9 @@ static void jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_i
                                                      : "other";
     std::string actual_value = func_val.to_string();
     vm->stack.resize(slot_base);
-    vm->runtime_panic(
-        Value::make_string(
-            "called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value +
-            ")"
-        )
-    );
+    vm->runtime_panic(Value::make_string(
+        "called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")"
+    ));
     if (vm->overflow_jmp) {
         std::longjmp(*vm->overflow_jmp, 1);
     }

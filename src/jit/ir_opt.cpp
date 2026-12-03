@@ -49,22 +49,8 @@ enum GvnClass {
     GC_N
 };
 static const char *gc_name(int c) {
-    static const char *name[GC_N] = { 
-        "divmod",
-        "fdiv",
-        "lglobal",
-        "lprop",
-        "lindex",
-        "lslot",
-        "lcap",
-        "strcat",
-        "farith",
-        "iarith",
-        "cmp",
-        "dyn",
-        "box",
-        "other"
-    };
+    static const char *name[GC_N] = { "divmod", "fdiv",   "lglobal", "lprop", "lindex", "lslot", "lcap",
+                                      "strcat", "farith", "iarith",  "cmp",   "dyn",    "box",   "other" };
     return (c >= 0 && c < GC_N) ? name[c] : "?";
 }
 static bool gc_expensive(int c) {

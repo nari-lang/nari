@@ -409,9 +409,9 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
 
     replxx::Replxx::colors_t byte_colors(ctx.size(), Color::DEFAULT);
 
-    static constexpr const char *KEYWORDS[] = { "func", "async",  "let",   "global",   "return", "if",   "else",
-                                                "for",  "while",  "in",     "break", "continue", "class",  "type", "enum",
-                                                "new",  "import", "export", "true",  "false",    "not" };
+    static constexpr const char *KEYWORDS[] = { "func", "async", "let",    "global", "return",   "if",    "else",
+                                                "for",  "while", "in",     "break",  "continue", "class", "type",
+                                                "enum", "new",   "import", "export", "true",     "false", "not" };
 
     size_t i = 0;
     while (i < ctx.size()) {

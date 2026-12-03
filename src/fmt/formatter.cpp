@@ -20,9 +20,9 @@ namespace {
 // words that are never call/index targets: affects `(`, `[`, and unary-op spacing
 bool is_keyword(const std::string &s) {
     static const std::unordered_set<std::string> kws = {
-        "if",    "else",    "while",  "for",  "foreach", "in",     "return", "switch",   "case",  "default", "match",
-        "let",   "global",  "const",  "func", "import",  "export", "from",   "as",       "type",  "union",   "enum",
-        "class", "extends", "static", "new",  "spawn",   "break",  "continue", "yield",
+        "if",    "else", "while",  "for",     "foreach", "in",     "return", "switch", "case",     "default",
+        "match", "let",  "global", "const",   "func",    "import", "export", "from",   "as",       "type",
+        "union", "enum", "class",  "extends", "static",  "new",    "spawn",  "break",  "continue", "yield",
     };
     return kws.count(s) > 0;
 }

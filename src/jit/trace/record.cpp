@@ -201,16 +201,42 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             bool comparison = false;
             if (lhs == TraceType::Int && rhs == TraceType::Int) {
                 switch (op) {
-                    case OpCode::OP_ADD: kind = Kind::IntAdd; break;
-                    case OpCode::OP_SUB: kind = Kind::IntSub; break;
-                    case OpCode::OP_MUL: kind = Kind::IntMul; break;
-                    case OpCode::OP_MOD: kind = Kind::IntMod; break;
-                    case OpCode::OP_LT: kind = Kind::IntLt; comparison = true; break;
-                    case OpCode::OP_LE: kind = Kind::IntLe; comparison = true; break;
-                    case OpCode::OP_GT: kind = Kind::IntGt; comparison = true; break;
-                    case OpCode::OP_GE: kind = Kind::IntGe; comparison = true; break;
-                    case OpCode::OP_EQ: kind = Kind::IntEq; comparison = true; break;
-                    default: kind = Kind::IntNe; comparison = true; break;
+                    case OpCode::OP_ADD:
+                        kind = Kind::IntAdd;
+                        break;
+                    case OpCode::OP_SUB:
+                        kind = Kind::IntSub;
+                        break;
+                    case OpCode::OP_MUL:
+                        kind = Kind::IntMul;
+                        break;
+                    case OpCode::OP_MOD:
+                        kind = Kind::IntMod;
+                        break;
+                    case OpCode::OP_LT:
+                        kind = Kind::IntLt;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_LE:
+                        kind = Kind::IntLe;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_GT:
+                        kind = Kind::IntGt;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_GE:
+                        kind = Kind::IntGe;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_EQ:
+                        kind = Kind::IntEq;
+                        comparison = true;
+                        break;
+                    default:
+                        kind = Kind::IntNe;
+                        comparison = true;
+                        break;
                 }
             } else if (lhs == TraceType::Float && rhs == TraceType::Float) {
                 if (op == OpCode::OP_MOD) {
@@ -218,15 +244,39 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                     break;
                 }
                 switch (op) {
-                    case OpCode::OP_ADD: kind = Kind::FloatAdd; break;
-                    case OpCode::OP_SUB: kind = Kind::FloatSub; break;
-                    case OpCode::OP_MUL: kind = Kind::FloatMul; break;
-                    case OpCode::OP_LT: kind = Kind::FloatLt; comparison = true; break;
-                    case OpCode::OP_LE: kind = Kind::FloatLe; comparison = true; break;
-                    case OpCode::OP_GT: kind = Kind::FloatGt; comparison = true; break;
-                    case OpCode::OP_GE: kind = Kind::FloatGe; comparison = true; break;
-                    case OpCode::OP_EQ: kind = Kind::FloatEq; comparison = true; break;
-                    default: kind = Kind::FloatNe; comparison = true; break;
+                    case OpCode::OP_ADD:
+                        kind = Kind::FloatAdd;
+                        break;
+                    case OpCode::OP_SUB:
+                        kind = Kind::FloatSub;
+                        break;
+                    case OpCode::OP_MUL:
+                        kind = Kind::FloatMul;
+                        break;
+                    case OpCode::OP_LT:
+                        kind = Kind::FloatLt;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_LE:
+                        kind = Kind::FloatLe;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_GT:
+                        kind = Kind::FloatGt;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_GE:
+                        kind = Kind::FloatGe;
+                        comparison = true;
+                        break;
+                    case OpCode::OP_EQ:
+                        kind = Kind::FloatEq;
+                        comparison = true;
+                        break;
+                    default:
+                        kind = Kind::FloatNe;
+                        comparison = true;
+                        break;
                 }
             } else {
                 abort_recording();
@@ -303,8 +353,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 uint8_t argc = insn_base[1];
                 Value *capture = static_cast<Value *>(rec.pending_closure_capture0);
                 int64_t next = capture->is_int() ? capture->get_int() + rec.pending_closure_imm : 0;
-                if (argc == 0 && !rec.type_vstack.empty() && capture->is_int() && next >= Value::INT48_MIN &&
-                    next <= Value::INT48_MAX) {
+                if (argc == 0 && !rec.type_vstack.empty() && capture->is_int() && next >= Value::INT48_MIN && next <= Value::INT48_MAX) {
                     rec.type_vstack.pop_back(); // pop the function placeholder
                     Kind kind = (rec.pending_closure_kind == JitInlineKind::ClosureAddConst) ? Kind::ClosureAddConst : Kind::ClosureInc;
                     jit::TraceStep s = jit::TraceStep::with_resume(kind, insn_pc);

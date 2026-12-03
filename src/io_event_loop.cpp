@@ -497,8 +497,10 @@ struct IOEventLoop::Impl {
         set(CURLOPT_MAXREDIRS, 5L);
         set(CURLOPT_PROTOCOLS_STR, "http,https");
         // Redirects from HTTPS must retain transport security.
-        bool secure = op->full_url.size() >= 8 &&
-                      std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+        bool secure =
+            op->full_url.size() >= 8 && std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) == b;
+            });
         set(CURLOPT_REDIR_PROTOCOLS_STR, secure ? "https" : "http,https");
         if (op->timeout_ms > 0) {
             set(CURLOPT_TIMEOUT_MS, op->timeout_ms);
@@ -512,9 +514,12 @@ struct IOEventLoop::Impl {
         set(CURLOPT_SSL_VERIFYHOST, 2L);
         set(CURLOPT_USERAGENT, "Nari-HTTP/1.0");
         set(
-            CURLOPT_WRITEFUNCTION, +[](char *data, size_t size, size_t count, void *target) -> size_t {
+            CURLOPT_WRITEFUNCTION,
+            +[](char *data, size_t size, size_t count, void *target) -> size_t {
                 auto &response = *static_cast<HttpOperation *>(target);
-                if (size != 0 && count > SIZE_MAX / size) { return 0; }
+                if (size != 0 && count > SIZE_MAX / size) {
+                    return 0;
+                }
                 size_t bytes = size * count;
                 const uint64_t limit = static_cast<uint64_t>(response.max_response_bytes);
                 if (response.max_response_bytes >= 0 &&
@@ -528,7 +533,8 @@ struct IOEventLoop::Impl {
         );
         set(CURLOPT_WRITEDATA, op.get());
         set(
-            CURLOPT_HEADERFUNCTION, +[](char *data, size_t size, size_t count, void *target) -> size_t {
+            CURLOPT_HEADERFUNCTION,
+            +[](char *data, size_t size, size_t count, void *target) -> size_t {
                 auto &response = *static_cast<HttpOperation *>(target);
                 size_t bytes = size * count;
                 std::string header(data, bytes);

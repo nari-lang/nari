@@ -45,14 +45,18 @@
 #ifndef NARI_SLEEP_MILLIS
 #define NARI_SLEEP_MILLIS(ms)                                                                                                              \
     do {                                                                                                                                   \
-        struct timespec _ts{ 0, static_cast<long>((ms)) * 1000000L };                                                                      \
+        struct timespec _ts {                                                                                                              \
+            0, static_cast<long>((ms)) * 1000000L                                                                                          \
+        };                                                                                                                                 \
         nanosleep(&_ts, nullptr);                                                                                                          \
     } while (0)
 #endif
 #ifndef NARI_SLEEP_MICROS
 #define NARI_SLEEP_MICROS(us)                                                                                                              \
     do {                                                                                                                                   \
-        struct timespec _ts{ 0, static_cast<long>((us)) * 1000L };                                                                         \
+        struct timespec _ts {                                                                                                              \
+            0, static_cast<long>((us)) * 1000L                                                                                             \
+        };                                                                                                                                 \
         nanosleep(&_ts, nullptr);                                                                                                          \
     } while (0)
 #endif

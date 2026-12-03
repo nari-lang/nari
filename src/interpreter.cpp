@@ -439,7 +439,6 @@ int main(int argc, char **argv) {
     signal(SIGTERM, signal_handler);
 #endif
 
-
     std::string src;
     std::error_code file_error;
     if (!nari::read_file(path, src, file_error)) {
@@ -560,8 +559,7 @@ int main(int argc, char **argv) {
                     return ERROR_READING_FILE;
                 }
                 auto bc_data = reinterpret_cast<const uint8_t *>(module_src.data());
-                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(
-                    nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size())
+                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size())
                 );
                 if (!mod_chunk) {
                     fprintf(stderr, "Failed to deserialize naric module: %s\n", module_path.c_str());

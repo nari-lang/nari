@@ -100,7 +100,7 @@ bool fuse_concat_chains(Func &f);
 // Fuses single-use to_number(s.substr(start)) into SubstrToNumber, avoiding the temporary substring StringObj allocation.
 bool fuse_substr_to_number(Func &f, uint32_t substr_name_idx, uint32_t to_number_name_idx);
 
-// Runs the IR optimization passes that are safe at this time. 
+// Runs the IR optimization passes that are safe at this time.
 // They are stack-aware, because generic lowering still uses the value stack of the VM.
 bool optimize(Func &f);
 bool thread_phi_branches(Func &f);

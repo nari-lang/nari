@@ -1,6 +1,6 @@
 #ifndef DISABLE_JIT
-#include "trace_jit.h"
 #include "bytecode.h"
+#include "trace_jit.h"
 #include <cstdint>
 
 namespace nari {
@@ -17,13 +17,11 @@ bool validate_trace_recording(const TraceRecording &rec, const bytecode::Chunk &
     for (const TraceStep &step : rec.steps) {
         using Kind = TraceStep::Kind;
         const bool requires_resume = step.kind == Kind::IntAdd || step.kind == Kind::IntSub || step.kind == Kind::IntMul ||
-                                     step.kind == Kind::IntMod || step.kind == Kind::SideExitIfFalse ||
-                                     step.kind == Kind::SideExitIfTrue || step.kind == Kind::ArrayGetIdx ||
-                                     step.kind == Kind::ArraySetIdx || step.kind == Kind::ClosureInc ||
+                                     step.kind == Kind::IntMod || step.kind == Kind::SideExitIfFalse || step.kind == Kind::SideExitIfTrue ||
+                                     step.kind == Kind::ArrayGetIdx || step.kind == Kind::ArraySetIdx || step.kind == Kind::ClosureInc ||
                                      step.kind == Kind::ClosureAddConst;
         const bool branch_exit = step.kind == Kind::SideExitIfFalse || step.kind == Kind::SideExitIfTrue;
-        if (requires_resume && (!step.resume_pc || *step.resume_pc > code_size ||
-                                (*step.resume_pc == code_size && !branch_exit))) {
+        if (requires_resume && (!step.resume_pc || *step.resume_pc > code_size || (*step.resume_pc == code_size && !branch_exit))) {
             return false;
         }
     }

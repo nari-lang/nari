@@ -183,7 +183,7 @@ struct IOThreadPool::Impl {
                 wake.notify_all();
             });
         }
-        // Fatal libc exit paths bypass runtime destructors. 
+        // Fatal libc exit paths bypass runtime destructors.
         // Register after network initialization so workers stop before library/stdio cleanup.
         // process.exit() stops this pool explicitly before calling _exit().
         auto &value = registry();

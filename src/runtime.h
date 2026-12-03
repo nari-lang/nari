@@ -201,10 +201,8 @@ class ScriptRuntime {
     }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
-        static constexpr const char *type_names[] = { 
-            "null", "int", "float", "string", "bool", "array",
-            "object", "function", "regex", "handle", "bytes"
-        };
+        static constexpr const char *type_names[] = { "null",   "int",      "float", "string", "bool", "array",
+                                                      "object", "function", "regex", "handle", "bytes" };
         static_assert(sizeof(type_names) / sizeof(type_names[0]) == TY_COUNT, "type_names must match TypeofIdx");
         for (size_t i = 0; i < typeof_values.size(); ++i) {
             typeof_values[i] = Value::make_const_string(type_names[i]);

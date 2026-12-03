@@ -8,8 +8,8 @@
 #include "ir_opt.h"
 #include <asmjit/core.h>
 
-#include <cstddef>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -68,8 +68,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     void drain_async();
 
     CompiledFunc compile_chunk(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx) override;
-    CompiledFunc compile_with_context(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, nari::bytecode::VM *vm,
-                                      bool captures_ok);
+    CompiledFunc compile_with_context(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, nari::bytecode::VM *vm, bool captures_ok);
     bool is_compiled(uint32_t chunk_idx) const override;
     CompiledFunc get_compiled(uint32_t chunk_idx) const override;
     CompiledFunc get_compiled_fast(uint32_t idx) const override;

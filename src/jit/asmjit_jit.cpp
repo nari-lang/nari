@@ -436,7 +436,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         cc.add_diagnostic_options(asmjit::DiagnosticOptions::kValidateAssembler | asmjit::DiagnosticOptions::kValidateIntermediate);
     }
     FuncNode *func_node = cc.add_func(FuncSignature::build<void, void *>());
-    // Density of operations that lower to a helper invoke. 
+    // Density of operations that lower to a helper invoke.
     // Pinning `vm` to a callee-saved register below pays off once per call but costs one register
     // from the allocation pool for the whole function, so it is only worth it
     // where calls are frequent compared to the amount of code competing for registers.
@@ -666,7 +666,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     // general-tier pointer in as the spec tier's guard-failure fallback target.
     const bool will_spec = spec_candidate != nullptr && *spec_candidate && getenv("NARI_DISABLE_SPEC_JIT") == nullptr &&
                            chunk.functions[chunk_idx].param_count > 0 && chunk.functions[chunk_idx].param_count <= 8;
-    
+
     if (async_jit_enabled() && spec_fallback == nullptr && !will_spec) {
         auto job = std::make_unique<CompileJob>();
         job->chunk_idx = chunk_idx;

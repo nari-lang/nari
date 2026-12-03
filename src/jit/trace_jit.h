@@ -118,7 +118,8 @@ struct TraceStep {
     };
 
     Kind kind;
-    TraceStep(Kind kind_) : kind(kind_) {}
+    TraceStep(Kind kind_) : kind(kind_) {
+    }
     static TraceStep with_resume(Kind kind, size_t pc) {
         TraceStep step(kind);
         step.resume_pc = pc;
