@@ -662,7 +662,7 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
         if (ic.meta0 && ic.meta0->leaf_method) {
             ic.leaf0 = ic.meta0->leaf_method;
         } else if (ic.compiled0 && jit_session) {
-            // TODO(jit): leaf-method inlining is not wired up yet! 
+            // TODO(jit): leaf-method inlining is not wired up yet!
             // deopt to the interpreter until the emit support lands.
             ic.leaf0 = &nari::bytecode::leaf_method_deopt_stub;
         }
@@ -831,7 +831,12 @@ void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t 
 }
 
 void VM::finish_call_frame(
-    FunctionMeta *func, uint32_t func_idx, size_t slot_base, const Value &closure_root, const CapturesList &cell_captures, const Value *receiver
+    FunctionMeta *func,
+    uint32_t func_idx,
+    size_t slot_base,
+    const Value &closure_root,
+    const CapturesList &cell_captures,
+    const Value *receiver
 #ifndef DISABLE_JIT
     ,
     JitMethodEntry compiled
@@ -914,9 +919,16 @@ void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t ar
         }
     }
 
-    finish_call_frame(func, func_idx, slot_base, closure_root, cell_captures, receiver
+    finish_call_frame(
+        func,
+        func_idx,
+        slot_base,
+        closure_root,
+        cell_captures,
+        receiver
 #ifndef DISABLE_JIT
-        , compiled
+        ,
+        compiled
 #endif
     );
 }
@@ -971,9 +983,16 @@ void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t ar
         stack.storage_end = dst + locals_needed;
     }
 
-    finish_call_frame(func, func_idx, slot_base, Value::none(), cell_captures, receiver
+    finish_call_frame(
+        func,
+        func_idx,
+        slot_base,
+        Value::none(),
+        cell_captures,
+        receiver
 #ifndef DISABLE_JIT
-        , compiled
+        ,
+        compiled
 #endif
     );
 }

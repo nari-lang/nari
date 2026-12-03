@@ -155,7 +155,7 @@ class Rc {
     Rc() noexcept = default;
     template <class... Args>
     static Rc make(Args &&...args) {
-        Box *b = new Box{ 1u, T(std::forward<Args>(args)...) };
+        Box *b = new Box{1u, T(std::forward<Args>(args)...)};
         Rc r;
         r.ptr = &b->v;
         r.cnt = &b->n;
@@ -883,7 +883,7 @@ struct ObjectShape {
         return field_name(field_ids[slot]);
     }
     NARI_ALWAYS_INLINE uint32_t slot_of(uint32_t fid) const noexcept {
-        if ((field_mask & (uint64_t{ 1 } << (fid & 63))) == 0) {
+        if ((field_mask & (uint64_t{1} << (fid & 63))) == 0) {
             return NoSlot;
         }
         const size_t n = field_ids.size();
@@ -1079,7 +1079,7 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     // cold
     std::string name;
     CapturesList captures;
-    // Callable values may carry fields of their own. 
+    // Callable values may carry fields of their own.
     std::unique_ptr<ObjectObj> properties;
     void cache_jit_captures() {
         jit_captures_raw = captures.get();
@@ -1150,9 +1150,9 @@ struct DelegateData : HeapHeader {
     Value handler;
     // delegate_trap() resolution cache
     const ObjectShape *trap_shape = nullptr;
-    int32_t trap_slots[4] = { -1, -1, -1, -1 };
-    uint64_t trap_fn_raw[4] = { 0, 0, 0, 0 };
-    void *trap_fast_entry[4] = { nullptr, nullptr, nullptr, nullptr };
+    int32_t trap_slots[4] = {-1, -1, -1, -1};
+    uint64_t trap_fn_raw[4] = {0, 0, 0, 0};
+    void *trap_fast_entry[4] = {nullptr, nullptr, nullptr, nullptr};
     DelegateData(Value t, Value h) : target(t), handler(h) {
         type_tag = ValueTag::Delegate;
     }

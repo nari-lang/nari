@@ -400,7 +400,8 @@ Value ScriptRuntime::builtin_fs_readFileBytes(Value *argvals, size_t argc, const
     auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
     io_op->file_path = argvals[0].to_string();
     return submit_async_result(
-        this, io_op,
+        this,
+        io_op,
         [](NariFileOperation *op) {
             const std::string &raw = op->result_string;
             return Value::make_bytes(reinterpret_cast<const uint8_t *>(raw.data()), raw.size());
@@ -502,7 +503,8 @@ Value ScriptRuntime::builtin_fs_listDir(Value *argvals, size_t argc, const nari:
     auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::ListDir);
     io_op->file_path = argvals[0].to_string();
     return submit_async_result(
-        this, io_op,
+        this,
+        io_op,
         [](NariFileOperation *op) {
             std::vector<Value> arr;
             arr.reserve(op->result_entries.size());

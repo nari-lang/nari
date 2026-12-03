@@ -255,9 +255,7 @@ Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::C
     send_op->port = static_cast<int>(argvals[2].as_number());
     send_op->data = argvals[3].to_string();
 
-    return submit_async_result(
-        this, send_op, [](UdpOperation *op) { return Value::make_int(static_cast<int64_t>(op->data.size())); }, net_error_result<UdpOperation>
-    );
+    return submit_async_result(this, send_op, [](UdpOperation *op) { return Value::make_int(static_cast<int64_t>(op->data.size())); }, net_error_result<UdpOperation>);
 }
 
 // UDP recv: sock.recv(timeout_ms?) -> Handle<Result<{ data: string, ip: string, port: int }, Error>>

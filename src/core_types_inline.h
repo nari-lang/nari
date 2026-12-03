@@ -27,7 +27,7 @@ inline const ObjectShape *ObjectShapeRegistry::extend(const ObjectShape *base, u
 
     auto next = std::make_unique<ObjectShape>();
     next->field_ids = base->field_ids;
-    next->field_mask = base->field_mask | (uint64_t{ 1 } << (fid & 63));
+    next->field_mask = base->field_mask | (uint64_t{1} << (fid & 63));
     next->field_ids.push_back(fid);
     const ObjectShape *ptr = next.get();
     this->shapes.push_back(std::move(next));
@@ -85,7 +85,7 @@ inline uint32_t intern_field(const std::string &name) {
         return id;
     }
 
-    // Repeated long property names are common in transpiled JavaScript. 
+    // Repeated long property names are common in transpiled JavaScript.
     // Avoid hashing the whole string on a hit.
     struct LongNameEntry {
         uint64_t key = 0;

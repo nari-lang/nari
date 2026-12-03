@@ -923,7 +923,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Bool:
             store_ffi_argument(
-                storage.bool_storage, storage.arg_pointers,
+                storage.bool_storage,
+                storage.arg_pointers,
                 arg.is_bool()  ? static_cast<uint8_t>(arg.get_bool() ? 1 : 0)
                 : arg.is_int() ? static_cast<uint8_t>(arg.get_int() != 0 ? 1 : 0)
                                : uint8_t{0}
@@ -966,7 +967,9 @@ union FFIReturnBuffer {
 };
 
 static Value unpack_ffi_return(
-    nari::FFIType return_type, const FFIReturnBuffer &rv, const std::vector<char> *struct_storage = nullptr,
+    nari::FFIType return_type,
+    const FFIReturnBuffer &rv,
+    const std::vector<char> *struct_storage = nullptr,
     const std::shared_ptr<FFIStructDef> &struct_def = nullptr
 ) {
     switch (return_type) {

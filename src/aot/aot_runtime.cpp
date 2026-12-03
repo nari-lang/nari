@@ -19,8 +19,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     std::set_new_handler([] { nari_oom_abort("heap allocation failed"); });
 
     if (!module || module->abi_version != NARI_AOT_ABI_VERSION) {
-        fprintf(stderr, "nari-aot: incompatible runtime/module ABI (got %u, want %u)\n",
-                module ? module->abi_version : 0u, NARI_AOT_ABI_VERSION);
+        fprintf(stderr, "nari-aot: incompatible runtime/module ABI (got %u, want %u)\n", module ? module->abi_version : 0u, NARI_AOT_ABI_VERSION);
         return 1;
     }
     if (!module->chunk_data || module->chunk_size == 0) {
@@ -31,9 +30,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     Runtime::reset_shutdown_flag();
     Runtime::reset_runtime_error_flag();
 
-    std::unique_ptr<nari::bytecode::Chunk> chunk(
-        nari::bytecode::BytecodeSerializer::deserialize(module->chunk_data, module->chunk_size)
-    );
+    std::unique_ptr<nari::bytecode::Chunk> chunk(nari::bytecode::BytecodeSerializer::deserialize(module->chunk_data, module->chunk_size));
     if (!chunk) {
         fprintf(stderr, "nari-aot: failed to deserialize embedded bytecode\n");
         return 1;
@@ -44,9 +41,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
         if (Parser::is_registered_type(ti.name)) {
             continue;
         }
-        auto type_decl = std::make_unique<nari::TypeDecl>(
-            ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct
-        );
+        auto type_decl = std::make_unique<nari::TypeDecl>(ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
         if (!ti.alias_target.empty()) {
             type_decl->alias_target = std::make_unique<nari::TypeAnnotation>(ti.alias_target);
         }

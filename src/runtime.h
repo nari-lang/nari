@@ -64,7 +64,7 @@ inline void reset_shutdown_flag() {
     g_shutdown_requested.store(false);
 }
 // global flag to signal runtime error occurred and execution should halt
-inline std::atomic<bool> g_runtime_error_occurred{ false };
+inline std::atomic<bool> g_runtime_error_occurred{false};
 // reset the runtime error flag (useful for running multiple scripts or REPL scenarios)
 inline void reset_runtime_error_flag() {
     g_runtime_error_occurred.store(false);
@@ -125,7 +125,7 @@ class ScriptRuntime {
         if (io_pool) {
             // HandlePtr is a GC-managed raw pointer. Capturing it in a C++
             // callback does not keep the handle or its result alive.
-            async_root_set(op.get(), { Value::make_handle(handle) });
+            async_root_set(op.get(), {Value::make_handle(handle)});
             io_pool->submit(op);
         }
     }
@@ -211,7 +211,7 @@ class ScriptRuntime {
     }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
-        static constexpr const char *type_names[] = { "null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes" };
+        static constexpr const char *type_names[] = {"null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes"};
         static_assert(sizeof(type_names) / sizeof(type_names[0]) == TY_COUNT, "type_names must match TypeofIdx");
         for (size_t i = 0; i < typeof_values.size(); ++i) {
             typeof_values[i] = Value::make_const_string(type_names[i]);
@@ -295,7 +295,7 @@ class ScriptRuntime {
             if (ctor.is_function() && ctor.get_function().variant_id != 0) {
                 ok_variant_desc_ = ctor.get_function().variant_id;
             } else {
-                return construct_variant("Ok", "Result", { value }, true);
+                return construct_variant("Ok", "Result", {value}, true);
             }
         }
         return make_variant_value(ok_variant_desc_, &value, 1);
@@ -306,7 +306,7 @@ class ScriptRuntime {
             if (ctor.is_function() && ctor.get_function().variant_id != 0) {
                 err_variant_desc_ = ctor.get_function().variant_id;
             } else {
-                return construct_variant("Err", "Result", { error }, true);
+                return construct_variant("Err", "Result", {error}, true);
             }
         }
         return make_variant_value(err_variant_desc_, &error, 1);
@@ -317,7 +317,7 @@ class ScriptRuntime {
         return make_variant_value(desc, args.empty() ? nullptr : args.data(), args.size());
     }
     Value make_error_result(const char *kind, const std::string &message) {
-        Value error = make_enum_variant("Error", kind ? kind : "OtherError", { Value::make_string(message) });
+        Value error = make_enum_variant("Error", kind ? kind : "OtherError", {Value::make_string(message)});
         return make_err(error);
     }
     // Enum variant descriptors, built from Parser enum decls at VM start.
@@ -504,7 +504,7 @@ class ScriptRuntime {
     }
 
   private:
-#define BUILTIN_NARI_ENTRY(bname, method) { bname, &ScriptRuntime::method },
+#define BUILTIN_NARI_ENTRY(bname, method) {bname, &ScriptRuntime::method},
 
     // builtin dispatch via hash lookup instead of linear string comparison
     // builtins take a raw pointer + count
@@ -528,7 +528,7 @@ class ScriptRuntime {
         }();
         return table;
 #else
-        static const BuiltinFnList table = { BUILTIN_FUNCTIONS(BUILTIN_NARI_ENTRY) };
+        static const BuiltinFnList table = {BUILTIN_FUNCTIONS(BUILTIN_NARI_ENTRY)};
         return table;
 #endif
     }
@@ -545,7 +545,7 @@ class ScriptRuntime {
         }();
         return table;
 #else
-        static const BuiltinFnList table = { METHOD_ONLY_BUILTINS(BUILTIN_NARI_ENTRY) };
+        static const BuiltinFnList table = {METHOD_ONLY_BUILTINS(BUILTIN_NARI_ENTRY)};
         return table;
 #endif
     }
@@ -562,7 +562,7 @@ class ScriptRuntime {
         }();
         return table;
 #else
-        static const BuiltinFnList table = { INTERNAL_BUILTIN_ALL_LISTS(BUILTIN_NARI_ENTRY) };
+        static const BuiltinFnList table = {INTERNAL_BUILTIN_ALL_LISTS(BUILTIN_NARI_ENTRY)};
         return table;
 #endif
     }
@@ -582,9 +582,10 @@ class ScriptRuntime {
         }();
         return table;
 #else
-        static const std::vector<BuiltinFn> table = { nullptr,
+        static const std::vector<BuiltinFn> table = {
+            nullptr,
 #define INTERNAL_BUILTIN_FN_ENTRY(bname, method) &ScriptRuntime::method,
-                                                      INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_FN_ENTRY)
+            INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_FN_ENTRY)
 #undef INTERNAL_BUILTIN_FN_ENTRY
         };
         return table;
@@ -592,9 +593,10 @@ class ScriptRuntime {
     }
 
     static const char *const *get_internal_builtin_names() {
-        static const char *const table[] = { nullptr,
+        static const char *const table[] = {
+            nullptr,
 #define INTERNAL_BUILTIN_NAME_ENTRY(bname, method) bname,
-                                             INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_NAME_ENTRY)
+            INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_NAME_ENTRY)
 #undef INTERNAL_BUILTIN_NAME_ENTRY
         };
         return table;
@@ -606,8 +608,8 @@ class ScriptRuntime {
     // Common holds the shared group every trusted origin may use.
     static const InternalBuiltinNameMap &get_internal_module_table(nari::ModuleOrigin origin) {
         static const InternalBuiltinNameMap empty;
-#define INTERNAL_BUILTIN_ID_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method) },
-#define STATIC_INTERNAL_TABLE(varname, list_macro) static const InternalBuiltinNameMap varname = { list_macro(INTERNAL_BUILTIN_ID_ENTRY) }
+#define INTERNAL_BUILTIN_ID_ENTRY(bname, method) {bname, static_cast<uint16_t>(InternalBuiltin::method)},
+#define STATIC_INTERNAL_TABLE(varname, list_macro) static const InternalBuiltinNameMap varname = {list_macro(INTERNAL_BUILTIN_ID_ENTRY)}
         switch (origin) {
             case nari::ModuleOrigin::Common: {
                 STATIC_INTERNAL_TABLE(common, INTERNAL_BUILTIN_COMMON_LIST);
@@ -727,24 +729,38 @@ class ScriptRuntime {
 #ifdef NARI_AOT_NO_INTERPRETER
     struct AotIoPoolHandle {
         IOThreadPool *ptr = nullptr;
-        void init(size_t n) { ptr = nari_aot_io_create(n); }
+        void init(size_t n) {
+            ptr = nari_aot_io_create(n);
+        }
         void reset() {
             if (ptr) {
                 nari_aot_io_destroy(ptr);
                 ptr = nullptr;
             }
         }
-        explicit operator bool() const noexcept { return ptr != nullptr; }
-        AotIoPoolHandle *operator->() noexcept { return this; }
-        void shutdown() { nari_aot_io_shutdown(ptr); }
-        void submit(const IOOperationPtr &op) { nari_aot_io_submit(ptr, &op); }
-        bool has_completed() { return nari_aot_io_has_completed(ptr); }
+        explicit operator bool() const noexcept {
+            return ptr != nullptr;
+        }
+        AotIoPoolHandle *operator->() noexcept {
+            return this;
+        }
+        void shutdown() {
+            nari_aot_io_shutdown(ptr);
+        }
+        void submit(const IOOperationPtr &op) {
+            nari_aot_io_submit(ptr, &op);
+        }
+        bool has_completed() {
+            return nari_aot_io_has_completed(ptr);
+        }
         IOOperationPtr pop_completed() {
             IOOperationPtr out;
             nari_aot_io_pop_completed(ptr, &out);
             return out;
         }
-        bool is_stopped() { return nari_aot_io_is_stopped(ptr); }
+        bool is_stopped() {
+            return nari_aot_io_is_stopped(ptr);
+        }
     };
     AotIoPoolHandle io_pool;
 #else

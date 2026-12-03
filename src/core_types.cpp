@@ -461,7 +461,7 @@ bool ObjectObj::dict_has_cached(StringObj *sk) const noexcept {
     if (NARI_UNLIKELY(!dict)) {
         return false;
     }
-    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{1});
     if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
         return true;
     }
@@ -478,7 +478,7 @@ const Value *ObjectObj::dict_get_cached(StringObj *sk) const noexcept {
     if (NARI_UNLIKELY(!dict)) {
         return nullptr;
     }
-    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+    const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{1});
     if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
         return &dict->values[sk->cached_slot];
     }
@@ -493,7 +493,7 @@ const Value *ObjectObj::dict_get_cached(StringObj *sk) const noexcept {
 
 void ObjectObj::dict_set_cached(StringObj *sk, Value val) {
     if (NARI_LIKELY(dict != nullptr)) {
-        const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{ 1 });
+        const auto *tag_ptr = reinterpret_cast<const ObjectShape *>(reinterpret_cast<uintptr_t>(dict) | uintptr_t{1});
         if (NARI_LIKELY(sk->cached_shape == tag_ptr && sk->cached_slot < dict->key_fids.size() && dict->key_fids[sk->cached_slot] == sk->field_id)) {
             dict->values[sk->cached_slot] = std::move(val);
             return;

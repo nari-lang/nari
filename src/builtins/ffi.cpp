@@ -120,7 +120,13 @@ bool utf16_to_utf8(const std::u16string &input, std::string &output) {
     output.resize(static_cast<size_t>(required));
 
     int converted = WideCharToMultiByte(
-        CP_UTF8, WC_ERR_INVALID_CHARS, reinterpret_cast<const wchar_t *>(input.data()), static_cast<int>(input.size()), output.data(), required, nullptr,
+        CP_UTF8,
+        WC_ERR_INVALID_CHARS,
+        reinterpret_cast<const wchar_t *>(input.data()),
+        static_cast<int>(input.size()),
+        output.data(),
+        required,
+        nullptr,
         nullptr
     );
 

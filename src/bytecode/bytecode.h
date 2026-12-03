@@ -132,7 +132,7 @@ struct OpcodeInfo {
 };
 
 inline constexpr OpcodeInfo OPCODE_INFO[] = {
-#define X(name, operands, variable) { #name, operands, variable },
+#define X(name, operands, variable) {#name, operands, variable},
     OPCODE_LIST(X)
 #undef X
 };
@@ -315,7 +315,7 @@ struct FunctionMeta {
                     uint16_t idx = (static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2];
                     if (idx < strings.size()) {
                         const std::string &name = strings[idx];
-                        module_ranges_.push_back({ pc, starts_with(name, top_level_pfx) ? name.substr(top_level_pfx.size()) : name });
+                        module_ranges_.push_back({pc, starts_with(name, top_level_pfx) ? name.substr(top_level_pfx.size()) : name});
                     }
                     pc += 3;
                     continue;
@@ -389,7 +389,7 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     for (size_t p = 0; p < func_code.size();) {
         OpCode op = static_cast<OpCode>(func_code[p]);
         if (op == OpCode::OP_CHECK_TYPE) {
-            return { JitInlineKind::None, 0 };
+            return {JitInlineKind::None, 0};
         }
         size_t w = decoded_instruction_size(func_code, p);
         if (w == 0) {
@@ -401,14 +401,12 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     // Check if offset `end_off` is a valid inlineable body terminator (OP_CHECK_TYPE
     // functions already bailed out above).
     constexpr size_t base = 0;
-    auto is_return_end = [&](size_t end_off) -> bool {
-        return end_off < func_code.size() && static_cast<OpCode>(func_code[end_off]) == OpCode::OP_RETURN;
-    };
+    auto is_return_end = [&](size_t end_off) -> bool { return end_off < func_code.size() && static_cast<OpCode>(func_code[end_off]) == OpCode::OP_RETURN; };
 
     // 0-arg closure getter: LOAD_CAPTURE(0) [CHECK_TYPE] RETURN.
     if (func_meta.param_count == 0 && base + 3 < func_code.size() && static_cast<OpCode>(func_code[base]) == OpCode::OP_LOAD_CAPTURE &&
         func_code[base + 1] == 0 && func_code[base + 2] == 0 && is_return_end(base + 3)) {
-        return { JitInlineKind::Capture0, 0 };
+        return {JitInlineKind::Capture0, 0};
     }
 
     // 2-arg body: LOAD_VAR(0) LOAD_VAR(1) op [CHECK_TYPE] RETURN
@@ -417,23 +415,23 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
         is_return_end(base + 7)) {
         switch (static_cast<OpCode>(func_code[base + 6])) {
             case OpCode::OP_ADD:
-                return { JitInlineKind::IntAdd, 0 };
+                return {JitInlineKind::IntAdd, 0};
             case OpCode::OP_SUB:
-                return { JitInlineKind::IntSub, 0 };
+                return {JitInlineKind::IntSub, 0};
             case OpCode::OP_MUL:
-                return { JitInlineKind::IntMul, 0 };
+                return {JitInlineKind::IntMul, 0};
             case OpCode::OP_LT:
-                return { JitInlineKind::LT, 0 };
+                return {JitInlineKind::LT, 0};
             case OpCode::OP_LE:
-                return { JitInlineKind::LE, 0 };
+                return {JitInlineKind::LE, 0};
             case OpCode::OP_GT:
-                return { JitInlineKind::GT, 0 };
+                return {JitInlineKind::GT, 0};
             case OpCode::OP_GE:
-                return { JitInlineKind::GE, 0 };
+                return {JitInlineKind::GE, 0};
             case OpCode::OP_EQ:
-                return { JitInlineKind::EQ, 0 };
+                return {JitInlineKind::EQ, 0};
             case OpCode::OP_NE:
-                return { JitInlineKind::NE, 0 };
+                return {JitInlineKind::NE, 0};
             default:
                 break;
         }
@@ -446,11 +444,11 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
             int64_t imm = func_meta.constants[cidx].as_int;
             switch (static_cast<OpCode>(func_code[base + 6])) {
                 case OpCode::OP_MUL:
-                    return { JitInlineKind::MulConst, imm };
+                    return {JitInlineKind::MulConst, imm};
                 case OpCode::OP_ADD:
-                    return { JitInlineKind::AddConst, imm };
+                    return {JitInlineKind::AddConst, imm};
                 case OpCode::OP_SUB:
-                    return { JitInlineKind::SubConst, imm };
+                    return {JitInlineKind::SubConst, imm};
                 default:
                     break;
             }
@@ -464,9 +462,9 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
             int64_t imm = func_meta.constants[cidx].as_int;
             switch (static_cast<OpCode>(func_code[base + 6])) {
                 case OpCode::OP_MUL:
-                    return { JitInlineKind::MulConst, imm };
+                    return {JitInlineKind::MulConst, imm};
                 case OpCode::OP_ADD:
-                    return { JitInlineKind::AddConst, imm };
+                    return {JitInlineKind::AddConst, imm};
                 default:
                     break;
             }
@@ -482,7 +480,7 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
         static_cast<OpCode>(func_code[5]) == OpCode::OP_STORE_CAPTURE && func_code[6] == 0 && func_code[7] == 0 &&
         static_cast<OpCode>(func_code[8]) == OpCode::OP_POP && static_cast<OpCode>(func_code[9]) == OpCode::OP_LOAD_CAPTURE && func_code[10] == 0 &&
         func_code[11] == 0 && is_return_end(12)) {
-        return { JitInlineKind::ClosureInc, 1 };
+        return {JitInlineKind::ClosureInc, 1};
     }
     // 0-arg closure that adds a constant to capture[0] and returns it.
     // Matches: LOAD_CAPTURE(0) LOAD_CONST(k) ADD STORE_CAPTURE(0) POP
@@ -494,20 +492,20 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
         func_code[13] == 0 && is_return_end(14)) {
         uint16_t cidx = (uint16_t(func_code[4]) << 8) | func_code[5];
         if (cidx < func_meta.constants.size() && func_meta.constants[cidx].type == Constant::Type::INT) {
-            return { JitInlineKind::ClosureAddConst, func_meta.constants[cidx].as_int };
+            return {JitInlineKind::ClosureAddConst, func_meta.constants[cidx].as_int};
         }
     }
     // 1-arg identity: LOAD_VAR(0) [CHECK_TYPE] RETURN  (4+ bytes)
     if (base + 3 < func_code.size() && static_cast<OpCode>(func_code[base + 0]) == OpCode::OP_LOAD_VAR && func_code[base + 1] == 0 &&
         func_code[base + 2] == 0 && is_return_end(base + 3)) {
-        return { JitInlineKind::Identity, 0 };
+        return {JitInlineKind::Identity, 0};
     }
     // 1-arg negate: LOAD_VAR(0) NEG [CHECK_TYPE] RETURN
     if (base + 4 < func_code.size() && static_cast<OpCode>(func_code[base + 0]) == OpCode::OP_LOAD_VAR && func_code[base + 1] == 0 &&
         func_code[base + 2] == 0 && static_cast<OpCode>(func_code[base + 3]) == OpCode::OP_NEG && is_return_end(base + 4)) {
-        return { JitInlineKind::Negate, 0 };
+        return {JitInlineKind::Negate, 0};
     }
-    return { JitInlineKind::None, 0 };
+    return {JitInlineKind::None, 0};
 }
 
 // serialized type field for FFI struct support
@@ -904,6 +902,7 @@ class VM {
 
     // Count a call to `func_idx` made from JIT-compiled code and compile it once it crosses JIT_THRESHOLD.
     void note_jit_callee(uint32_t func_idx);
+
   private:
     // Property inline cache
     // Direct-mapped, keyed by instruction pointer's name_idx hash.
@@ -1070,7 +1069,12 @@ class VM {
     void handle_call_stack_overflow();
     void pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed);
     NARI_ALWAYS_INLINE void finish_call_frame(
-        FunctionMeta *func, uint32_t func_idx, size_t slot_base, const Value &closure_root, const CapturesList &cell_captures, const Value *receiver
+        FunctionMeta *func,
+        uint32_t func_idx,
+        size_t slot_base,
+        const Value &closure_root,
+        const CapturesList &cell_captures,
+        const Value *receiver
 #ifndef DISABLE_JIT
         ,
         void (*compiled)(VM *)
@@ -1082,7 +1086,10 @@ class VM {
     // ScriptRuntime throw_flag into a bytecode-VM throw via dispatch_throw, false when the throw is uncaught.
     bool push_builtin_result(Value result);
     void call_user_function(
-        uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures = nullptr, const CapturesList &cell_captures = {},
+        uint32_t func_idx,
+        const std::vector<Value> &args,
+        const std::vector<Value> *captures = nullptr,
+        const CapturesList &cell_captures = {},
         const Value *receiver = nullptr
     );
     // allocation-free variant: reads argc args from the top of the VM stack WITHOUT popping them.
@@ -1317,7 +1324,7 @@ inline bool jit_format_value_body(VM *vm, uint32_t spec_idx) {
     VM::TempRootScope root_scope(*vm);
     root_scope.add(&value);
     Value spec_val = Value::make_string(vm->chunk->strings[spec_idx]);
-    Value args[2] = { value, spec_val };
+    Value args[2] = {value, spec_val};
     root_scope.add(&args[1]);
     vm->push(vm->call_builtin("__format_value", args, 2));
     return true;

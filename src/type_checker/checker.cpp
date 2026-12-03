@@ -96,8 +96,7 @@ void TypeCheckerImpl::bind_var(const std::string &name, TypeAnnotationPtr ty, bo
 }
 
 template <typename Scopes>
-static auto find_binding_in_scopes(Scopes &scopes, const std::string &name)
-    -> decltype(&scopes.back().find(name)->second) {
+static auto find_binding_in_scopes(Scopes &scopes, const std::string &name) -> decltype(&scopes.back().find(name)->second) {
     for (int i = static_cast<int>(scopes.size()) - 1; i >= 0; --i) {
         auto it = scopes[i].find(name);
         if (it != scopes[i].end()) {

@@ -624,7 +624,8 @@ static bool any_union_member(const TypeAnnotation *t, const Resolve &resolve, co
 
 bool TypeCheckerImpl::has_string_member(const TypeAnnotation *t) const {
     return any_union_member(
-        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        t,
+        [this](const TypeAnnotation *x) { return resolve_type(x); },
         [](const TypeAnnotation *r) { return r->kind == TypeKind::Named && !r->is_array && r->name == "string"; }
     );
 }
@@ -635,14 +636,14 @@ bool TypeCheckerImpl::is_named_shape(const TypeAnnotation *t, const char *name) 
 
 bool TypeCheckerImpl::contains_unknown(const TypeAnnotation *t) const {
     return any_union_member(
-        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
-        [this](const TypeAnnotation *r) { return is_named_shape(r, "unknown"); }
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); }, [this](const TypeAnnotation *r) { return is_named_shape(r, "unknown"); }
     );
 }
 
 bool TypeCheckerImpl::has_top_dynamic_member(const TypeAnnotation *t) const {
     return any_union_member(
-        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        t,
+        [this](const TypeAnnotation *x) { return resolve_type(x); },
         [this](const TypeAnnotation *r) {
             if (r->kind != TypeKind::Named || r->is_array || r->fixed_array_count > 0) {
                 return false;
@@ -654,8 +655,7 @@ bool TypeCheckerImpl::has_top_dynamic_member(const TypeAnnotation *t) const {
 
 bool TypeCheckerImpl::has_null_type(const TypeAnnotation *t) const {
     return any_union_member(
-        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
-        [this](const TypeAnnotation *r) { return is_named_shape(r, "null"); }
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); }, [this](const TypeAnnotation *r) { return is_named_shape(r, "null"); }
     );
 }
 

@@ -103,10 +103,8 @@ inline const int64_t FrameInlineUpvalueOff = NARI_JIT_ABI_OFF(bytecode::CallFram
 inline const int64_t FrameOpenUpvalOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, open_upvalues);
 inline const int64_t FrameSingleCaptureCacheOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, single_capture_cache);
 
-inline const int64_t VMPropStaticICStartOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_begin);
-inline const int64_t VMPropStaticICFinishOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_end);
+inline const int64_t VMPropStaticICStartOff = NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_begin);
+inline const int64_t VMPropStaticICFinishOff = NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_end);
 
 inline const int64_t VMTraceItersOff = NARI_JIT_ABI_OFF(bytecode::VM, trace_last_iters);
 inline const int64_t ObjFrozenOff = NARI_JIT_ABI_OFF(ObjectObj, frozen);

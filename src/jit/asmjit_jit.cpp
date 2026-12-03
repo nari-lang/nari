@@ -187,7 +187,7 @@ AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_chunk(const nar
     this->async_pending = false;
     auto fn = ir_compile(chunk, chunk_idx, nullptr, &spec_candidate);
     if (this->async_pending) {
-        // The worker publishes into compiled_fn_vec when it lands. 
+        // The worker publishes into compiled_fn_vec when it lands.
         // Recording this chunk as not_compilable would disable it permanently.
         return nullptr;
     }
@@ -217,7 +217,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     ir::mark_bounded_counter_adds(irFuncs, this->global_const_ints, length_method_name_idx_);
 
     // resolve a Call site to a single pinned closure, or return {ok=false
-    std::vector<ir::Ty> slot_types; 
+    std::vector<ir::Ty> slot_types;
     // MakeArray initializers and CallMethod push args are typed before analyze_int_array_slots() inspects
     ir::infer_types(irFuncs, slot_types, &this->global_const_types, nullptr, spec);
     // identify slots that statically hold an int-only array.

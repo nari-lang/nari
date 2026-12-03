@@ -68,7 +68,7 @@ Class table (present when header flags bit 0 is set):
         init function index, optional static-init function index
 */
 
-static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
+static constexpr uint8_t MAGIC[4] = {'N', 'A', 'R', 'I'};
 // v17: per-function trace names added.
 // v18: per-function enum identity + origin added to metadata.
 // v19: removed legacy transpiler metadata and opcodes.
@@ -238,7 +238,7 @@ class BytecodeSerializer {
             fprintf(stderr, "naric: invalid magic bytes (not a .naric file)\n");
             return nullptr;
         }
-        Decode d{ data, length, 4, true };
+        Decode d{data, length, 4, true};
 
         auto malformed = []() -> Chunk * {
             fprintf(stderr, "naric: malformed or truncated file\n");
@@ -545,7 +545,7 @@ class BytecodeSerializer {
         if (len < 8 || memcmp(data, MAGIC, 4) != 0) {
             return false;
         }
-        Decode d{ data, len, 4, true };
+        Decode d{data, len, 4, true};
         uint16_t version = d.u16();
         uint16_t flags = d.u16();
         if (!d.ok || version != FORMAT_VERSION) {

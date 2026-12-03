@@ -377,7 +377,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 cc.mov(expected_shape, static_cast<int64_t>(reinterpret_cast<intptr_t>(git->second.expected_shape)));
                 arch::cmp_jcc(cc, shape_ptr, expected_shape, arch::CC::kNE, lbl_guardfail);
 
-                arch::cmp_mem32_imm(cc, arch::ptr32(raw_ptr, static_cast<int32_t>(ObjShapeVersionOff)), asmjit::Imm(static_cast<int32_t>(git->second.expected_ver)));
+                arch::cmp_mem32_imm(
+                    cc, arch::ptr32(raw_ptr, static_cast<int32_t>(ObjShapeVersionOff)), asmjit::Imm(static_cast<int32_t>(git->second.expected_ver))
+                );
                 arch::jcc(cc, arch::CC::kNE, lbl_guardfail);
 
                 arch::Gp frozen = cc.new_gp64();
@@ -738,7 +740,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     };
 
     auto emit_array_idx_side_exit =
-        [&](const AsmVEntry &arr_entry, const AsmVEntry &idx_entry, const AsmVEntry *val_entry, uint32_t resume_pc, Label &lbl_side, arch::Gp &slot_addr) -> bool {
+        [&](const AsmVEntry &arr_entry, const AsmVEntry &idx_entry, const AsmVEntry *val_entry, uint32_t resume_pc, Label &lbl_side, arch::Gp &slot_addr
+        ) -> bool {
         // byte_off = idx * 8 (ValSize)
         arch::Gp byte_off = cc.new_gp64();
         arch::shl(cc, byte_off, idx_entry.gp, 3);

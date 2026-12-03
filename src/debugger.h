@@ -143,8 +143,8 @@ class DebugController {
   private:
     DebugController() = default;
 
-    std::atomic<bool> is_enabled{ false };
-    std::atomic<bool> first_stop_fired{ false };
+    std::atomic<bool> is_enabled{false};
+    std::atomic<bool> first_stop_fired{false};
     bool stop_on_entry = true;
     bool entry_stop_done = false;
 

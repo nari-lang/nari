@@ -97,14 +97,12 @@ static Value concat_container(const Vec &a, const Vec &b, MakeResult make_result
 Value ScriptRuntime::builtin_slice(Value *argvals, size_t argc, const nari::CallExpr *) {
     if ((argc > 0) && argvals[0].is_bytes()) {
         return slice_container(
-            argvals[0].get_bytes(), argvals, argc, [] { return Value::make_bytes(); },
-            [](std::vector<uint8_t> &&v) { return Value::make_bytes(std::move(v)); }
+            argvals[0].get_bytes(), argvals, argc, [] { return Value::make_bytes(); }, [](std::vector<uint8_t> &&v) { return Value::make_bytes(std::move(v)); }
         );
     }
     if ((argc > 0) && argvals[0].is_array()) {
         return slice_container(
-            argvals[0].get_array(), argvals, argc, [] { return Value::make_array(); },
-            [](std::vector<Value> &&v) { return Value::make_array(std::move(v)); }
+            argvals[0].get_array(), argvals, argc, [] { return Value::make_array(); }, [](std::vector<Value> &&v) { return Value::make_array(std::move(v)); }
         );
     }
     return Value::make_array();

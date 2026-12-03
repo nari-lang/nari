@@ -1220,7 +1220,7 @@ struct SignedDivMagic64 {
 inline SignedDivMagic64 compute_signed_div_magic64(int64_t d) {
     // Hacker's Delight (2nd ed.), Fig 10-1, 64-bit signed division by d >= 2.
     const uint64_t ad = static_cast<uint64_t>(d);
-    const uint64_t t = (uint64_t{ 1 } << 63);
+    const uint64_t t = (uint64_t{1} << 63);
     const uint64_t anc = t - 1 - (t % ad);
     int p = 63;
     uint64_t q1 = t / anc;
@@ -1246,7 +1246,7 @@ inline SignedDivMagic64 compute_signed_div_magic64(int64_t d) {
     } while (q1 < delta || (q1 == delta && r1 == 0));
     const uint64_t m = q2 + 1;
     const int s = p - 64;
-    return { static_cast<int64_t>(m), s, (m >= (uint64_t{ 1 } << 63)) };
+    return {static_cast<int64_t>(m), s, (m >= (uint64_t{1} << 63))};
 }
 
 #if !NARI_JIT_ARM64
@@ -1336,7 +1336,7 @@ inline void smod_const(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
         //   bias = (a >> 63) >>> (64 - k)   (0 if a >= 0, mask if a < 0)
         //   rem  = ((a + bias) & mask) - bias
         int k = 0;
-        while ((uint64_t{ 1 } << k) < ud) {
+        while ((uint64_t{1} << k) < ud) {
             k++;
         }
         const int64_t mask = d - 1;

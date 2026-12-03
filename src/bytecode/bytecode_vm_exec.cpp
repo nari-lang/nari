@@ -897,14 +897,30 @@ static HandleMemberResult eval_handle_member(ScriptRuntime *runtime, Value &obj,
 }
 
 static const char *method_receiver_type_name(const Value &ov) {
-    if (ov.is_string()) return "string";
-    if (ov.is_bytes()) return "bytes";
-    if (ov.is_array()) return "array";
-    if (ov.is_object()) return "object";
-    if (ov.is_int() || ov.is_float()) return "number";
-    if (ov.is_bool()) return "boolean";
-    if (ov.is_none()) return "null";
-    if (ov.is_regex()) return "regex";
+    if (ov.is_string()) {
+        return "string";
+    }
+    if (ov.is_bytes()) {
+        return "bytes";
+    }
+    if (ov.is_array()) {
+        return "array";
+    }
+    if (ov.is_object()) {
+        return "object";
+    }
+    if (ov.is_int() || ov.is_float()) {
+        return "number";
+    }
+    if (ov.is_bool()) {
+        return "boolean";
+    }
+    if (ov.is_none()) {
+        return "null";
+    }
+    if (ov.is_regex()) {
+        return "regex";
+    }
     return "value";
 }
 
@@ -1341,13 +1357,13 @@ bool VM::execute_instruction() {
         a.set_int(expr);                                                                                                                                       \
         break;                                                                                                                                                 \
     }
-            NARI_BIN_BIT(OpCode::OP_BIT_AND, av & val)
-            NARI_BIN_BIT(OpCode::OP_BIT_OR, av | val)
-            NARI_BIN_BIT(OpCode::OP_BIT_XOR, av ^ val)
-            // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
-            // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
-            NARI_BIN_BIT(OpCode::OP_LSHIFT, static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)))
-            NARI_BIN_BIT(OpCode::OP_RSHIFT, av >> (val & 63))
+                NARI_BIN_BIT(OpCode::OP_BIT_AND, av & val)
+                NARI_BIN_BIT(OpCode::OP_BIT_OR, av | val)
+                NARI_BIN_BIT(OpCode::OP_BIT_XOR, av ^ val)
+                // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
+                // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
+                NARI_BIN_BIT(OpCode::OP_LSHIFT, static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)))
+                NARI_BIN_BIT(OpCode::OP_RSHIFT, av >> (val & 63))
 #undef NARI_BIN_BIT
 
             case OpCode::OP_BIT_NOT: {
@@ -1372,12 +1388,12 @@ bool VM::execute_instruction() {
         a.set_bool(r);                                                                                                                                         \
         break;                                                                                                                                                 \
     }
-            NARI_BIN_CMP(OpCode::OP_EQ, Value::values_equal(a, b))
-            NARI_BIN_CMP(OpCode::OP_NE, !Value::values_equal(a, b))
-            NARI_BIN_CMP(OpCode::OP_LT, Value::values_lt(a, b))
-            NARI_BIN_CMP(OpCode::OP_LE, Value::values_le(a, b))
-            NARI_BIN_CMP(OpCode::OP_GT, Value::values_gt(a, b))
-            NARI_BIN_CMP(OpCode::OP_GE, Value::values_ge(a, b))
+                NARI_BIN_CMP(OpCode::OP_EQ, Value::values_equal(a, b))
+                NARI_BIN_CMP(OpCode::OP_NE, !Value::values_equal(a, b))
+                NARI_BIN_CMP(OpCode::OP_LT, Value::values_lt(a, b))
+                NARI_BIN_CMP(OpCode::OP_LE, Value::values_le(a, b))
+                NARI_BIN_CMP(OpCode::OP_GT, Value::values_gt(a, b))
+                NARI_BIN_CMP(OpCode::OP_GE, Value::values_ge(a, b))
 #undef NARI_BIN_CMP
 
             case OpCode::OP_STRICT_EQ:
@@ -1891,7 +1907,9 @@ bool VM::execute_instruction() {
                                 }
                                 break;
                             case HandleMemberResult::Fatal:
-                                bytecode_runtime_fatal("Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name);
+                                bytecode_runtime_fatal(
+                                    "Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name
+                                );
                                 has_error = true;
                                 return false;
                         }
@@ -2443,7 +2461,7 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 #endif
 
-    // Set up longjmp recovery for fatal errors raised from JIT helpers execute instructions until done. 
+    // Set up longjmp recovery for fatal errors raised from JIT helpers execute instructions until done.
     // In AOT builds the top-level function has a native jit_entry installed by nari_aot_run(), invoke that directly.
     entry_result_set = false; // ignore __stdlib_init__'s return, captured above
     bool aot_entry_called = false;

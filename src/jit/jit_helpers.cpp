@@ -520,11 +520,11 @@ void jit_format_value(VM *vm, uint32_t spec_idx) {
     vm->jit_safepoint();
 }
 
-#define DEFINE_BIT_BINOP(name, op, rhs_expr)               \
-    void name(VM *vm) {                                    \
-        int64_t val = vm->peek(0).get_int();               \
-        vm->stack.pop_back();                              \
-        vm->peek(0).set_int(vm->peek(0).get_int() op(rhs_expr)); \
+#define DEFINE_BIT_BINOP(name, op, rhs_expr)                                                                                                                   \
+    void name(VM *vm) {                                                                                                                                        \
+        int64_t val = vm->peek(0).get_int();                                                                                                                   \
+        vm->stack.pop_back();                                                                                                                                  \
+        vm->peek(0).set_int(vm->peek(0).get_int() op(rhs_expr));                                                                                               \
     }
 
 DEFINE_BIT_BINOP(jit_bit_and, &, val)
@@ -659,13 +659,13 @@ static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Val
     return a_tag == b_tag && a._raw == b._raw;
 }
 
-#define DEFINE_CMP_HELPER(name, expr) \
-    void name(VM *vm) {               \
-        Value &b = vm->peek(0);       \
-        Value &a = vm->peek(1);       \
-        bool r = (expr);              \
-        vm->stack.pop_back();         \
-        a.set_bool(r);                \
+#define DEFINE_CMP_HELPER(name, expr)                                                                                                                          \
+    void name(VM *vm) {                                                                                                                                        \
+        Value &b = vm->peek(0);                                                                                                                                \
+        Value &a = vm->peek(1);                                                                                                                                \
+        bool r = (expr);                                                                                                                                       \
+        vm->stack.pop_back();                                                                                                                                  \
+        a.set_bool(r);                                                                                                                                         \
     }
 
 DEFINE_CMP_HELPER(jit_eq, jit_values_equal(a, b))
@@ -1516,8 +1516,7 @@ void jit_method_has_key(VM *vm) {
     if (recv.is_object() && key.is_string() && !key.is_sso()) {
         auto *sk = static_cast<StringObj *>(key.heap_ptr());
         const ObjectObj *o = recv.get_obj_ptr();
-        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot)
-                                              : o->has_field_by_id(jit_string_field_id(sk));
+        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot) : o->has_field_by_id(jit_string_field_id(sk));
         vm->peek(1) = Value::make_bool(has);
         vm->stack.pop_back();
         return;

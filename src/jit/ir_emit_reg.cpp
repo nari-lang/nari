@@ -2077,7 +2077,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                 emit_load_array_hdr(cc, rptr, hdr_base[slot], hdr_size[slot]);
             };
             auto emit_length_check_str_and_slow =
-                [&](Label check_str, Label slow, Label done, arch::Gp dst, arch::Gp ptr, RE &rrecv, ir::Ty rty, uint32_t fused_hoist_slot, const char *itag_name) {
+                [&](Label check_str, Label slow, Label done, arch::Gp dst, arch::Gp ptr, RE &rrecv, ir::Ty rty, uint32_t fused_hoist_slot, const char *itag_name
+                ) {
                     cc.bind(check_str);
                     arch::cmp_mem8_imm(cc, arch::ptr8(ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
                     arch::jcc(cc, arch::CC::kNE, slow);
@@ -2240,29 +2241,28 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                         arch::mov_reg(cc, phi_it->second, reg_of(st[base + i]));
                     }
                 };
-                auto emit_class_prop_ic_lookup =
-                    [&](uint32_t name_idx, arch::Gp lay, arch::Gp cic, bool check_priv, Label slow, arch::Gp out_slot) {
-                        const int64_t ic_off = static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC));
-                        Label hit0 = cc.new_label();
-                        Label done_slot = cc.new_label();
-                        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout0))));
-                        arch::jcc(cc, arch::CC::kEQ, hit0);
-                        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout1))));
+                auto emit_class_prop_ic_lookup = [&](uint32_t name_idx, arch::Gp lay, arch::Gp cic, bool check_priv, Label slow, arch::Gp out_slot) {
+                    const int64_t ic_off = static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC));
+                    Label hit0 = cc.new_label();
+                    Label done_slot = cc.new_label();
+                    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout0))));
+                    arch::jcc(cc, arch::CC::kEQ, hit0);
+                    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout1))));
+                    arch::jcc(cc, arch::CC::kNE, slow);
+                    if (check_priv) {
+                        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv1))), Imm(0));
                         arch::jcc(cc, arch::CC::kNE, slow);
-                        if (check_priv) {
-                            arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv1))), Imm(0));
-                            arch::jcc(cc, arch::CC::kNE, slow);
-                        }
-                        arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot1))));
-                        arch::jmp(cc, done_slot);
-                        cc.bind(hit0);
-                        if (check_priv) {
-                            arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv0))), Imm(0));
-                            arch::jcc(cc, arch::CC::kNE, slow);
-                        }
-                        arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot0))));
-                        cc.bind(done_slot);
-                    };
+                    }
+                    arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot1))));
+                    arch::jmp(cc, done_slot);
+                    cc.bind(hit0);
+                    if (check_priv) {
+                        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv0))), Imm(0));
+                        arch::jcc(cc, arch::CC::kNE, slow);
+                    }
+                    arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot0))));
+                    cc.bind(done_slot);
+                };
                 bool this_checked_in_block = false;
                 std::unordered_map<uint32_t, arch::Gp> this_slot_cache;
                 std::unordered_set<uint32_t> hoisted_in_block;
@@ -2899,24 +2899,12 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     }
                                     (void)emit_leaf_fn_body(cc, chunk, dc.fidx, this->global_const_ints, pregs, argc, slow, res, rty != ir::Ty::Int48);
                                     if (st.empty()) {
-                                        inline_call_stubs.push_back(
-                                            {slow, done, res, argc, static_cast<uint32_t>(in.imm_int), std::move(args), in.type, dc}
-                                        );
+                                        inline_call_stubs.push_back({slow, done, res, argc, static_cast<uint32_t>(in.imm_int), std::move(args), in.type, dc});
                                         cc.bind(done);
                                     } else {
                                         arch::jmp(cc, done);
                                         cc.bind(slow);
-                                        RE r = escape_ex(
-                                            nullptr,
-                                            kind,
-                                            argc,
-                                            static_cast<uint32_t>(in.imm_int),
-                                            aptrs,
-                                            argc + 1,
-                                            true,
-                                            in.type,
-                                            &dc
-                                        );
+                                        RE r = escape_ex(nullptr, kind, argc, static_cast<uint32_t>(in.imm_int), aptrs, argc + 1, true, in.type, &dc);
                                         arch::mov_reg(cc, res, r.reg);
                                         cc.bind(done);
                                     }
@@ -2924,17 +2912,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     break;
                                 }
                             }
-                            RE r = escape_ex(
-                                nullptr,
-                                kind,
-                                argc,
-                                static_cast<uint32_t>(in.imm_int),
-                                aptrs,
-                                argc + 1,
-                                true,
-                                in.type,
-                                dc.ok ? &dc : nullptr
-                            );
+                            RE r = escape_ex(nullptr, kind, argc, static_cast<uint32_t>(in.imm_int), aptrs, argc + 1, true, in.type, dc.ok ? &dc : nullptr);
                             st.push_back(r);
                             break;
                         }
@@ -4633,7 +4611,9 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
             // Cold slow-path stubs for CallMethod("length") (emitted out-of-line).
             for (auto &stub : length_stubs) {
                 st.clear();
-                emit_length_check_str_and_slow(stub.check_str, stub.slow, stub.done, stub.dst, stub.ptr, stub.rrecv, stub.rty, stub.fused_hoist_slot, "r_slen_it_ol");
+                emit_length_check_str_and_slow(
+                    stub.check_str, stub.slow, stub.done, stub.dst, stub.ptr, stub.rrecv, stub.rty, stub.fused_hoist_slot, "r_slen_it_ol"
+                );
             }
             // Out-of-line shutdown poll trampolines for single-backedge Branches.
             for (auto &ps : backedge_poll_stubs) {

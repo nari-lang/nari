@@ -28,8 +28,16 @@ namespace bytecode {
 
 #ifndef DISABLE_JIT
 static NARI_ALWAYS_INLINE Value run_jit_fast_sync(
-    VM &vm, FunctionMeta *fast_func, void (*fast_compiled)(VM *), const Value *args, size_t argc, const Value *receiver, CallFrame *saved_frame_end,
-    Value *saved_stack_end, size_t saved_frame_depth, size_t saved_stack_size
+    VM &vm,
+    FunctionMeta *fast_func,
+    void (*fast_compiled)(VM *),
+    const Value *args,
+    size_t argc,
+    const Value *receiver,
+    CallFrame *saved_frame_end,
+    Value *saved_stack_end,
+    size_t saved_frame_depth,
+    size_t saved_stack_size
 ) {
     const size_t locals_needed = fast_func->var_names.size();
     Value *dst = saved_stack_end;
@@ -111,8 +119,16 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
             saved_stack_end + fast_func->var_names.size() <= stack.storage_capacity
         )) {
         return run_jit_fast_sync(
-            *this, fast_func, fast_compiled, args, argc, nullptr, saved_frame_end, saved_stack_end,
-            static_cast<size_t>(saved_frame_end - frames.storage_begin), static_cast<size_t>(saved_stack_end - stack.storage_begin)
+            *this,
+            fast_func,
+            fast_compiled,
+            args,
+            argc,
+            nullptr,
+            saved_frame_end,
+            saved_stack_end,
+            static_cast<size_t>(saved_frame_end - frames.storage_begin),
+            static_cast<size_t>(saved_stack_end - stack.storage_begin)
         );
     }
 #endif
@@ -152,9 +168,7 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
             fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 &&
             saved_frame_depth < MAX_CALL_DEPTH && saved_stack_size + fast_func->var_names.size() <= stack.capacity()
         )) {
-        return run_jit_fast_sync(
-            *this, fast_func, fast_compiled, args, argc, receiver, saved_frame_end, saved_stack_end, saved_frame_depth, saved_stack_size
-        );
+        return run_jit_fast_sync(*this, fast_func, fast_compiled, args, argc, receiver, saved_frame_end, saved_stack_end, saved_frame_depth, saved_stack_size);
     }
 #endif
 

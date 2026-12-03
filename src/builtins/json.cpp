@@ -9,19 +9,18 @@
 
 // thank you to simdjson for most of this simd accelerated code!!
 // simd is black magic sometimes
-// 
+//
 // also refer to https://graphics.stanford.edu/~seander/bithacks.html#ZeroInWord for the bit twiddling fun
 
 // 256-byte lookup table: 1 for control chars (< 0x20), '"', or '\\'.
 static constexpr uint8_t JsonStrStop[256] = {
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, // 0x00..0x1F
-    0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x20..0x3F ('"' = 0x22)
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0, // 0x40..0x5F ('\\' = 0x5C)
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x00..0x1F
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x20..0x3F ('"' = 0x22)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, // 0x40..0x5F ('\\' = 0x5C)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 // returns pointer to first byte in [p, end) that is '< 0x20', '"', or '\\', or `end` if all bytes are clean unescaped JSON string bytes.
@@ -101,7 +100,9 @@ static NARI_ALWAYS_INLINE bool json_eq_short(const char *a, const char *b, size_
             return ((a0 ^ b0) | (a1 ^ b1)) == 0;
         }
         for (size_t i = 0; i < n; ++i) {
-            if (a[i] != b[i]) return false;
+            if (a[i] != b[i]) {
+                return false;
+            }
         }
         return true;
     }
@@ -153,7 +154,9 @@ struct JsonSeenStack {
     __attribute__((noinline, cold)) bool enter_slow(const void *p) noexcept {
         if (!overflow) {
             overflow = static_cast<const void **>(std::malloc(kJsonMaxDepth * sizeof(void *)));
-            if (!overflow) return false;
+            if (!overflow) {
+                return false;
+            }
             std::memcpy(overflow, inline_buf, len * sizeof(void *));
         }
         overflow[len++] = p;
@@ -443,7 +446,9 @@ struct JsonDirectParser {
                 uint64_t val = d0;
                 while (q < end) {
                     unsigned d = static_cast<unsigned>(static_cast<unsigned char>(*q) - '0');
-                    if (d > 9) break;
+                    if (d > 9) {
+                        break;
+                    }
                     val = val * 10 + d;
                     q++;
                 }
@@ -598,7 +603,9 @@ struct JsonDirectParser {
             if (d0 != 0) {
                 while (q < end) {
                     unsigned d = static_cast<unsigned>(static_cast<unsigned char>(*q) - '0');
-                    if (d > 9) break;
+                    if (d > 9) {
+                        break;
+                    }
                     val = val * 10 + d;
                     q++;
                 }
@@ -724,9 +731,7 @@ struct JsonDirectParser {
         return obj;
     }
 
-    __attribute__((noinline, cold)) Value parse_object_unsliced(
-        const ObjectShape *expected_shape, size_t matched_si, bool shape_has_slices
-    ) {
+    __attribute__((noinline, cold)) Value parse_object_unsliced(const ObjectShape *expected_shape, size_t matched_si, bool shape_has_slices) {
         uint64_t iv_raw[ObjectObj::kInlineFieldCap];
         const size_t expected_count = expected_shape->field_ids.size();
         const char *arena = shape_has_slices ? expected_shape->json_key_arena.data() : nullptr;
@@ -1115,7 +1120,7 @@ bool ScriptRuntime::json_parse_direct(const Value &src_val, Value &out_val) {
     const auto *so = static_cast<const StringObj *>(src_val.heap_ptr());
     const char *sdata = so->cached_data;
     const size_t slen = so->cached_len;
-    JsonDirectParser jp{ sdata, sdata + slen };
+    JsonDirectParser jp{sdata, sdata + slen};
     jp.recent_shapes = json_shape_cache;
     Value result;
     if (NARI_LIKELY(slen > 0 && *sdata == '{')) {
@@ -1151,7 +1156,9 @@ static void json_escape_into(const std::string &s, std::string &out) {
     }
     out.append(s, 0, clean);
     json_escape_chars(
-        s.data(), clean, s.size(),
+        s.data(),
+        clean,
+        s.size(),
         [&](char e) {
             out += '\\';
             out += e;
@@ -1231,7 +1238,9 @@ struct JsonOutBuf {
                 std::memcpy(cur, &a, 4);
                 std::memcpy(cur + n - 4, &b, 4);
             } else {
-                for (size_t i = 0; i < n; ++i) cur[i] = s[i];
+                for (size_t i = 0; i < n; ++i) {
+                    cur[i] = s[i];
+                }
             }
             cur += n;
             return;
@@ -1283,7 +1292,9 @@ struct JsonOutBuf {
         std::memcpy(cur, data, clean);
         cur += clean;
         json_escape_chars(
-            data, clean, sz,
+            data,
+            clean,
+            sz,
             [&](char e) {
                 ensure(2);
                 cur[0] = '\\';
@@ -1327,7 +1338,9 @@ struct JsonOutBuf {
                     std::memcpy(cur, &a, 4);
                     std::memcpy(cur + sz - 4, &b, 4);
                 } else {
-                    for (size_t i = 0; i < sz; ++i) cur[i] = data[i];
+                    for (size_t i = 0; i < sz; ++i) {
+                        cur[i] = data[i];
+                    }
                 }
             } else {
                 std::memcpy(cur, data, sz);
@@ -1373,7 +1386,7 @@ __attribute__((noinline, cold)) static void json_init_shape_keys(const ObjectSha
         sh->json_key_arena.push_back('"');
         json_escape_into(sh->name_at(i), sh->json_key_arena);
         sh->json_key_arena.append("\":", 2);
-        sh->json_key_slices[i] = { off, static_cast<uint32_t>(sh->json_key_arena.size()) - off };
+        sh->json_key_slices[i] = {off, static_cast<uint32_t>(sh->json_key_arena.size()) - off};
     }
 }
 
@@ -1429,9 +1442,8 @@ __attribute__((noinline, cold)) static void json_serialize_bytes(const BytesObj 
     out.put(']');
 }
 
-__attribute__((noinline)) static bool json_serialize_array_rest(
-    const ArrayObj *ao, const Value *els, size_t start_i, size_t n, JsonOutBuf &out, JsonSeenStack &seen
-) {
+__attribute__((noinline)) static bool
+json_serialize_array_rest(const ArrayObj *ao, const Value *els, size_t start_i, size_t n, JsonOutBuf &out, JsonSeenStack &seen) {
     if (!seen.enter(ao)) {
         return false;
     }

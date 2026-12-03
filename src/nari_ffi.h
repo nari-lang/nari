@@ -66,40 +66,40 @@ enum class FFIType {
 
 // Shared name -> FFIType mapping (single source for builtins/ffi.cpp + ffi.cpp).
 inline FFIType ffi_type_from_name(const std::string &name, FFIType fallback) {
-    if (is_one_of(name, { "f32", "float" })) {
+    if (is_one_of(name, {"f32", "float"})) {
         return FFIType::Float;
     }
-    if (is_one_of(name, { "f64", "double" })) {
+    if (is_one_of(name, {"f64", "double"})) {
         return FFIType::Double;
     }
-    if (is_one_of(name, { "i8", "int8", "char" })) {
+    if (is_one_of(name, {"i8", "int8", "char"})) {
         return FFIType::Int8;
     }
-    if (is_one_of(name, { "u8", "uint8", "uchar", "byte" })) {
+    if (is_one_of(name, {"u8", "uint8", "uchar", "byte"})) {
         return FFIType::UInt8;
     }
-    if (is_one_of(name, { "i16", "int16", "short" })) {
+    if (is_one_of(name, {"i16", "int16", "short"})) {
         return FFIType::Int16;
     }
-    if (is_one_of(name, { "u16", "uint16", "ushort", "word" })) {
+    if (is_one_of(name, {"u16", "uint16", "ushort", "word"})) {
         return FFIType::UInt16;
     }
-    if (is_one_of(name, { "i32", "int", "int32" })) {
+    if (is_one_of(name, {"i32", "int", "int32"})) {
         return FFIType::Int32;
     }
-    if (is_one_of(name, { "i64", "long", "int64" })) {
+    if (is_one_of(name, {"i64", "long", "int64"})) {
         return FFIType::Int64;
     }
-    if (is_one_of(name, { "u32", "uint", "uint32" })) {
+    if (is_one_of(name, {"u32", "uint", "uint32"})) {
         return FFIType::UInt32;
     }
-    if (is_one_of(name, { "u64", "ulong", "uint64" })) {
+    if (is_one_of(name, {"u64", "ulong", "uint64"})) {
         return FFIType::UInt64;
     }
-    if (is_one_of(name, { "bool", "boolean" })) {
+    if (is_one_of(name, {"bool", "boolean"})) {
         return FFIType::Bool;
     }
-    if (is_one_of(name, { "string", "pointer" })) {
+    if (is_one_of(name, {"string", "pointer"})) {
         return FFIType::Pointer;
     }
     if (name == "void") {

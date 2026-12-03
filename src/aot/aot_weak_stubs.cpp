@@ -1,4 +1,4 @@
-// Fallback stubs for optional AOT runtime subsystems (HTTP, regex, archive, FFI, cryptographic hashes). 
+// Fallback stubs for optional AOT runtime subsystems (HTTP, regex, archive, FFI, cryptographic hashes).
 // When an AOT-compiled program does not use one of these subsystems, naric omits the corresponding static library
 #include "nari_ffi.h"
 #include "runtime.h"
@@ -12,18 +12,23 @@ extern "C" NARI_AOT_WEAK int ffi_reentry_depth() {
 extern "C" NARI_AOT_WEAK IOThreadPool *nari_aot_io_create(size_t) {
     return nullptr;
 }
-extern "C" NARI_AOT_WEAK void nari_aot_io_destroy(IOThreadPool *) {}
-extern "C" NARI_AOT_WEAK void nari_aot_io_shutdown(IOThreadPool *) {}
-extern "C" NARI_AOT_WEAK void nari_aot_io_submit(IOThreadPool *, const IOOperationPtr *) {}
+extern "C" NARI_AOT_WEAK void nari_aot_io_destroy(IOThreadPool *) {
+}
+extern "C" NARI_AOT_WEAK void nari_aot_io_shutdown(IOThreadPool *) {
+}
+extern "C" NARI_AOT_WEAK void nari_aot_io_submit(IOThreadPool *, const IOOperationPtr *) {
+}
 extern "C" NARI_AOT_WEAK bool nari_aot_io_has_completed(IOThreadPool *) {
     return false;
 }
-extern "C" NARI_AOT_WEAK void nari_aot_io_pop_completed(IOThreadPool *, IOOperationPtr *) {}
+extern "C" NARI_AOT_WEAK void nari_aot_io_pop_completed(IOThreadPool *, IOOperationPtr *) {
+}
 extern "C" NARI_AOT_WEAK bool nari_aot_io_is_stopped(IOThreadPool *) {
     return true;
 }
 
-NARI_AOT_WEAK nari::FFICallback::~FFICallback() {}
+NARI_AOT_WEAK nari::FFICallback::~FFICallback() {
+}
 
 static Value aot_disabled_stub(const char *subsystem, const nari::CallExpr *call) {
     return runtime_fatal(std::string(subsystem) + " support was not linked into this AOT binary", call);
