@@ -1404,7 +1404,8 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
             }
         }
         if (!valid || init_block == InvalidBlock || increment_pos == body.insts.size() || stride <= 0 || limit % stride != 0 ||
-            reaches_without(f, f.entry, guard.id, init_block)) {
+            limit > (1LL << 46) || stride > (1LL << 46) || reaches_without(f, f.entry, guard.id, init_block)) {
+
             continue;
         }
         bool rechecks = true;
@@ -1433,21 +1434,36 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                 }
                 offset = f.inst(key.operands[1]).imm_int;
             }
-            if (offset >= 0 && offset < stride) {
+            if (offset == 0 || (offset > 0 && offset < stride && limit % stride == 0)) {
                 read.proven_inbounds = true;
             }
         }
     }
+    // Any private local slot written exactly once with MakeArray is a guaranteed ArrayObj at every block dominated by that MakeArray.
+    std::vector<BlockId> single_array_def(f.num_slots, InvalidBlock);
+    for (uint32_t s = 0; s < f.num_slots; ++s) {
+        if (!private_slot(s) || writes[s].count != 1 || writes[s].id == InvalidValue) {
+            continue;
+        }
+        const Inst &in = f.inst(writes[s].id);
+        if (in.op == Op::StoreSlot && in.imm_u32 == s && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::MakeArray) {
+            single_array_def[s] = writes[s].block;
+        }
+    }
     for (const Block &b : f.blocks) {
         for (ValueId id : b.insts) {
-            Inst &store = f.inst(id);
-            if (store.op != Op::StoreIndex || store.operands.empty()) {
+            Inst &inst = f.inst(id);
+            if ((inst.op != Op::StoreIndex && inst.op != Op::LoadIndex) || inst.operands.empty()) {
                 continue;
             }
-            const Inst &receiver = f.inst(store.operands[0]);
-            if (receiver.op == Op::LoadSlot && receiver.imm_u32 < filled.size() && filled[receiver.imm_u32] &&
-                !reaches_without(f, f.entry, b.id, filled[receiver.imm_u32]->after)) {
-                store.proven_array_receiver = true;
+            const Inst &receiver = f.inst(inst.operands[0]);
+            if (receiver.op == Op::LoadSlot && receiver.imm_u32 < filled.size()) {
+                if (filled[receiver.imm_u32] && !reaches_without(f, f.entry, b.id, filled[receiver.imm_u32]->after)) {
+                    inst.proven_array_receiver = true;
+                } else if (single_array_def[receiver.imm_u32] != InvalidBlock &&
+                           !reaches_without(f, f.entry, b.id, single_array_def[receiver.imm_u32])) {
+                    inst.proven_array_receiver = true;
+                }
             }
         }
     }
@@ -1533,8 +1549,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                 }
                 const Inst &branch = f.inst(guard.terminator);
                 if (branch.op != Op::Branch || branch.operands.size() != 1 || branch.target0 == InvalidBlock ||
-                    branch.target1 == InvalidBlock || reaches_without(f, f.entry, b.id, branch.target0) ||
-                    reaches_without(f, branch.target1, b.id, guard.id)) {
+                    branch.target1 == InvalidBlock || !edge_dominates(f, guard.id, branch.target0, branch.target1, b.id)) {
                     continue;
                 }
                 const Inst *cmp = &f.inst(branch.operands[0]);
@@ -1594,6 +1609,287 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
             if (row_bounds.nonnegative && col_bounds.nonnegative && row_bounds.upper && col_bounds.upper && *col_bounds.upper <= stride &&
                 *row_bounds.upper <= filled[receiver.imm_u32]->min_length / stride) {
                 read.proven_inbounds = true;
+            }
+        }
+    }
+    // a LoadIndex(filled_arr, idx_slot) is proven in-bounds when idx_slot is a non-negative Int48 private slot
+    // and a dominating branch guarantees idx_slot < U where U is either
+    // a constant <= min_length or a private slot clamped to <= min_length before the check.
+    auto is_slot_write = [](Op op) {
+        return op == Op::StoreSlot || op == Op::StoreImmSlot || op == Op::StoreBImmSlot || op == Op::StoreNSlot || op == Op::StoreCSlot ||
+               op == Op::CopySlot;
+    };
+    std::vector<bool> nonneg_slot(f.num_slots, false);
+    for (uint32_t s = 0; s < f.num_slots; ++s) {
+        if (private_slot(s) && writes[s].count > 0) {
+            nonneg_slot[s] = true;
+        }
+    }
+    auto expr_nonneg = [&](auto &&self, ValueId vid, int depth) -> bool {
+        if (depth > 8 || vid < 0 || static_cast<size_t>(vid) >= f.insts.size()) {
+            return false;
+        }
+        const Inst &in = f.inst(vid);
+        if (in.op == Op::Dup && in.operands.size() == 1) {
+            return self(self, in.operands[0], depth + 1);
+        }
+        if (in.op == Op::IConst) {
+            return in.imm_int >= 0;
+        }
+        if (in.op == Op::LoadSlot) {
+            return in.imm_u32 < nonneg_slot.size() && nonneg_slot[in.imm_u32] && in.type == Ty::Int48;
+        }
+        if ((in.op == Op::DynAdd || in.op == Op::IAdd || in.op == Op::DynMul || in.op == Op::IMul) && in.operands.size() == 2 &&
+            (in.proven_int48 || in.type == Ty::Int48)) {
+            return self(self, in.operands[0], depth + 1) && self(self, in.operands[1], depth + 1);
+        }
+        return false;
+    };
+    for (uint32_t iter = 0; iter < f.num_slots; ++iter) {
+        bool changed = false;
+        for (const Block &b : f.blocks) {
+            for (ValueId id : b.insts) {
+                const Inst &in = f.inst(id);
+                if (!is_slot_write(in.op) || in.imm_u32 >= nonneg_slot.size() || !nonneg_slot[in.imm_u32]) {
+                    continue;
+                }
+                bool ok = false;
+                if (in.op == Op::StoreImmSlot) {
+                    ok = in.imm_int >= 0;
+                } else if (in.op == Op::CopySlot) {
+                    ok = in.imm_int >= 0 && static_cast<size_t>(in.imm_int) < nonneg_slot.size() &&
+                         nonneg_slot[static_cast<size_t>(in.imm_int)];
+                } else if (in.op == Op::StoreSlot && in.operands.size() == 1) {
+                    ok = expr_nonneg(expr_nonneg, in.operands[0], 0);
+                }
+                if (!ok) {
+                    nonneg_slot[in.imm_u32] = false;
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            break;
+        }
+    }
+    auto slot_clamped_le_at = [&](uint32_t bound_slot, int64_t max_val, BlockId at_block, size_t at_pos) -> bool {
+        if (!private_slot(bound_slot)) {
+            return false;
+        }
+        for (const Block &cblk : f.blocks) {
+            if (cblk.terminator == InvalidValue) {
+                continue;
+            }
+            const Inst &br = f.inst(cblk.terminator);
+            if (br.op != Op::Branch || br.operands.size() != 1 || br.target0 == InvalidBlock || br.target1 == InvalidBlock) {
+                continue;
+            }
+            const Inst *cmp = &f.inst(br.operands[0]);
+            bool inverted = false;
+            for (unsigned d = 0; d < 8 && cmp->op == Op::Not && cmp->operands.size() == 1; ++d) {
+                cmp = &f.inst(cmp->operands[0]);
+                inverted = !inverted;
+            }
+            if (cmp->operands.size() != 2 || f.inst(cmp->operands[0]).op != Op::LoadSlot ||
+                f.inst(cmp->operands[0]).imm_u32 != bound_slot || f.inst(cmp->operands[1]).op != Op::IConst) {
+                continue;
+            }
+            const int64_t clamp_lim = f.inst(cmp->operands[1]).imm_int;
+            if (clamp_lim > max_val) {
+                continue;
+            }
+            const bool is_gt = cmp->op == Op::DynCmpGt || cmp->op == Op::ICmpGt || cmp->op == Op::DynCmpGe || cmp->op == Op::ICmpGe;
+            const bool is_le = cmp->op == Op::DynCmpLe || cmp->op == Op::ICmpLe || cmp->op == Op::DynCmpLt || cmp->op == Op::ICmpLt;
+            if (!is_gt && !is_le) {
+                continue;
+            }
+            const bool over_on_true = (is_gt && !inverted) || (is_le && inverted);
+            const BlockId over_id = over_on_true ? br.target0 : br.target1;
+            const BlockId merge_id = over_on_true ? br.target1 : br.target0;
+            if (over_id == merge_id || over_id == cblk.id || merge_id == cblk.id) {
+                continue;
+            }
+            const Block &over = f.blocks[over_id];
+            const Block &merge = f.blocks[merge_id];
+            if (over.terminator == InvalidValue || f.inst(over.terminator).op != Op::Jump || f.inst(over.terminator).target0 != merge_id) {
+                continue;
+            }
+            // Merge must only be entered from cblk (where bound_slot <= clamp_lim) or over.
+            bool merge_preds_ok = !merge.preds.empty();
+            for (BlockId p : merge.preds) {
+                if (p != cblk.id && p != over_id) {
+                    merge_preds_ok = false;
+                    break;
+                }
+            }
+            if (!merge_preds_ok || reaches_without(f, f.entry, at_block, merge_id)) {
+                continue;
+            }
+            // Check cblk does not overwrite bound_slot after cmp.
+            size_t cmp_pos = cblk.insts.size();
+            for (size_t pos = 0; pos < cblk.insts.size(); ++pos) {
+                if (&f.inst(cblk.insts[pos]) == cmp) {
+                    cmp_pos = pos;
+                    break;
+                }
+            }
+            bool cblk_ok = cmp_pos < cblk.insts.size();
+            for (size_t pos = cmp_pos + 1; cblk_ok && pos < cblk.insts.size(); ++pos) {
+                const Inst &w = f.inst(cblk.insts[pos]);
+                if (is_slot_write(w.op) && w.imm_u32 == bound_slot) {
+                    cblk_ok = false;
+                }
+            }
+            if (!cblk_ok) {
+                continue;
+            }
+            // Check over sets bound_slot to a constant <= max_val (and does not overwrite it later).
+            bool over_set_ok = false;
+            for (ValueId oid : over.insts) {
+                const Inst &w = f.inst(oid);
+                if (!is_slot_write(w.op) || w.imm_u32 != bound_slot) {
+                    continue;
+                }
+                if (w.op == Op::StoreImmSlot && w.imm_int <= max_val) {
+                    over_set_ok = true;
+                } else if (w.op == Op::StoreSlot && w.operands.size() == 1 && f.inst(w.operands[0]).op == Op::IConst &&
+                           f.inst(w.operands[0]).imm_int <= max_val) {
+                    over_set_ok = true;
+                } else {
+                    over_set_ok = false;
+                }
+            }
+            if (!over_set_ok) {
+                continue;
+            }
+            // Verify bound_slot is not written on any path from merge_id to (at_block, at_pos) without re-entering merge_id.
+            bool modified = false;
+            for (const Block &wb : f.blocks) {
+                for (size_t pos = 0; pos < wb.insts.size(); ++pos) {
+                    const Inst &w = f.inst(wb.insts[pos]);
+                    if (!is_slot_write(w.op) || w.imm_u32 != bound_slot) {
+                        continue;
+                    }
+                    if (wb.id == merge_id) {
+                        if (wb.id != at_block || pos < at_pos) {
+                            modified = true;
+                        }
+                    } else if (wb.id == at_block) {
+                        if (pos < at_pos) {
+                            modified = true;
+                        }
+                    } else {
+                        bool from_merge = false;
+                        for (BlockId s : merge.succs) {
+                            if (reaches_without(f, s, wb.id, merge_id)) {
+                                from_merge = true;
+                                break;
+                            }
+                        }
+                        if (from_merge && reaches_without(f, wb.id, at_block, merge_id)) {
+                            modified = true;
+                        }
+                    }
+                }
+            }
+            if (!modified) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const Block &b : f.blocks) {
+        for (size_t read_pos = 0; read_pos < b.insts.size(); ++read_pos) {
+            Inst &read = f.inst(b.insts[read_pos]);
+            if (read.op != Op::LoadIndex || read.proven_inbounds || read.operands.size() != 2) {
+                continue;
+            }
+            const Inst &receiver = f.inst(read.operands[0]);
+            if (receiver.op != Op::LoadSlot || receiver.imm_u32 >= filled.size() || !filled[receiver.imm_u32] ||
+                reaches_without(f, f.entry, b.id, filled[receiver.imm_u32]->after)) {
+                continue;
+            }
+            const Inst *idx_inst = &f.inst(read.operands[1]);
+            if (idx_inst->op == Op::Dup && idx_inst->operands.size() == 1) {
+                idx_inst = &f.inst(idx_inst->operands[0]);
+            }
+            if (idx_inst->op != Op::LoadSlot || idx_inst->type != Ty::Int48 || idx_inst->imm_u32 >= nonneg_slot.size() ||
+                !nonneg_slot[idx_inst->imm_u32]) {
+                continue;
+            }
+            const uint32_t idx_slot = idx_inst->imm_u32;
+            const int64_t arr_len = filled[receiver.imm_u32]->min_length;
+            for (const Block &guard : f.blocks) {
+                if (guard.terminator == InvalidValue) {
+                    continue;
+                }
+                const Inst &branch = f.inst(guard.terminator);
+                if (branch.op != Op::Branch || branch.operands.size() != 1 || branch.target0 == InvalidBlock ||
+                    branch.target1 == InvalidBlock) {
+                    continue;
+                }
+                const bool true_doms = edge_dominates(f, guard.id, branch.target0, branch.target1, b.id);
+                const bool false_doms = !true_doms && edge_dominates(f, guard.id, branch.target1, branch.target0, b.id);
+                if (!true_doms && !false_doms) {
+                    continue;
+                }
+                const Inst *cmp = &f.inst(branch.operands[0]);
+                bool inverted = false;
+                for (unsigned depth = 0; depth < 8 && cmp->op == Op::Not && cmp->operands.size() == 1; ++depth) {
+                    cmp = &f.inst(cmp->operands[0]);
+                    inverted = !inverted;
+                }
+                if (false_doms) {
+                    inverted = !inverted;
+                }
+                if (cmp->operands.size() != 2 || f.inst(cmp->operands[0]).op != Op::LoadSlot ||
+                    f.inst(cmp->operands[0]).imm_u32 != idx_slot) {
+                    continue;
+                }
+                const bool is_lt = cmp->op == Op::DynCmpLt || cmp->op == Op::ICmpLt;
+                const bool is_ge = cmp->op == Op::DynCmpGe || cmp->op == Op::ICmpGe;
+                if (!((!inverted && is_lt) || (inverted && is_ge))) {
+                    continue;
+                }
+                size_t cmp_pos = guard.insts.size();
+                for (size_t pos = 0; pos < guard.insts.size(); ++pos) {
+                    if (&f.inst(guard.insts[pos]) == cmp) {
+                        cmp_pos = pos;
+                        break;
+                    }
+                }
+                if (cmp_pos >= guard.insts.size()) {
+                    continue;
+                }
+                const BlockId taken = true_doms ? branch.target0 : branch.target1;
+                bool idx_changed = false;
+                for (const Block &wb : f.blocks) {
+                    for (size_t pos = 0; pos < wb.insts.size(); ++pos) {
+                        const Inst &w = f.inst(wb.insts[pos]);
+                        if (!is_slot_write(w.op) || w.imm_u32 != idx_slot) {
+                            continue;
+                        }
+                        if (wb.id == guard.id) {
+                            idx_changed |= pos >= cmp_pos;
+                        } else if (wb.id == b.id) {
+                            idx_changed |= pos < read_pos;
+                        } else if (reaches_without(f, taken, wb.id, guard.id) && reaches_without(f, wb.id, b.id, guard.id)) {
+                            idx_changed = true;
+                        }
+                    }
+                }
+                if (idx_changed) {
+                    continue;
+                }
+                const Inst &rhs = f.inst(cmp->operands[1]);
+                if (rhs.op == Op::IConst && rhs.imm_int <= arr_len) {
+                    read.proven_inbounds = true;
+                    break;
+                }
+                if (rhs.op == Op::LoadSlot && slot_clamped_le_at(rhs.imm_u32, arr_len, guard.id, cmp_pos)) {
+                    read.proven_inbounds = true;
+                    break;
+                }
             }
         }
     }
