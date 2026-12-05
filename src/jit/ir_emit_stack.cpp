@@ -1057,7 +1057,7 @@ void AsmJITMethodCompiler::emit_int_binop(IrEmitContext &ctx, ir::Op op, bool sk
     fc.set(endp);
     arch::jmp(cc, done);
     cc.bind(slow);
-    call0(ctx, (op == ir::Op::DynAdd || op == ir::Op::IAdd) ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub));
+    call0(ctx, (op == ir::Op::DynAdd || op == ir::Op::IAdd) ? reinterpret_cast<const void *>(jit_add_op) : reinterpret_cast<const void *>(jit_sub_op));
     fc.merge_slow_path();
     cc.bind(done);
 }
@@ -1117,7 +1117,7 @@ void AsmJITMethodCompiler::emit_int_mul(IrEmitContext &ctx, bool skip_lhs_tag_ch
     arch::jmp(cc, done);
 
     cc.bind(slow);
-    call0(ctx, reinterpret_cast<const void *>(jit_mul));
+    call0(ctx, reinterpret_cast<const void *>(jit_mul_op));
     fc.merge_slow_path();
     cc.bind(done);
 }
@@ -1165,7 +1165,7 @@ void AsmJITMethodCompiler::emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_ch
     arch::jmp(cc, done);
 
     cc.bind(slow);
-    call0(ctx, reinterpret_cast<const void *>(jit_mod));
+    call0(ctx, reinterpret_cast<const void *>(jit_mod_op));
     fc.merge_slow_path();
     cc.bind(done);
 }
