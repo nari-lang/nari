@@ -2275,6 +2275,16 @@ bool is_foldable_binary(Op op) {
         case Op::DynCmpGe:
         case Op::DynCmpEq:
         case Op::DynCmpNe:
+        case Op::IAdd:
+        case Op::ISub:
+        case Op::IMul:
+        case Op::IMod:
+        case Op::ICmpLt:
+        case Op::ICmpLe:
+        case Op::ICmpGt:
+        case Op::ICmpGe:
+        case Op::ICmpEq:
+        case Op::ICmpNe:
             return true;
         default:
             return false;
@@ -2460,6 +2470,62 @@ bool fold_binary_const(Op op, const Inst &lhs, const Inst &rhs, size_t pc, Inst 
             out = make_bool_const(op == Op::DynCmpEq ? eq : !eq, pc);
             return true;
         }
+        case Op::IAdd:
+            if (lhs.op == Op::IConst && rhs.op == Op::IConst) {
+                int64_t r;
+                if (!add_overflow_i64(lhs.imm_int, rhs.imm_int, &r) && fits_int48_i64(r)) {
+                    out = make_int_const(r, pc);
+                    return true;
+                }
+            }
+            return false;
+        case Op::ISub:
+            if (lhs.op == Op::IConst && rhs.op == Op::IConst) {
+                int64_t r;
+                if (!sub_overflow_i64(lhs.imm_int, rhs.imm_int, &r) && fits_int48_i64(r)) {
+                    out = make_int_const(r, pc);
+                    return true;
+                }
+            }
+            return false;
+        case Op::IMul:
+            if (lhs.op == Op::IConst && rhs.op == Op::IConst) {
+                int64_t r;
+                if (!mul_overflow_i48(lhs.imm_int, rhs.imm_int, &r)) {
+                    out = make_int_const(r, pc);
+                    return true;
+                }
+            }
+            return false;
+        case Op::IMod:
+            if (lhs.op == Op::IConst && rhs.op == Op::IConst && rhs.imm_int != 0) {
+                out = make_int_const(lhs.imm_int % rhs.imm_int, pc);
+                return true;
+            }
+            return false;
+        case Op::ICmpLt:
+        case Op::ICmpLe:
+        case Op::ICmpGt:
+        case Op::ICmpGe:
+        case Op::ICmpEq:
+        case Op::ICmpNe:
+            if (lhs.op != Op::IConst || rhs.op != Op::IConst) {
+                return false;
+            }
+            if (op == Op::ICmpLt) {
+                out = make_bool_const(lhs.imm_int < rhs.imm_int, pc);
+            } else if (op == Op::ICmpLe) {
+                out = make_bool_const(lhs.imm_int <= rhs.imm_int, pc);
+            } else if (op == Op::ICmpGt) {
+                out = make_bool_const(lhs.imm_int > rhs.imm_int, pc);
+            } else if (op == Op::ICmpGe) {
+                out = make_bool_const(lhs.imm_int >= rhs.imm_int, pc);
+            } else if (op == Op::ICmpEq) {
+                out = make_bool_const(lhs.imm_int == rhs.imm_int, pc);
+            } else {
+                out = make_bool_const(lhs.imm_int != rhs.imm_int, pc);
+            }
+            return true;
         default:
             return false;
     }
@@ -2477,11 +2543,6 @@ bool simplify_block(Func &f, Block &b) {
     std::vector<StackEntry> stack;
 
     auto push_existing = [&](ValueId v, bool removable) {
-        body.push_back(v);
-        stack.push_back({ v, removable });
-    };
-    auto push_new = [&](Inst in, bool removable) {
-        ValueId v = f.add_inst(std::move(in));
         body.push_back(v);
         stack.push_back({ v, removable });
     };
@@ -2557,6 +2618,25 @@ bool simplify_block(Func &f, Block &b) {
                 clear_removable();
                 break;
             case Op::Not:
+                if (stack.empty()) {
+                    body.push_back(v);
+                    break;
+                }
+                if (stack.back().removable && !body.empty() && body.back() == stack.back().value &&
+                    f.inst(stack.back().value).op == Op::BConst) {
+                    bool bv = f.inst(stack.back().value).imm_int != 0;
+                    body.pop_back();
+                    stack.pop_back();
+                    Inst folded = make_bool_const(!bv, in.bytecode_pc);
+                    folded.result = v;
+                    f.inst(v) = std::move(folded);
+                    push_existing(v, true);
+                    changed = true;
+                    break;
+                }
+                stack.pop_back();
+                push_existing(v, false);
+                break;
             case Op::JsTruthy:
             case Op::IsNone:
             case Op::INeg:
@@ -2666,7 +2746,9 @@ bool simplify_block(Func &f, Block &b) {
                         body.pop_back();
                         stack.pop_back();
                         stack.pop_back();
-                        push_new(std::move(folded), true);
+                        folded.result = v;
+                        f.inst(v) = std::move(folded);
+                        push_existing(v, true);
                         changed = true;
                         break;
                     }
@@ -2877,14 +2959,55 @@ bool fold_branch(Func &f, Block &b) {
         return false;
     }
     ValueId cond = t.operands[0];
-    if (b.insts.back() != cond || !is_const(f.inst(cond).op)) {
+    if (b.insts.back() != cond) {
+        return false;
+    }
+    if (t.target0 == t.target1 && t.target0 != InvalidBlock) {
+        const Inst &ci = f.inst(cond);
+        const bool pure_icmp = (ci.op == Op::ICmpEq || ci.op == Op::ICmpNe || ci.op == Op::ICmpLt || ci.op == Op::ICmpLe ||
+                                ci.op == Op::ICmpGt || ci.op == Op::ICmpGe) &&
+                               ci.operands.size() == 2 && b.insts.size() >= 3 && b.insts[b.insts.size() - 3] == ci.operands[0] &&
+                               b.insts[b.insts.size() - 2] == ci.operands[1];
+        if (pure_icmp) {
+            const Op o0 = f.inst(ci.operands[0]).op;
+            const Op o1 = f.inst(ci.operands[1]).op;
+            auto is_pure_leaf = [](Op op) { return op == Op::LoadSlot || op == Op::IConst || op == Op::BConst; };
+            if (is_pure_leaf(o0) && is_pure_leaf(o1)) {
+                b.insts.resize(b.insts.size() - 3);
+                t.op = Op::Jump;
+                t.operands.clear();
+                t.target1 = InvalidBlock;
+                b.succs.clear();
+                b.succs.push_back(t.target0);
+                return true;
+            }
+        }
+    }
+    if (!is_const(f.inst(cond).op)) {
         return false;
     }
     bool take_true = truthy_const(f.inst(cond));
+    BlockId taken = take_true ? t.target0 : t.target1;
+    BlockId untaken = take_true ? t.target1 : t.target0;
+    if (untaken != taken && untaken >= 0 && static_cast<size_t>(untaken) < f.blocks.size()) {
+        Block &U = f.blocks[untaken];
+        for (size_t pi = 0; pi < U.preds.size(); ++pi) {
+            if (U.preds[pi] == b.id) {
+                U.preds.erase(U.preds.begin() + static_cast<std::ptrdiff_t>(pi));
+                for (ValueId pv : U.phis) {
+                    Inst &phi = f.inst(pv);
+                    if (pi < phi.operands.size()) {
+                        phi.operands.erase(phi.operands.begin() + static_cast<std::ptrdiff_t>(pi));
+                    }
+                }
+                break;
+            }
+        }
+    }
     b.insts.pop_back();
     t.op = Op::Jump;
     t.operands.clear();
-    t.target0 = take_true ? t.target0 : t.target1;
+    t.target0 = taken;
     t.target1 = InvalidBlock;
     b.succs.clear();
     b.succs.push_back(t.target0);
@@ -2971,8 +3094,10 @@ bool propagate_slot_consts(Func &f, Block &b) {
             } else {
                 known.erase(in.imm_u32);
             }
+        } else if (in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot ||
+                   in.op == Op::CopySlot || in.op == Op::StrAppendSlot) {
+            known.erase(in.imm_u32);
         }
-        // No other op modifies a slot; LoadSlot reads only.
     }
     return changed;
 }
@@ -2992,8 +3117,10 @@ bool eliminate_dead_stores(Func &f) {
         }
     }
     for (const Inst &in : f.insts) {
-        if (in.op == Op::LoadSlot && in.imm_u32 < loaded.size()) {
+        if ((in.op == Op::LoadSlot || in.op == Op::StrAppendSlot) && in.imm_u32 < loaded.size()) {
             loaded[in.imm_u32] = true;
+        } else if (in.op == Op::CopySlot && static_cast<uint32_t>(in.imm_int) < loaded.size()) {
+            loaded[static_cast<uint32_t>(in.imm_int)] = true;
         }
     }
     bool changed = false;
@@ -3054,9 +3181,11 @@ bool local_value_numbering(Func &f, Block &b) {
             dup.op = Op::Dup;
             dup.operands = { st.back().vid };
             dup.bytecode_pc = f.inst(v).bytecode_pc;
-            ValueId d = f.add_inst(std::move(dup));
-            body.push_back(d);
-            st.push_back({ vn, d, body.size() - 1 });
+            dup.type = f.inst(v).type;
+            dup.result = v;
+            f.inst(v) = std::move(dup);
+            body.push_back(v);
+            st.push_back({ vn, v, body.size() - 1 });
             changed = true;
         } else {
             body.push_back(v);
@@ -3189,7 +3318,6 @@ bool local_value_numbering(Func &f, Block &b) {
                 }
                 int vn = getvn(std::to_string(static_cast<int>(in.op)) + ":" + std::to_string(o1) + ":" + std::to_string(o2));
                 size_t span_start = lhs.body_pos; // expression begins at the left operand
-                body.push_back(v);
                 // CSE: identical to the value directly below? -> replace span with Dup.
                 if (!st.empty() && st.back().vn == vn) {
                     ValueId below = st.back().vid;
@@ -3197,12 +3325,15 @@ bool local_value_numbering(Func &f, Block &b) {
                     dup.op = Op::Dup;
                     dup.operands = { below };
                     dup.bytecode_pc = in.bytecode_pc;
-                    ValueId d = f.add_inst(std::move(dup));
+                    dup.type = in.type;
+                    dup.result = v;
+                    f.inst(v) = std::move(dup);
                     body.resize(span_start);
-                    body.push_back(d);
-                    st.push_back({ vn, d, span_start });
+                    body.push_back(v);
+                    st.push_back({ vn, v, span_start });
                     changed = true;
                 } else {
+                    body.push_back(v);
                     st.push_back({ vn, v, span_start });
                 }
                 break;
@@ -3237,6 +3368,12 @@ bool local_value_numbering(Func &f, Block &b) {
             case Op::Call: {
                 size_t n = static_cast<size_t>(in.imm_u32) + 1;
                 body.push_back(v);
+                vnmap.clear();
+                for (uint32_t sl = 0; sl < f.num_slots; sl++) {
+                    if (slot_aliased(f, sl)) {
+                        slot_version[sl]++;
+                    }
+                }
                 if (st.size() < n) {
                     st.clear();
                 } else {
@@ -3249,6 +3386,11 @@ bool local_value_numbering(Func &f, Block &b) {
             }
             case Op::CallSpread:
                 body.push_back(v);
+                for (uint32_t sl = 0; sl < f.num_slots; sl++) {
+                    if (slot_aliased(f, sl)) {
+                        slot_version[sl]++;
+                    }
+                }
                 if (st.size() < 2) {
                     st.clear();
                 } else {
@@ -3264,6 +3406,12 @@ bool local_value_numbering(Func &f, Block &b) {
             case Op::CallMethod: {
                 size_t n = static_cast<size_t>(in.imm_int) + 1;
                 body.push_back(v);
+                vnmap.clear();
+                for (uint32_t sl = 0; sl < f.num_slots; sl++) {
+                    if (slot_aliased(f, sl)) {
+                        slot_version[sl]++;
+                    }
+                }
                 if (st.size() < n) {
                     st.clear();
                 } else {
@@ -3343,6 +3491,14 @@ bool local_value_numbering(Func &f, Block &b) {
                 }
                 break;
             }
+            case Op::StoreImmSlot:
+            case Op::StoreBImmSlot:
+            case Op::StoreNSlot:
+            case Op::StoreCSlot:
+            case Op::CopySlot:
+                slot_version[in.imm_u32] = slot_ver(in.imm_u32) + 1;
+                body.push_back(v);
+                break;
             default:
                 body.push_back(v);
                 st.clear();
@@ -3569,9 +3725,25 @@ bool remove_unreachable_blocks(Func &f) {
         for (BlockId &s : b.succs) {
             s = remap[s]; // every succ of a reachable block is reachable
         }
+        if (!b.phis.empty() && !b.preds.empty()) {
+            for (ValueId pv : b.phis) {
+                Inst &phi = f.inst(pv);
+                if (phi.operands.size() == b.preds.size()) {
+                    std::vector<ValueId> kept;
+                    kept.reserve(phi.operands.size());
+                    for (size_t pi = 0; pi < b.preds.size(); ++pi) {
+                        BlockId p = b.preds[pi];
+                        if (p >= 0 && static_cast<size_t>(p) < reach.size() && reach[p]) {
+                            kept.push_back(phi.operands[pi]);
+                        }
+                    }
+                    phi.operands = std::move(kept);
+                }
+            }
+        }
         if (b.terminator != InvalidValue) {
             Inst &t = f.inst(b.terminator);
-            if (t.op == Op::Jump) {
+            if (t.op == Op::Jump || t.op == Op::SelfTailCall) {
                 t.target0 = remap[t.target0];
             } else if (t.op == Op::Branch) {
                 t.target0 = remap[t.target0];
