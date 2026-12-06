@@ -884,34 +884,6 @@ DEFINE_BIT_BINOP(jit_lshift, <<, val & 63)
 DEFINE_BIT_BINOP(jit_rshift, >>, val & 63)
 #undef DEFINE_BIT_BINOP
 
-static uint32_t jit_js_to_uint32(VM *vm, const Value &value) {
-    if (value.is_int()) {
-        return static_cast<uint32_t>(value.get_int());
-    }
-    double numeric;
-    if (value.is_float()) {
-        numeric = value.get_float();
-    } else {
-        ScriptRuntime::BuiltinFn to_number = vm->runtime->lookup_builtin_member("__js_to_number");
-        Value value_copy = value;
-        Value number = vm->call_builtin_member(to_number, &value_copy, 1);
-        jit_abort_on_runtime_error(vm);
-        numeric = number.as_number();
-    }
-    if (numeric == 0.0 || !std::isfinite(numeric)) {
-        return 0;
-    }
-    double reduced = std::fmod(std::trunc(numeric), 4294967296.0);
-    if (reduced < 0.0) {
-        reduced += 4294967296.0;
-    }
-    return static_cast<uint32_t>(reduced);
-}
-
-static int64_t jit_js_signed32(uint32_t value) {
-    return value >= 0x80000000U ? static_cast<int64_t>(value) - 0x100000000LL : static_cast<int64_t>(value);
-}
-
 void jit_not(VM *vm) {
     bool r = !is_truthy(vm->peek(0));
     vm->peek(0).set_bool(r);
@@ -1288,8 +1260,7 @@ static void jit_dc_census_record(const FunctionData &fd, uint32_t argc) {
 
 // fast-dispatch call when caller loaded the function from a variable (not a statically-resolved global)
 // Diagnostic only (NARI_CALL_CENSUS=1): which callees dominate dynamic dispatch.
-// Answers "which jsrt shim is worth a JIT intrinsic" with execution counts
-// rather than emitted-call-site counts.
+// Reports callee execution counts for JIT intrinsic decisions.
 #ifndef NARI_AOT_NO_INTERPRETER
 static void jit_call_census_record(const FunctionData &fd);
 #endif
