@@ -3777,6 +3777,380 @@ void rebuild_preds(Func &f) {
         }
     }
 }
+// Fully unroll tiny constant-trip-count (2..4) unit-step leaf loops such as
+// `for (let dc = -1; dc <= 1; dc++)`. Replaces the variable loads with compile-time constants in each unrolled iteration,
+// so that simplify_block + cleanup_branches can fold constant guards and branches.
+bool unroll_tiny_loops(Func &f) {
+    if (f.entry == InvalidBlock || f.blocks.size() > 256 || f.insts.size() > 4096) {
+        return false;
+    }
+    rebuild_preds(f);
+    auto is_slot_write = [](Op op) {
+        return op == Op::StoreSlot || op == Op::StoreImmSlot || op == Op::StoreBImmSlot || op == Op::StoreNSlot || op == Op::StoreCSlot ||
+               op == Op::CopySlot;
+    };
+
+    bool any_unrolled = false;
+    for (size_t hi = 0; hi < f.blocks.size(); ++hi) {
+        const Block &H = f.blocks[hi];
+        if (!H.phis.empty() || H.preds.size() != 2 || H.insts.size() != 3 || H.terminator == InvalidValue) {
+            continue;
+        }
+        const Inst &ht = f.inst(H.terminator);
+        if (ht.op != Op::Branch || ht.operands.size() != 1 || ht.operands[0] != H.insts[2] || ht.target0 == InvalidBlock ||
+            ht.target1 == InvalidBlock || ht.target0 == H.id || ht.target1 == H.id || ht.target0 == ht.target1) {
+            continue;
+        }
+        const Inst &h0 = f.inst(H.insts[0]);
+        const Inst &h1 = f.inst(H.insts[1]);
+        const Inst &h2 = f.inst(H.insts[2]);
+        if (h0.op != Op::LoadSlot || h1.op != Op::IConst || (h2.op != Op::ICmpLe && h2.op != Op::ICmpLt) || h2.operands.size() != 2 ||
+            h2.operands[0] != H.insts[0] || h2.operands[1] != H.insts[1]) {
+            continue;
+        }
+        const uint32_t ctr = h0.imm_u32;
+        if (slot_aliased(f, ctr)) {
+            continue;
+        }
+        const BlockId body_id = ht.target0;
+        const BlockId exit_id = ht.target1;
+
+        // collect loop body blocks reachable from body_id without passing through H or exit_id.
+        std::vector<uint8_t> in_loop(f.blocks.size(), 0);
+        std::vector<BlockId> loop_blocks;
+        std::vector<BlockId> work{ body_id };
+        in_loop[body_id] = 1;
+        while (!work.empty()) {
+            BlockId cur = work.back();
+            work.pop_back();
+            loop_blocks.push_back(cur);
+            for (BlockId s : f.blocks[cur].succs) {
+                if (s == H.id || s == exit_id || s < 0 || static_cast<size_t>(s) >= f.blocks.size()) {
+                    continue;
+                }
+                if (!in_loop[s]) {
+                    in_loop[s] = 1;
+                    work.push_back(s);
+                }
+            }
+        }
+        if (in_loop[f.entry] || in_loop[H.id] || in_loop[exit_id]) {
+            continue;
+        }
+
+        // Identify Preheader (outside loop) and Latch (inside loop).
+        BlockId pre_id = InvalidBlock;
+        BlockId latch_id = InvalidBlock;
+        for (BlockId p : H.preds) {
+            if (p >= 0 && static_cast<size_t>(p) < f.blocks.size() && in_loop[p]) {
+                latch_id = p;
+            } else {
+                pre_id = p;
+            }
+        }
+        if (pre_id == InvalidBlock || latch_id == InvalidBlock || pre_id == latch_id) {
+            continue;
+        }
+        const Block &Pre = f.blocks[pre_id];
+        if (Pre.terminator == InvalidValue || f.inst(Pre.terminator).op != Op::Jump || f.inst(Pre.terminator).target0 != H.id) {
+            continue;
+        }
+        // find constant start S from the last write to `ctr` in Pre.
+        bool found_init = false;
+        int64_t start_val = 0;
+        for (ValueId vid : Pre.insts) {
+            const Inst &in = f.inst(vid);
+            if (!is_slot_write(in.op) || in.imm_u32 != ctr) {
+                continue;
+            }
+            if (in.op == Op::StoreImmSlot) {
+                found_init = true;
+                start_val = in.imm_int;
+            } else {
+                found_init = false;
+            }
+        }
+        if (!found_init) {
+            continue;
+        }
+        const int64_t last_val = (h2.op == Op::ICmpLe) ? h1.imm_int : (h1.imm_int - 1);
+        const int64_t trips = last_val - start_val + 1;
+        if (trips < 2 || trips > 4) {
+            continue;
+        }
+
+        // Validate loop body: single-entry, leaf (no inner backedges), small size,
+        // and only a single unit increment of `ctr` at the end of `Latch`.
+        size_t total_insts = 0;
+        bool body_ok = true;
+        for (BlockId bid : loop_blocks) {
+            const Block &B = f.blocks[bid];
+            if (!B.phis.empty() || B.terminator == InvalidValue) {
+                body_ok = false;
+                break;
+            }
+            total_insts += B.insts.size();
+            for (BlockId p : B.preds) {
+                if (bid == body_id) {
+                    if (p != H.id && !in_loop[p]) {
+                        body_ok = false;
+                        break;
+                    }
+                } else if (!in_loop[p]) {
+                    body_ok = false;
+                    break;
+                }
+            }
+            if (!body_ok) {
+                break;
+            }
+            for (BlockId s : B.succs) {
+                if (s == H.id) {
+                    if (bid != latch_id) {
+                        body_ok = false;
+                        break;
+                    }
+                } else if (in_loop[s]) {
+                    if (f.blocks[s].start_pc <= B.start_pc) {
+                        body_ok = false; // inner backedge (not a leaf loop)
+                        break;
+                    }
+                } else if (s != exit_id) {
+                    body_ok = false;
+                    break;
+                }
+            }
+            if (!body_ok) {
+                break;
+            }
+            if (bid != latch_id) {
+                for (ValueId vid : B.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (is_slot_write(in.op) && in.imm_u32 == ctr) {
+                        body_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!body_ok || total_insts > 140) {
+            continue;
+        }
+
+        // verify Latch ends with `Jump(H)` and its trailing instructions are a unit increment of `ctr`:
+        // either `[LoadSlot(ctr), Dup, IConst(1), IAdd, StoreSlot(ctr), Pop, Pop]`
+        // or `[LoadSlot(ctr), IConst(1), IAdd, StoreSlot(ctr), Pop]`.
+        const Block &Latch = f.blocks[latch_id];
+        if (f.inst(Latch.terminator).op != Op::Jump || f.inst(Latch.terminator).target0 != H.id) {
+            continue;
+        }
+        const size_t ln = Latch.insts.size();
+        auto inst_in = [&](size_t index) -> const Inst & { return f.inst(Latch.insts[index]); };
+        auto is_op = [&](size_t index, Op op) { return inst_in(index).op == op; };
+        auto is_unary = [&](size_t index, Op op, size_t src) {
+            const Inst &in = inst_in(index);
+            return in.op == op && in.operands.size() == 1 && in.operands[0] == Latch.insts[src];
+        };
+        auto is_binary = [&](size_t index, Op op, size_t lhs, size_t rhs) {
+            const Inst &in = inst_in(index);
+            return in.op == op && in.operands.size() == 2 && in.operands[0] == Latch.insts[lhs] && in.operands[1] == Latch.insts[rhs];
+        };
+        auto is_load = [&](size_t index, uint32_t slot) {
+            const Inst &in = inst_in(index);
+            return in.op == Op::LoadSlot && in.imm_u32 == slot;
+        };
+        auto is_const = [&](size_t index, int64_t value) {
+            const Inst &in = inst_in(index);
+            return in.op == Op::IConst && in.imm_int == value;
+        };
+        auto is_store = [&](size_t index, uint32_t slot, size_t src) {
+            const Inst &in = inst_in(index);
+            return in.op == Op::StoreSlot && in.imm_u32 == slot && in.operands.size() == 1 && in.operands[0] == Latch.insts[src];
+        };
+
+        size_t inc_len = 0;
+        if (ln >= 7 && is_load(ln - 7, ctr) && is_unary(ln - 6, Op::Dup, ln - 7) && is_const(ln - 5, 1) &&
+            is_binary(ln - 4, Op::IAdd, ln - 6, ln - 5) && is_store(ln - 3, ctr, ln - 4) && is_op(ln - 2, Op::Pop) &&
+            is_op(ln - 1, Op::Pop)) {
+            inc_len = 7;
+        } else if (ln >= 5 && is_load(ln - 5, ctr) && is_const(ln - 4, 1) && is_binary(ln - 3, Op::IAdd, ln - 5, ln - 4) &&
+                   is_store(ln - 2, ctr, ln - 3) && is_op(ln - 1, Op::Pop)) {
+            inc_len = 5;
+        }
+        if (inc_len == 0) {
+            continue;
+        }
+        // Ensure no earlier instruction in Latch writes `ctr`.
+        bool latch_prefix_ok = true;
+        for (size_t i = 0; i < ln - inc_len; ++i) {
+            const Inst &in = f.inst(Latch.insts[i]);
+            if (is_slot_write(in.op) && in.imm_u32 == ctr) {
+                latch_prefix_ok = false;
+                break;
+            }
+        }
+        if (!latch_prefix_ok) {
+            continue;
+        }
+
+        // Order loop_blocks by ascending start_pc so cloned blocks preserve topological forward order.
+        std::sort(loop_blocks.begin(), loop_blocks.end(), [&](BlockId a, BlockId b) {
+            return f.blocks[a].start_pc < f.blocks[b].start_pc;
+        });
+        std::unordered_map<BlockId, size_t> loop_pos;
+        for (size_t i = 0; i < loop_blocks.size(); ++i) {
+            loop_pos[loop_blocks[i]] = i;
+        }
+
+        // Scale existing start_pc values so cloned blocks fit strictly between H and exit_id.
+        const uint32_t kScale = 64;
+        for (Block &b : f.blocks) {
+            b.start_pc *= kScale;
+        }
+        const uint32_t base_pc = f.blocks[H.id].start_pc + 1;
+
+        const size_t orig_block_count = f.blocks.size();
+        const size_t n_body = loop_blocks.size();
+        f.blocks.resize(orig_block_count + static_cast<size_t>(trips) * n_body);
+
+        auto cloned_bid = [&](int64_t k, BlockId orig) -> BlockId {
+            return static_cast<BlockId>(orig_block_count + static_cast<size_t>(k) * n_body + loop_pos[orig]);
+        };
+
+        for (int64_t k = 0; k < trips; ++k) {
+            const int64_t cur_val = start_val + k;
+            for (size_t bi = 0; bi < n_body; ++bi) {
+                const BlockId orig_id = loop_blocks[bi];
+                const BlockId new_id = cloned_bid(k, orig_id);
+                Block &NB = f.blocks[new_id];
+                NB.id = new_id;
+                NB.start_pc = base_pc + static_cast<uint32_t>(static_cast<size_t>(k) * n_body + bi);
+
+                if (orig_id == latch_id) {
+                    // Clone any prefix instructions in Latch before the trailing ctr increment.
+                    std::unordered_map<ValueId, ValueId> lvmap;
+                    const std::vector<ValueId> linsts = f.blocks[orig_id].insts;
+                    const size_t prefix_end = linsts.size() - inc_len;
+                    for (size_t i = 0; i < prefix_end; ++i) {
+                        const ValueId ov = linsts[i];
+                        const ValueId ni_id = static_cast<ValueId>(f.insts.size());
+                        Inst ni = f.inst(ov);
+                        if (ni.op == Op::LoadSlot && ni.imm_u32 == ctr) {
+                            ni.op = Op::IConst;
+                            ni.imm_int = cur_val;
+                            ni.imm_u32 = 0;
+                            ni.operands.clear();
+                            ni.type = Ty::Int48;
+                        } else if (ni.op == Op::CopySlot && ni.imm_int == static_cast<int64_t>(ctr)) {
+                            ni.op = Op::StoreImmSlot;
+                            ni.imm_int = cur_val;
+                            ni.operands.clear();
+                            ni.type = Ty::None;
+                        } else {
+                            for (ValueId &opv : ni.operands) {
+                                auto it = lvmap.find(opv);
+                                if (it != lvmap.end()) {
+                                    opv = it->second;
+                                }
+                            }
+                        }
+                        f.insts.push_back(ni);
+                        lvmap[ov] = ni_id;
+                        NB.insts.push_back(ni_id);
+                    }
+                    if (k == trips - 1) {
+                        const ValueId st_id = static_cast<ValueId>(f.insts.size());
+                        Inst st;
+                        st.op = Op::StoreImmSlot;
+                        st.imm_u32 = ctr;
+                        st.imm_int = start_val + trips;
+                        st.type = Ty::None;
+                        f.insts.push_back(st);
+                        NB.insts.push_back(st_id);
+                    }
+                    const ValueId jmp_id = static_cast<ValueId>(f.insts.size());
+                    Inst jmp;
+                    jmp.op = Op::Jump;
+                    jmp.target0 = (k + 1 < trips) ? cloned_bid(k + 1, body_id) : exit_id;
+                    f.insts.push_back(jmp);
+                    NB.terminator = jmp_id;
+                    NB.succs.push_back(jmp.target0);
+                    continue;
+                }
+
+                // Clone instructions of orig_id, substituting LoadSlot(ctr) -> IConst(cur_val).
+                std::unordered_map<ValueId, ValueId> vmap;
+                const std::vector<ValueId> orig_insts = f.blocks[orig_id].insts;
+                for (ValueId ov : orig_insts) {
+                    const ValueId ni_id = static_cast<ValueId>(f.insts.size());
+                    Inst ni = f.inst(ov);
+                    if (ni.op == Op::LoadSlot && ni.imm_u32 == ctr) {
+                        ni.op = Op::IConst;
+                        ni.imm_int = cur_val;
+                        ni.imm_u32 = 0;
+                        ni.operands.clear();
+                        ni.type = Ty::Int48;
+                    } else if (ni.op == Op::CopySlot && ni.imm_int == static_cast<int64_t>(ctr)) {
+                        ni.op = Op::StoreImmSlot;
+                        ni.imm_int = cur_val;
+                        ni.operands.clear();
+                        ni.type = Ty::None;
+                    } else {
+                        for (ValueId &opv : ni.operands) {
+                            auto it = vmap.find(opv);
+                            if (it != vmap.end()) {
+                                opv = it->second;
+                            }
+                        }
+                    }
+                    f.insts.push_back(ni);
+                    vmap[ov] = ni_id;
+                    NB.insts.push_back(ni_id);
+                }
+
+                // Clone terminator and remap targets inside loop_blocks.
+                const ValueId nt_id = static_cast<ValueId>(f.insts.size());
+                Inst nt = f.inst(f.blocks[orig_id].terminator);
+                for (ValueId &opv : nt.operands) {
+                    auto it = vmap.find(opv);
+                    if (it != vmap.end()) {
+                        opv = it->second;
+                    }
+                }
+                auto remap_target = [&](BlockId t) -> BlockId {
+                    auto it = loop_pos.find(t);
+                    if (it != loop_pos.end()) {
+                        return cloned_bid(k, t);
+                    }
+                    return t;
+                };
+                if (nt.op == Op::Jump) {
+                    nt.target0 = remap_target(nt.target0);
+                    NB.succs.push_back(nt.target0);
+                } else if (nt.op == Op::Branch) {
+                    nt.target0 = remap_target(nt.target0);
+                    nt.target1 = remap_target(nt.target1);
+                    NB.succs.push_back(nt.target0);
+                    NB.succs.push_back(nt.target1);
+                }
+                f.insts.push_back(nt);
+                NB.terminator = nt_id;
+            }
+        }
+
+        // Redirect Preheader directly to trip 0 Body.
+        Block &PreMut = f.blocks[pre_id];
+        Inst &pt = f.inst(PreMut.terminator);
+        pt.target0 = cloned_bid(0, body_id);
+        PreMut.succs.clear();
+        PreMut.succs.push_back(pt.target0);
+
+        rebuild_preds(f);
+        any_unrolled = true;
+        break; // One unroll per pass; cleanup_branches cleans up dead H/orig body.
+    }
+    return any_unrolled;
+}
 
 } // namespace ir
 } // namespace jit
