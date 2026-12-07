@@ -23,28 +23,9 @@ Value ScriptRuntime::builtin_module_import_namespace(Value *argvals, size_t argc
         }
 
         if (!found) {
-            auto mod_it = module_local_vars.find(module_name);
-            if (mod_it != module_local_vars.end()) {
-                auto val_it = mod_it->second.find(binding.local_name);
-                if (val_it != mod_it->second.end()) {
-                    resolved = val_it->second;
-                    found = true;
-                }
-            }
-        }
-
-        if (!found) {
-            auto global_it = globals.find(binding.local_name);
-            if (global_it != globals.end()) {
-                resolved = global_it->second;
-                found = true;
-            }
-        }
-
-        if (!found) {
-            auto func_it = functions.find(binding.local_name);
-            if (func_it != functions.end()) {
-                resolved = Value::make_function(binding.local_name);
+            Value gval = resolve_global(binding.local_name);
+            if (!gval.is_none()) {
+                resolved = gval;
                 found = true;
             }
         }
@@ -120,14 +101,39 @@ Value ScriptRuntime::builtin_readAll(Value *, size_t, const nari::CallExpr *call
 }
 #endif
 
-Value ScriptRuntime::builtin_time(Value *, size_t, const nari::CallExpr *) {
+Value ScriptRuntime::builtin_time(Value *argvals, size_t argc, const nari::CallExpr *call) {
     using namespace chrono;
 
     auto now = high_resolution_clock::now();
     auto ns = duration_cast<nanoseconds>(now.time_since_epoch()).count();
-    double ms = ns / 1'000'000.0;
 
-    return Value::make_float(std::round(ms * 1000.0) / 1000.0);
+    if (argc == 0 || argvals[0].is_none()) {
+        double ms = ns / 1'000'000.0;
+        return Value::make_float(std::round(ms * 1000.0) / 1000.0);
+    }
+
+    if (!argvals[0].is_string()) {
+        return runtime_fatal("TypeError: time() unit must be a string (\"s\", \"ms\", \"us\", or \"ns\")", call);
+    }
+
+    const std::string &unit = argvals[0].get_string();
+    if (unit == "ms") {
+        double ms = ns / 1'000'000.0;
+        return Value::make_float(std::round(ms * 1000.0) / 1000.0);
+    }
+    if (unit == "s") {
+        double s = ns / 1'000'000'000.0;
+        return Value::make_float(std::round(s * 1'000'000.0) / 1'000'000.0);
+    }
+    if (unit == "us" || unit == "\xC2\xB5s") {
+        double us = ns / 1'000.0;
+        return Value::make_float(std::round(us * 1000.0) / 1000.0);
+    }
+    if (unit == "ns") {
+        return Value::make_int_checked(static_cast<int64_t>(ns));
+    }
+
+    return runtime_fatal("TypeError: unknown time() unit '" + unit + "' (expected \"s\", \"ms\", \"us\", or \"ns\")", call);
 }
 
 // Date / time helpers

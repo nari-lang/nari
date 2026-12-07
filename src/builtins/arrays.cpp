@@ -88,15 +88,16 @@ Value ScriptRuntime::builtin_slice(Value *argvals, size_t argc, const nari::Call
     }
     if ((argc > 0) && argvals[0].is_array()) {
         auto &arr_ptr = argvals[0].get_array();
+        const int64_t sz = static_cast<int64_t>(arr_ptr.size());
 
-        int start = 0;
+        int64_t start = 0;
         if (argc > 1) {
             if (!argvals[1].is_int()) {
                 return Value::make_array();
             }
             start = argvals[1].get_int();
         }
-        int end = arr_ptr.size();
+        int64_t end = sz;
         if (argc > 2) {
             if (!argvals[2].is_int()) {
                 return Value::make_array();
@@ -107,16 +108,17 @@ Value ScriptRuntime::builtin_slice(Value *argvals, size_t argc, const nari::Call
         if (start < 0) {
             start = 0;
         }
-        if (end > static_cast<int>(arr_ptr.size())) {
-            end = arr_ptr.size();
+        if (end > sz) {
+            end = sz;
         }
         if (start > end) {
             start = end;
         }
 
         std::vector<Value> result;
-        for (int i = start; i < end; ++i) {
-            result.push_back(arr_ptr[i]);
+        result.reserve(static_cast<size_t>(end - start));
+        for (int64_t i = start; i < end; ++i) {
+            result.push_back(arr_ptr[static_cast<size_t>(i)]);
         }
         return Value::make_array(std::move(result));
     }
@@ -347,11 +349,24 @@ Value ScriptRuntime::builtin_sort(Value *argvals, size_t argc, const nari::CallE
         });
     } else {
         std::stable_sort(arr.begin(), arr.end(), [](const Value &a, const Value &b) {
-            if (a.is_int() && b.is_int()) {
-                return a.get_int() < b.get_int();
+            const bool a_num = a.is_numeric();
+            const bool b_num = b.is_numeric();
+            if (a_num && b_num) {
+                if (a.is_int() && b.is_int()) {
+                    return a.get_int() < b.get_int();
+                }
+                double da = a.as_number();
+                double db = b.as_number();
+                if (std::isnan(da)) {
+                    return false;
+                }
+                if (std::isnan(db)) {
+                    return true;
+                }
+                return da < db;
             }
-            if (a.is_numeric() && b.is_numeric()) {
-                return a.as_number() < b.as_number();
+            if (a_num != b_num) {
+                return a_num;
             }
             return a.to_string() < b.to_string();
         });
@@ -569,7 +584,16 @@ Value ScriptRuntime::builtin_splice(Value *argvals, size_t argc, const nari::Cal
     auto &arr = argvals[0].get_array();
     int64_t sz = static_cast<int64_t>(arr.size());
 
-    int64_t start = (argc >= 2) ? argvals[1].get_int() : 0;
+    int64_t start = 0;
+    if (argc >= 2) {
+        if (argvals[1].is_int()) {
+            start = argvals[1].get_int();
+        } else if (argvals[1].is_float()) {
+            start = safe_double_to_i64(argvals[1].get_float());
+        } else {
+            return Value::make_array();
+        }
+    }
     if (start < 0) {
         start = std::max<int64_t>(0, sz + start);
     }
@@ -579,7 +603,13 @@ Value ScriptRuntime::builtin_splice(Value *argvals, size_t argc, const nari::Cal
 
     int64_t del_count = sz - start;
     if (argc >= 3) {
-        del_count = argvals[2].get_int();
+        if (argvals[2].is_int()) {
+            del_count = argvals[2].get_int();
+        } else if (argvals[2].is_float()) {
+            del_count = safe_double_to_i64(argvals[2].get_float());
+        } else {
+            del_count = 0;
+        }
         if (del_count < 0) {
             del_count = 0;
         }

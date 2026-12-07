@@ -5,7 +5,11 @@
 #include <cerrno>
 #include <limits>
 #ifdef _WIN32
+#ifdef _MSC_VER
 #include <corecrt_io.h>
+#else
+#include <io.h>
+#endif
 #else
 #include <sys/types.h>
 #include <unistd.h>

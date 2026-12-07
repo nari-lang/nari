@@ -21,6 +21,13 @@ option(
 )
 
 option(
+    'bytecode_only',
+    type: 'boolean',
+    value: false,
+    description: 'Build a precompiled-bytecode runtime (no parser/compiler/eval)',
+)
+
+option(
     'disable_jit',
     type: 'boolean',
     value: false,

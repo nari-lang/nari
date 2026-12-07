@@ -1,8 +1,4 @@
 #pragma once
-// Precompiled header for the nari executable (see meson.build cpp_pch).
-// Covers the expensive, rarely-changing headers every TU parses: the libc++
-// set plus the core type model, bytecode model and JIT stack. Keep this list
-// tight: each entry is parsed once per configuration but loaded by every TU.
 #include <algorithm>
 #include <cassert>
 #include <cmath>

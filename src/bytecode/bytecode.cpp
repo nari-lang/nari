@@ -23,25 +23,13 @@ extern "C" int ffi_reentry_depth();
 namespace nari {
 namespace bytecode {
 
-static const nari::ClassField *bc_find_field(const nari::ClassDecl *class_decl, const std::string &field_name) {
-    if (!class_decl) {
-        return nullptr;
-    }
-    for (const auto &field : class_decl->fields) {
-        if (field.name == field_name) {
-            return &field;
-        }
-    }
-    if (!class_decl->parent_name.empty()) {
-        const nari::ClassDecl *parent = Parser::get_registered_class(class_decl->parent_name);
-        if (parent) {
-            return bc_find_field(parent, field_name);
-        }
-    }
-    return nullptr;
-}
-
-VM::VM(int argc, char **argv, bool enable_jit) : chunk(nullptr), gdb_nari_active(gdb_nari_functions_enabled()) {
+VM::VM(int argc, char **argv, bool enable_jit)
+    : chunk(nullptr),
+#ifdef NARI_BYTECODE_ONLY
+      gdb_nari_active(false) {
+#else
+      gdb_nari_active(gdb_nari_functions_enabled()) {
+#endif
 #ifdef NARI_MCU
     // smaller reserve given less memory on MCUs
     stack.reserve(256);
@@ -108,6 +96,13 @@ VM::VM(int argc, char **argv, bool enable_jit) : chunk(nullptr), gdb_nari_active
                     if (cell) {
                         roots.push_back(cell.get());
                     }
+                }
+            }
+        }
+        if (jit_captures_raw) {
+            for (const auto &cell : *jit_captures_raw) {
+                if (cell) {
+                    roots.push_back(cell.get());
                 }
             }
         }

@@ -5,6 +5,31 @@
 #include "file_io.h"
 #include "nari_fs.h"
 
+#if defined(__EMSCRIPTEN__) || defined(__wasm32__)
+
+Value ScriptRuntime::builtin_archive_list(Value *argvals, size_t argc, const nari::CallExpr *call) {
+    (void)argvals;
+    (void)argc;
+    (void)call;
+    return make_err(Value::make_string("Archive.list is not available in WebAssembly builds"));
+}
+
+Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const nari::CallExpr *call) {
+    (void)argvals;
+    (void)argc;
+    (void)call;
+    return make_err(Value::make_string("Archive.extract is not available in WebAssembly builds"));
+}
+
+Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const nari::CallExpr *call) {
+    (void)argvals;
+    (void)argc;
+    (void)call;
+    return make_err(Value::make_string("Archive.create is not available in WebAssembly builds"));
+}
+
+#else
+
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -147,7 +172,9 @@ bool pick_write_format(const std::string &path, std::string &format, std::string
         if (path.size() < suf.size()) {
             return false;
         }
-        return std::equal(suf.rbegin(), suf.rend(), path.rbegin(), [](char a, char b) { return std::tolower(a) == std::tolower(b); });
+        return std::equal(suf.rbegin(), suf.rend(), path.rbegin(), [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+        });
     };
 
     if (ends_with(".tar.gz") || ends_with(".tgz")) {
@@ -636,7 +663,9 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
             if (!nari::seek_file(fg.fp, offset, err)) {
                 ARCHIVE_FAIL(std::string("Archive.extract: seek failed on '") + target.string() + "': " + err.message());
             }
-            if (std::fwrite(buf, 1, buf_size, fg.fp) != buf_size) {
+            // Zero-size blocks can carry a null buf; fwrite(nullptr, 1, 0, ...)
+            // is UB per glibc's nonnull annotation even though it writes nothing.
+            if (buf_size > 0 && std::fwrite(buf, 1, buf_size, fg.fp) != buf_size) {
                 ARCHIVE_FAIL(std::string("Archive.extract: write failed on '") + target.string() + "': " + std::strerror(errno));
             }
         }
@@ -867,3 +896,5 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
     res->set_field("bytes", Value::make_int_checked(out_bytes));
     return make_ok(result);
 }
+
+#endif // __EMSCRIPTEN__

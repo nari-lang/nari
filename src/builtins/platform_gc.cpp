@@ -8,34 +8,83 @@
 #include "jit/asmjit_jit.h" // perf_jitdump_close
 #endif
 
-Value ScriptRuntime::builtin_platform_arch(Value *, size_t, const nari::CallExpr *) {
+constexpr const char *get_architecture_name() {
 #if defined(__EMSCRIPTEN__)
-#ifdef __wasm64__
-    return Value::make_string("wasm64");
+#if defined(__wasm64__)
+    return "wasm64";
 #else
-    return Value::make_string("wasm32");
-#endif
+    return "wasm32";
 #endif
 
-#if defined(__x86_64__) || defined(_M_X64)
-    return Value::make_string("x86_64");
-#elif defined(__i386) || defined(_M_IX86)
-    return Value::make_string("x86");
-#elif defined(__aarch64__)
-    return Value::make_string("arm64");
+#elif defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__i386__) || defined(_M_IX86)
+    return "x86";
+
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64";
 #elif defined(__arm__) || defined(_M_ARM)
-    return Value::make_string("arm");
-#elif defined(__ppc64__) || defined(__PPC64__)
-    return Value::make_string("ppc64");
-#elif defined(__ppc__) || defined(__PPC__)
-    return Value::make_string("ppc");
+    return "arm";
+
+#elif defined(__ppc64__) || defined(__PPC64__) || defined(__powerpc64__)
+    return "ppc64";
+#elif defined(__ppc__) || defined(__PPC__) || defined(__powerpc__)
+    return "ppc";
+
 #elif defined(__mips64)
-    return Value::make_string("mips64");
-#elif defined(__mips) || defined(__MIPS__)
-    return Value::make_string("mips");
+    return "mips64";
+#elif defined(__mips__) || defined(__MIPS__)
+    return "mips";
+
+#elif defined(__riscv)
+#if __riscv_xlen == 32
+    return "riscv32";
+#elif __riscv_xlen == 64
+    return "riscv64";
 #else
-    return Value::make_string("unknown");
+    return "riscv";
 #endif
+
+#elif defined(__loongarch__)
+// +1000 social credit
+#if __loongarch_grlen == 32
+    return "loongarch32";
+#elif __loongarch_grlen == 64
+    return "loongarch64";
+#else
+    return "loongarch";
+#endif
+
+#elif defined(__XTENSA__)
+    return "xtensa";
+
+#elif defined(__s390x__)
+    return "s390x";
+#elif defined(__s390__)
+    return "s390";
+
+#elif defined(__sparcv9)
+    return "sparc64";
+#elif defined(__sparc__)
+    return "sparc";
+
+#elif defined(__sh__)
+    return "superh";
+#elif defined(__AVR__)
+    return "avr";
+#elif defined(__m68k__)
+    return "m68k";
+#elif defined(__hppa__)
+    return "pa-risc";
+
+#else
+    return "unknown";
+#endif
+}
+
+// NOTE: jit only exists for x86_64 and arm64, since unfortunately i have very little desire and hardware to test other architectures with.
+Value ScriptRuntime::builtin_platform_arch(Value *, size_t, const nari::CallExpr *) {
+    return Value::make_string(get_architecture_name());
 }
 
 Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *) {
@@ -72,8 +121,11 @@ Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::Ca
 
 #ifndef NARI_MCU
 Value ScriptRuntime::builtin_platform_hostname(Value *, size_t, const nari::CallExpr *) {
-    char hostname[256];
-    gethostname(hostname, sizeof(hostname));
+    char hostname[256] = {};
+    if (gethostname(hostname, sizeof(hostname) - 1) != 0) {
+        return Value::make_string("");
+    }
+    hostname[sizeof(hostname) - 1] = '\0';
     return Value::make_string(hostname);
 }
 #else

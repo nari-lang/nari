@@ -1,16 +1,23 @@
 // -- type inspection --
 
 // Returns a string describing the runtime type of value.
-// Possible results: "number", "string", "bool", "array", "object",
-// "function", "null", "handle", "classinstance"
+// Possible results: "int", "float", "string", "bool", "array", "bytes",
+// "object", "function", "null", "handle", "regex", "delegate", or a class name.
 func typeof(value) -> string {}
 
 func is_number(value) -> bool {}
 func is_string(value) -> bool {}
 func is_bool(value) -> bool {}
 func is_array(value) -> bool {}
+func is_bytes(value) -> bool {}
 func is_object(value) -> bool {}
 func is_function(value) -> bool {}
+func is_delegate(value) -> bool {}
+func bytes(value) -> bytes {}
+func panic(message) {}
+func Delegate(target: object, handler: object) -> any {}
+func delegate_target(d) -> any {}
+func delegate_handler(d) -> any {}
 
 // -- type conversions --
 
@@ -44,17 +51,17 @@ func eval(source: string) {}
 // Returns a random float in [0, 1).
 func random() -> number {}
 
-// Returns a numeric timestamp (milliseconds since Unix epoch by default).
-func time() -> number {}
+// Returns a high-resolution monotonic timestamp (milliseconds by default, or in unit "s", "ms", "us", "ns").
+func time(unit: string) -> number {}
 
 // -- Ranges --
 
 // Returns an array of integers from start (inclusive) to end (exclusive), stepping by `step`` (default 1).
 func range(start: number, end: number, step: number) -> number[] {}
 
-// -- Async --
+// --Async --
 
-// schedules fn to run after delay milliseconds. Returns a handle.
+// schedules fn to run after delay milliseconds.
 func set_timeout(fn: func, delay: number) {}
 
 // schedules fn to run repeatedly every interval milliseconds. Returns an id.
@@ -62,11 +69,6 @@ func set_interval(fn: func, interval: number) -> number {}
 
 // cancels a repeating interval previously created by set_interval.
 func clear_interval(id: number) {}
-
-// -- I/O --
-
-// reads a single line from stdin (blocking).
-func read_line() -> string {}
 
 // -- dot-methods --
 // only called as arr.method(), obj.method(), etc.

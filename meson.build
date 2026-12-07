@@ -11,13 +11,15 @@ project(
 is_linux = host_machine.system() == 'linux'
 is_windows = host_machine.system() == 'windows'
 is_emscripten = host_machine.system() == 'emscripten'
+is_wasm = is_emscripten or host_machine.cpu_family() == 'wasm32'
 is_darwin = host_machine.system() == 'darwin'
 
 disable_ffi = get_option('disable_ffi')
 disable_http = get_option('disable_http')
 disable_jit = get_option('disable_jit')
 extended_jsrt = get_option('extended_jsrt')
-disable_repl = get_option('disable_repl') or is_emscripten
+bytecode_only = get_option('bytecode_only')
+disable_repl = get_option('disable_repl') or is_emscripten or bytecode_only
 disable_lsp = get_option('disable_lsp')
 target_mcu = get_option('target_mcu')
 windows_win7_compat = is_windows and get_option('windows_win7_compat')
@@ -30,6 +32,13 @@ endif
 # MCU target: force off everything that needs an OS or POSIX threads.
 # Any feature flag already explicitly set is left alone
 if target_mcu
+    disable_ffi = true
+    disable_http = true
+    disable_jit = true
+    disable_repl = true
+endif
+
+if bytecode_only
     disable_ffi = true
     disable_http = true
     disable_jit = true
@@ -104,7 +113,12 @@ elif not disable_repl
 endif
 
 cpp_args = []
+if bytecode_only
+    cpp_args += ['-DNARI_BYTECODE_ONLY', '-fno-rtti']
+endif
 link_args = []
+# Whether an LTO flag is already on the link line (release/target_mcu).
+lto_enabled = false
 
 # MSVC's standard library has its own exception switch
 if cc.get_argument_syntax() == 'msvc' and get_option('cpp_eh') == 'none'
@@ -118,6 +132,11 @@ if get_option('static_libcxx')
     endif
     link_args += ['-nostdlib++', '-l:libc++.a', '-l:libc++abi.a', '--unwindlib=libgcc']
 endif
+if is_wasm and not is_emscripten
+    # gex guests are single-process wasm32 programs; the cooperative paths
+    # below are smaller and need no pthreads runtime.
+    cpp_args += ['-DNO_THREADS']
+endif
 if target_mcu
     # microcontroller target
     cpp_args += [
@@ -128,6 +147,7 @@ if target_mcu
         '-flto',
     ]
     link_args += ['-flto', '-Wl,--gc-sections', '-Wl,-s']
+    lto_enabled = true
 endif
 if disable_ffi
     cpp_args += ['-DDISABLE_FFI']
@@ -163,7 +183,7 @@ endif
 # several times faster than full LTO at equal runtime performance and binary
 # size (measured on this repo: nari link 9.9s -> 1.5s, clean build 21.8s ->
 # 15.7s). Emscripten and MCU targets manage their own flags and are skipped.
-if get_option('lto_mode') != 'none' and not is_emscripten and not target_mcu and get_option('buildtype') == 'release'
+if get_option('lto_mode') != 'none' and not is_wasm and not target_mcu and get_option('buildtype') == 'release'
     if cc.get_id() == 'clang'
         if get_option('lto_mode') == 'thin'
             lto_flag = '-flto=thin'
@@ -172,11 +192,13 @@ if get_option('lto_mode') != 'none' and not is_emscripten and not target_mcu and
         endif
         cpp_args += [lto_flag]
         link_args += [lto_flag]
+        lto_enabled = true
     elif cc.get_id() == 'gcc'
         # GCC has no ThinLTO mode; fall back to full LTO.
         message('lto_mode is set to thin/full but the compiler is GCC: using full LTO')
         cpp_args += ['-flto']
         link_args += ['-flto']
+        lto_enabled = true
     else
         message('lto_mode is set but the compiler is not clang or GCC: LTO disabled')
     endif
@@ -244,9 +266,7 @@ embed_builtins_target = custom_target(
     build_by_default: not disable_lsp,
 )
 
-sources = [
-    'src/interpreter.cpp',
-    'src/repl.cpp',
+_nari_runtime_core = [
     'src/runtime.cpp',
     'src/builtins/core.cpp',
     'src/builtins/net.cpp',
@@ -274,15 +294,27 @@ sources = [
     'src/dap/dap_server.cpp',
 ]
 
+if bytecode_only
+    _filtered = []
+    foreach src : _nari_runtime_core
+        if src != 'src/repl.cpp' and src != 'src/fmt/fmt_cli.cpp' and src != 'src/dap/dap_server.cpp' and src != 'src/debugger.cpp' and src != 'src/bytecode/gdb_bridge.cpp'
+            _filtered += src
+        endif
+    endforeach
+    nari_runtime_sources = _filtered
+else
+    nari_runtime_sources = ['src/repl.cpp'] + _nari_runtime_core
+endif
+
 
 
 # we still compile the ffi stub when disable_jit isn't set, because the stub provides ffi_reentry_depth.
 if not disable_ffi or not disable_jit
-    sources += ['src/ffi.cpp']
+    nari_runtime_sources += ['src/ffi.cpp']
 endif
 
 if not disable_jit
-    sources += [
+    nari_runtime_sources += [
         'src/jit/jit_helpers.cpp',
         'src/jit/runtime/session.cpp',
         'src/jit/jit_tls.cpp',
@@ -308,7 +340,7 @@ if not disable_jit
 endif
 
 # In system_deps mode the headers come from pkg-config / the compiler's default search path
-if not is_emscripten and not system_deps
+if not is_wasm and not system_deps
     inc_dirs = include_directories(
         conan_deploy / 'asmjit' / 'include',
         conan_deploy / 'mbedtls' / 'include',
@@ -324,7 +356,7 @@ else
 endif
 
 all_deps = []
-if not is_emscripten and not target_mcu
+if not meson.is_subproject() and not is_emscripten and not target_mcu
     all_deps += dependency('threads')
 endif
 
@@ -336,6 +368,13 @@ if get_option('mimalloc') != 'disabled'
         _mimalloc_lib = cc.find_library('mimalloc', required: get_option('mimalloc') == 'enabled')
     endif
     if _mimalloc_lib.found()
+        # Distro mimalloc archives are commonly built with LTO; a non-LTO
+        # link then fails in mold ("unable to handle this LTO object file
+        # because the -plugin option was not provided"). Keep the LTO
+        # plugin enabled on the link line when LTO isn't already on.
+        if not lto_enabled and cc.get_argument_syntax() != 'msvc'
+            link_args += ['-flto']
+        endif
         all_deps += [_mimalloc_lib]
     endif
 endif
@@ -377,7 +416,7 @@ if not disable_jit
     all_deps += [asmjit_dep]
 endif
 
-if not is_emscripten and not disable_http and system_deps
+if not is_wasm and not disable_http and system_deps
     # system curl carries its own TLS/zlib.
     # prefer pkg-config/system libs and fall back to the WrapDB (curl) / git (mbedtls) subprojects
     _cares_dep = dependency('libcares', version: '>=1.34.0', required: false, allow_fallback: false)
@@ -460,7 +499,7 @@ if not is_emscripten and not disable_http and system_deps
     endif
     http_dep = declare_dependency(dependencies: _sys_http)
     all_deps += [http_dep]
-elif not is_emscripten and not disable_http
+elif not is_wasm and not disable_http
     curl_lib = cc.find_library('curl', dirs: conan_curl_libdir, required: true)
     cares_lib = cc.find_library('cares', dirs: conan_cares_libdir, required: true)
     mbedtls_lib = cc.find_library('mbedtls', dirs: conan_mbedtls_libdir, required: true)
@@ -500,7 +539,7 @@ elif not is_emscripten and not disable_http
     all_deps += [http_dep]
 endif
 
-if not is_emscripten and not disable_ffi
+if not is_wasm and not disable_ffi
     if system_deps
         ffi_dep = dependency('libffi', required: false, allow_fallback: false)
         if not ffi_dep.found()
@@ -520,7 +559,7 @@ if not is_emscripten and not disable_ffi
 endif
 
 # libarchive (read + write, tar/gzip/zip).
-if not is_emscripten and system_deps
+if not is_wasm and system_deps
     # shared system libarchive links its own zlib
     libarchive_dep = dependency('libarchive', required: false, allow_fallback: false)
     if not libarchive_dep.found()
@@ -531,7 +570,7 @@ if not is_emscripten and system_deps
         libarchive_dep = dependency('libarchive', required: true)
     endif
     all_deps += [libarchive_dep]
-elif not is_emscripten
+elif not is_wasm
     libarchive_lib = cc.find_library('archive', dirs: conan_libarchive_libdir, required: true)
     archive_extra = []
     archive_compile_args = []
@@ -558,7 +597,7 @@ if have_replxx
     all_deps += [_replxx_lib]
 endif
 
-if is_emscripten or is_windows
+if is_wasm or is_windows
     platform_deps = []
 elif is_darwin
     # macOS: dl is part of libSystem, libc++ is the default stdlib.
@@ -615,7 +654,7 @@ nari_common_sources = [
     'src/bytecode/bytecode_compiler.cpp',
 ]
 
-if not target_mcu
+if not target_mcu and not bytecode_only
     nari_common_sources += [
         'src/bytecode/bytecode_matchers.cpp',
         'src/bytecode/bytecode_verify.cpp',
@@ -635,9 +674,9 @@ nari_common = static_library(
     cpp_pch: 'src/nari_common_pch.h',
 )
 
-executable(
-    'nari',
-    sources,
+nari_runtime = static_library(
+    'nari_runtime',
+    nari_runtime_sources,
     include_directories: [
         inc_dirs,
         include_directories('src', 'src/dap', 'src/bytecode', 'src/jit'),
@@ -645,11 +684,35 @@ executable(
     link_with: nari_common,
     cpp_pch: 'src/nari_pch.h',
     dependencies: all_deps,
+)
+
+nari_embedded_dep = declare_dependency(
+    link_with: [nari_runtime, nari_common],
+    include_directories: [
+        inc_dirs,
+        include_directories('src', 'src/dap', 'src/bytecode', 'src/jit'),
+    ],
+    dependencies: all_deps,
+    compile_args: cpp_args,
+)
+
+if not meson.is_subproject()
+executable(
+    'nari',
+    ['src/interpreter.cpp'],
+    include_directories: [
+        inc_dirs,
+        include_directories('src', 'src/dap', 'src/bytecode', 'src/jit'),
+    ],
+    link_with: [nari_runtime, nari_common],
+    cpp_pch: 'src/nari_pch.h',
+    dependencies: all_deps,
     link_args: link_args,
     install: true,
 )
+endif
 
-if not is_emscripten and not target_mcu
+if not meson.is_subproject() and not is_emscripten and not target_mcu
     naric_sources = [
         'src/naric.cpp',
     ]

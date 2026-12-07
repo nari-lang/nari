@@ -484,7 +484,11 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                 advance();
             }
             if (!regex_ok) {
-                fprintf(stderr, "Unterminated regex literal at line %d\n", regex_start_line);
+                if (errors) {
+                    errors->push_back({ filename, regex_start_line, regex_start_col, "Unterminated regex literal" });
+                } else {
+                    fprintf(stderr, "Unterminated regex literal at line %d\n", regex_start_line);
+                }
                 push_tok(TokenKind::TK_UNKNOWN, "/", regex_start_line, regex_start_col);
                 continue;
             }
@@ -639,18 +643,33 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                     current_part.clear();
                     advance();
 
-                    // extract until '}'
+                    // extract until matching '}', ignoring braces inside quoted strings
                     std::string expr;
                     int brace_depth = 1;
+                    char quote_char = 0;
                     while (cur() && brace_depth > 0) {
-                        if (cur() == '{') {
+                        char ec = cur();
+                        if (quote_char != 0) {
+                            expr.push_back(ec);
+                            advance();
+                            if (ec == '\\' && cur()) {
+                                expr.push_back(cur());
+                                advance();
+                            } else if (ec == quote_char) {
+                                quote_char = 0;
+                            }
+                            continue;
+                        }
+                        if (ec == '"' || ec == '\'') {
+                            quote_char = ec;
+                        } else if (ec == '{') {
                             brace_depth++;
-                        } else if (cur() == '}') {
+                        } else if (ec == '}') {
                             brace_depth--;
                         }
 
                         if (brace_depth > 0) {
-                            expr.push_back(cur());
+                            expr.push_back(ec);
                         }
                         advance();
                     }
@@ -727,10 +746,27 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
             while (cur() && (cur() >= '0' && cur() <= '9')) {
                 advance();
             }
-            if (cur() == '.') {
+            // Fraction: '.' only belongs to the number when followed by a
+            // digit, so `123.to_string()` lexes as `123` `.` `to_string`.
+            if (cur() == '.' && peek() >= '0' && peek() <= '9') {
                 advance();
                 while (cur() && (cur() >= '0' && cur() <= '9')) {
                     advance();
+                }
+            }
+            // Exponent: [eE][+-]?digits — only consume when digits follow,
+            // so an identifier starting with e/E after a number is not eaten.
+            if (cur() == 'e' || cur() == 'E') {
+                char after = peek();
+                bool has_digits = (after >= '0' && after <= '9') || ((after == '+' || after == '-') && peek(2) >= '0' && peek(2) <= '9');
+                if (has_digits) {
+                    advance(); // e/E
+                    if (cur() == '+' || cur() == '-') {
+                        advance();
+                    }
+                    while (cur() && (cur() >= '0' && cur() <= '9')) {
+                        advance();
+                    }
                 }
             }
             std::string num = src.substr(st, pos - st);

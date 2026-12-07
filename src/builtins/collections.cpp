@@ -2,6 +2,7 @@
 #include "int_overflow.h"
 #include <algorithm>
 #include <charconv>
+#include <climits>
 #include <string_view>
 #include <unordered_set>
 
@@ -329,14 +330,69 @@ Value ScriptRuntime::builtin_parse_int(Value *args, size_t argc, const CallExpr 
     }
     if (args[0].is_string()) {
         const std::string &text = args[0].get_string();
+        int radix = 10;
+        if (argc >= 2) {
+            if (args[1].is_int()) {
+                int64_t r = args[1].get_int();
+                if (r < INT_MIN || r > INT_MAX) {
+                    return Value::make_int(0);
+                }
+                radix = static_cast<int>(r);
+            } else if (args[1].is_float()) {
+                double r = args[1].get_float();
+                if (!std::isfinite(r) || r < INT_MIN || r > INT_MAX) {
+                    return Value::make_int(0);
+                }
+                radix = static_cast<int>(r);
+            }
+            if (radix != 0 && (radix < 2 || radix > 36)) {
+                return Value::make_int(0);
+            }
+        }
+        int base = radix;
+        if (base == 0) {
+            // Auto-detect: 0x/0X prefix means hex, otherwise decimal.
+            size_t p = text.find_first_not_of(" \t\n\r\f\v");
+            if (p != std::string::npos && (text[p] == '+' || text[p] == '-')) {
+                p = text.find_first_not_of(" \t\n\r\f\v", p + 1);
+            }
+            base =
+                (p != std::string::npos && p + 1 < text.size() && text[p] == '0' && (text[p + 1] == 'x' || text[p + 1] == 'X')) ? 16 : 10;
+        }
         char *end = nullptr;
         errno = 0;
-        int64_t v = std::strtoll(text.c_str(), &end, 10);
+        int64_t v = std::strtoll(text.c_str(), &end, base);
         if (errno == ERANGE) {
-            // Keep parse_int's decimal-prefix semantics while promoting an
-            // integer too wide for int64, rather than using a saturated value.
+            // Keep parse_int's prefix semantics while promoting an integer
+            // too wide for int64, rather than using a saturated value.
             const std::string prefix(text.c_str(), static_cast<size_t>(end - text.c_str()));
-            return nari_int_or_float(std::strtod(prefix.c_str(), nullptr));
+            if (base == 10) {
+                return nari_int_or_float(std::strtod(prefix.c_str(), nullptr));
+            }
+            // Accumulate the valid digit prefix in double for other radices.
+            size_t p = prefix.find_first_not_of(" \t\n\r\f\v");
+            bool neg = false;
+            if (p != std::string::npos && (prefix[p] == '+' || prefix[p] == '-')) {
+                neg = prefix[p] == '-';
+                ++p;
+            }
+            if (base == 16 && p != std::string::npos && p + 1 < prefix.size() && prefix[p] == '0' &&
+                (prefix[p + 1] == 'x' || prefix[p + 1] == 'X')) {
+                p += 2;
+            }
+            double d = 0.0;
+            for (; p != std::string::npos && p < prefix.size(); ++p) {
+                char ch = prefix[p];
+                int digit = (ch >= '0' && ch <= '9')   ? ch - '0'
+                            : (ch >= 'a' && ch <= 'z') ? ch - 'a' + 10
+                            : (ch >= 'A' && ch <= 'Z') ? ch - 'A' + 10
+                                                       : -1;
+                if (digit < 0 || digit >= base) {
+                    break;
+                }
+                d = d * base + digit;
+            }
+            return nari_int_or_float(neg ? -d : d);
         }
         return Value::make_int_checked(v);
     }
@@ -362,9 +418,9 @@ Value ScriptRuntime::builtin_parse_float(Value *args, size_t argc, const CallExp
 }
 
 Value ScriptRuntime::builtin_random(Value *, size_t, const CallExpr *) {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-    static std::uniform_real_distribution<> dis(0.0, 1.0);
+    thread_local std::random_device rd;
+    thread_local std::mt19937 gen(rd());
+    thread_local std::uniform_real_distribution<> dis(0.0, 1.0);
     return Value::make_float(dis(gen));
 }
 

@@ -170,7 +170,6 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 case OpCode::OP_STORE_VAR:
                 case OpCode::OP_LOAD_CAPTURE:
                 case OpCode::OP_STORE_CAPTURE:
-                case OpCode::OP_FORMAT_VALUE:
                 case OpCode::OP_MAKE_ARRAY:
                 case OpCode::OP_MAKE_OBJECT:
                 case OpCode::OP_JUMP:
@@ -181,6 +180,18 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 case OpCode::OP_CLOSE_UPVALUES:
                     if (!need(pc, 2)) {
                         fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
+                        return false;
+                    }
+                    pc += 2;
+                    break;
+
+                // 2-byte string index or 0xFFFF sentinel
+                case OpCode::OP_FORMAT_VALUE:
+                    if (!need(pc, 2)) {
+                        fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
+                        return false;
+                    }
+                    if (rd16(pc) != 0xFFFF && !remap_string_operand(pc, "format spec")) {
                         return false;
                     }
                     pc += 2;
@@ -218,6 +229,7 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 // 2-byte string index (remap)
                 case OpCode::OP_LOAD_GLOBAL:
                 case OpCode::OP_STORE_GLOBAL:
+                case OpCode::OP_MODULE_ENTRY:
                 case OpCode::OP_GET_PROPERTY:
                 case OpCode::OP_JS_GET_PROP_STATIC:
                 case OpCode::OP_SET_PROPERTY:

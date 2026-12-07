@@ -94,9 +94,15 @@ class ScriptRuntime {
             rt.gc_extra_map_roots.push_back(m);
         }
         ~GcTempRoot() {
-            rt.gc_extra_value_roots.resize(vbase);
-            rt.gc_extra_vec_roots.resize(cbase);
-            rt.gc_extra_map_roots.resize(mbase);
+            if (rt.gc_extra_value_roots.size() > vbase) {
+                rt.gc_extra_value_roots.erase(rt.gc_extra_value_roots.begin() + vbase, rt.gc_extra_value_roots.end());
+            }
+            if (NARI_UNLIKELY(rt.gc_extra_vec_roots.size() > cbase)) {
+                rt.gc_extra_vec_roots.erase(rt.gc_extra_vec_roots.begin() + cbase, rt.gc_extra_vec_roots.end());
+            }
+            if (NARI_UNLIKELY(rt.gc_extra_map_roots.size() > mbase)) {
+                rt.gc_extra_map_roots.erase(rt.gc_extra_map_roots.begin() + mbase, rt.gc_extra_map_roots.end());
+            }
         }
         GcTempRoot(const GcTempRoot &) = delete;
         GcTempRoot &operator=(const GcTempRoot &) = delete;
@@ -176,6 +182,8 @@ class ScriptRuntime {
     // callback for dispatching function calls to the bytecode VM (for FFI callbacks)
     std::function<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
     std::function<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
+    Value (*fast_call_function_value_span)(void *, const Value &, const Value *, size_t, const Value *) = nullptr;
+    void *fast_call_vm_ctx = nullptr;
     std::function<Value(const Value &)> external_catch_function_value;
     // resolve a global by name from the active execution tier
     std::function<Value(const std::string &)> external_global_lookup;
@@ -191,12 +199,12 @@ class ScriptRuntime {
     // This should *only* be used for situations where it's literally impossible to recover.
     // Otherwise you should be using Result/Option return values.
     bool has_pending_throw() const {
-        return flags.throw_flag;
+        return pending_throw_flag;
     }
     Value take_pending_throw() {
-        Value v = flags.throw_value;
-        flags.throw_flag = false;
-        flags.throw_value = Value::none();
+        Value v = pending_throw_value;
+        pending_throw_flag = false;
+        pending_throw_value = Value::none();
         return v;
     }
 
@@ -251,6 +259,9 @@ class ScriptRuntime {
         const auto &fn = func_val.get_function();
 
         (void)fn;
+        if (NARI_LIKELY(fast_call_function_value_span != nullptr)) {
+            return fast_call_function_value_span(fast_call_vm_ctx, func_val, args, argc, receiver);
+        }
         if (external_call_function_value_span) {
             return external_call_function_value_span(func_val, args, argc, receiver);
         }
@@ -265,23 +276,25 @@ class ScriptRuntime {
         if (external_global_lookup) {
             return external_global_lookup(name);
         }
-        auto it = globals.find(name);
-        if (it != globals.end()) {
-            return it->second;
-        }
         return Value::none();
     }
 
     Value make_ok(const Value &value) {
-        Value ctor = resolve_global("Ok");
+        static const std::string kOk = "Ok";
+        Value ctor = resolve_global(kOk);
         return ctor.is_function() ? construct_result_variant("Ok", value, ctor) : construct_variant("Ok", "Result", { value }, true);
     }
     Value make_err(const Value &error) {
-        Value ctor = resolve_global("Err");
+        static const std::string kErr = "Err";
+        Value ctor = resolve_global(kErr);
         return ctor.is_function() ? construct_result_variant("Err", error, ctor) : construct_variant("Err", "Result", { error }, true);
     }
     Value make_none() {
         return construct_variant("None", "Option", {}, false);
+    }
+
+    static ObjectObj::LazyFieldInvoker jit_result_method_invoker() {
+        return &ScriptRuntime::invoke_result_method;
     }
 
   private:
@@ -301,6 +314,9 @@ class ScriptRuntime {
         bool jit_js_undefined_params = false;
     };
     struct ResultConstructorTmpl {
+        // Kept at offset 0 so JIT inline `.unwrap()` reads it directly at [ctx + 0].
+        uint64_t unwrap_lazy_mask = 0;
+        uint64_t lazy_mask_all = 0;
         Value constructor;
         const ObjectShape *shape = nullptr;
         std::vector<Value> fields;
@@ -432,22 +448,6 @@ class ScriptRuntime {
         return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) || get_extension_table().count(name);
     }
 
-#define NARI_ENTRY(bname, method) bname,
-
-#define GET_TYPE_METHODS(typename)                                                                                                         \
-    static const std::unordered_set<std::string> &get_##typename##_methods() {                                                             \
-        static const std::unordered_set<std::string> names = { typename##_methods(NARI_ENTRY) };                                           \
-        return names;                                                                                                                      \
-    }
-
-    // type-specific method tables for validation
-    GET_TYPE_METHODS(string);
-    GET_TYPE_METHODS(array);
-    GET_TYPE_METHODS(object);
-    GET_TYPE_METHODS(regex);
-    GET_TYPE_METHODS(universal);
-
-    // check if a method is valid for a given value type
     // call_builtin: raw pointer + count, zero heap allocation.
     Value call_builtin(const std::string &name, Value *argv, size_t argc, const CallExpr *callExpr) {
         auto &globals_tbl = get_global_builtin_table();
@@ -475,11 +475,8 @@ class ScriptRuntime {
     // NOTE: there is intentionally no const-vector overload. All callers pass
     // mutable storage (VM stack slots, stack arrays, local vectors).
 
-    std::unordered_map<std::string, std::unique_ptr<Function>> functions;
-    std::map<std::string, Value> globals;
-    std::unordered_map<std::string, std::map<std::string, Value>> module_local_vars;
-    Flags flags;
-
+    bool pending_throw_flag = false;
+    Value pending_throw_value;
     std::unique_ptr<IOThreadPool> io_pool;
     std::unordered_map<int64_t, IntervalData> active_intervals;
     int64_t next_interval_id = 1;
@@ -571,7 +568,7 @@ class ScriptRuntime {
             // Run the cycle-collecting GC if the threshold has been reached
             collect_garbage();
 
-#ifdef __linux__
+#if defined(__GLIBC__)
             // ask the os to release freed memory back to the system immediately
             malloc_trim(0);
 #endif
@@ -625,7 +622,6 @@ class ScriptRuntime {
     Value builtin_udp_send(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_udp_recv(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_udp_close(Value *argvals, size_t argc, const CallExpr *);
-    Value builtin_http_get(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_http_fetch(Value *argvals, size_t argc, const CallExpr *);
 #endif
     Value builtin_push(Value *argvals, size_t argc, const CallExpr *);
@@ -767,6 +763,7 @@ class ScriptRuntime {
     Value builtin_range(Value *, size_t, const CallExpr *);
     Value builtin_contains(Value *, size_t, const CallExpr *);
     Value builtin_json_parse(Value *, size_t, const CallExpr *);
+    const ObjectShape *json_shape_cache[8] = {};
     Value builtin_json_stringify(Value *, size_t, const CallExpr *);
 
     // cryptographic hashes (mbedtls-backed); see src/builtins/hash.cpp

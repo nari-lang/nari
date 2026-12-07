@@ -101,14 +101,25 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                     op == OpCode::OP_JUMP_IF_NONE) {
                     int16_t sval = static_cast<int16_t>(val);
                     printf("%-16s %+d (-> %04zu)\n", opcode_name(op), sval, ip + sval);
-                } else if (op == OpCode::OP_LOAD_GLOBAL || op == OpCode::OP_STORE_GLOBAL || op == OpCode::OP_MODULE_ENTRY) {
+                } else if (op == OpCode::OP_LOAD_GLOBAL || op == OpCode::OP_STORE_GLOBAL || op == OpCode::OP_MODULE_ENTRY ||
+                           op == OpCode::OP_STR_APPEND_GLOBAL) {
                     printf("%-16s #%u", opcode_name(op), val);
                     if (val < chunk.strings.size()) {
                         printf(" (\"%s\")", chunk.strings[val].c_str());
                     }
                     printf("\n");
+                } else if (op == OpCode::OP_FORMAT_VALUE) {
+                    if (val == 0xFFFF) {
+                        printf("%-16s default\n", opcode_name(op));
+                    } else {
+                        printf("%-16s #%u", opcode_name(op), val);
+                        if (val < chunk.strings.size()) {
+                            printf(" (\"%s\")", chunk.strings[val].c_str());
+                        }
+                        printf("\n");
+                    }
                 } else if (op == OpCode::OP_GET_PROPERTY || op == OpCode::OP_JS_GET_PROP_STATIC || op == OpCode::OP_SET_PROPERTY ||
-                           op == OpCode::OP_JS_SET_PROP_STATIC || op == OpCode::OP_JS_POSTINC) {
+                           op == OpCode::OP_JS_SET_PROP_STATIC || op == OpCode::OP_JS_POSTINC || op == OpCode::OP_OBJECT_SET) {
                     printf("%-16s #%u", opcode_name(op), val);
                     if (val < chunk.strings.size()) {
                         printf(" (.%s)", chunk.strings[val].c_str());
@@ -154,9 +165,21 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                 ip += 2;
                 uint16_t b = (func.code[ip] << 8) | func.code[ip + 1];
                 ip += 2;
-                int16_t sa = a;
-                int16_t sb = b;
-                printf("%-16s catch=%+d (-> %04zu) finally=%+d (-> %04zu)\n", opcode_name(op), sa, ip + sa, sb, ip + sb);
+                if (op == OpCode::OP_MAKE_REGEX) {
+                    printf("%-16s pat=#%u", opcode_name(op), a);
+                    if (a < chunk.strings.size()) {
+                        printf(" (/%s/)", chunk.strings[a].c_str());
+                    }
+                    printf(" flags=#%u", b);
+                    if (b < chunk.strings.size()) {
+                        printf(" (\"%s\")", chunk.strings[b].c_str());
+                    }
+                    printf("\n");
+                } else {
+                    int16_t sa = static_cast<int16_t>(a);
+                    int16_t sb = static_cast<int16_t>(b);
+                    printf("%-16s catch=%+d (-> %04zu) finally=%+d (-> %04zu)\n", opcode_name(op), sa, ip - 2 + sa, sb, ip + sb);
+                }
             }
         }
     }

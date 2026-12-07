@@ -211,10 +211,7 @@ static const struct {
         }
         if (!receiver.empty()) {
             if (docs.count(uri)) {
-                std::string doc_fs_path = uri;
-                if (doc_fs_path.rfind("file://", 0) == 0) {
-                    doc_fs_path = doc_fs_path.substr(7);
-                }
+                std::string doc_fs_path = uri_to_path(uri);
                 const int cursor_line_1 = line + 1;
                 if (const ObjectLiteralInfo *info =
                         find_object_literal_info(docs[uri].object_literals, docs[uri].symbols, receiver, doc_fs_path, cursor_line_1)) {
@@ -442,10 +439,7 @@ static const struct {
             std::string spec = import_string_at(docs[uri].content, line, col, str_start, str_end);
             if (!spec.empty()) {
                 // Derive filesystem basefile from URI
-                std::string basefile = uri;
-                if (basefile.rfind("file://", 0) == 0) {
-                    basefile = basefile.substr(7);
-                }
+                std::string basefile = uri_to_path(uri);
 #ifndef DISABLE_PARSER
                 std::string resolved = Parser::resolve_import_path(spec, basefile);
 #else
@@ -493,10 +487,7 @@ static const struct {
         {
             std::string receiver = receiver_at(docs[uri].content, line, word_start);
             if (!receiver.empty()) {
-                std::string doc_fs_path_h = uri;
-                if (doc_fs_path_h.rfind("file://", 0) == 0) {
-                    doc_fs_path_h = doc_fs_path_h.substr(7);
-                }
+                std::string doc_fs_path_h = uri_to_path(uri);
                 int cursor_line_1h = line + 1;
                 std::string module_source;
                 for (const auto &sym : docs[uri].symbols) {
@@ -561,10 +552,7 @@ static const struct {
 
         // direct search in document symbols, scope-aware for locals/params
         if (!found_sym && detail.empty()) {
-            std::string doc_fs_path_h = uri;
-            if (doc_fs_path_h.rfind("file://", 0) == 0) {
-                doc_fs_path_h = doc_fs_path_h.substr(7);
-            }
+            std::string doc_fs_path_h = uri_to_path(uri);
             int cursor_line_1h = line + 1;
             found_sym = find_symbol_in_scope(docs[uri].symbols, word, doc_fs_path_h, cursor_line_1h);
         }
@@ -572,10 +560,7 @@ static const struct {
             detail = found_sym->detail;
             comment = found_sym->doc_comment;
             // If no pre-stored comment, scan backward in the document text
-            std::string current_file = uri;
-            if (current_file.rfind("file://", 0) == 0) {
-                current_file = current_file.substr(7);
-            }
+            std::string current_file = uri_to_path(uri);
             if (comment.empty() && found_sym->line > 0 && found_sym->source_file == current_file) {
                 comment = extract_doc_comment(docs[uri].content, found_sym->line);
             }
@@ -704,7 +689,7 @@ static const struct {
             name = callee.substr(dot + 1);
         }
 
-        std::string filename = uri.rfind("file://", 0) == 0 ? uri.substr(7) : uri;
+        std::string filename = uri_to_path(uri);
         std::string detail;
         std::string documentation;
         if (receiver.empty()) {
@@ -767,10 +752,7 @@ static const struct {
             int str_start = 0, str_end = 0;
             std::string spec = import_string_at(docs[uri].content, line, col, str_start, str_end);
             if (!spec.empty()) {
-                std::string basefile = uri;
-                if (basefile.rfind("file://", 0) == 0) {
-                    basefile = basefile.substr(7);
-                }
+                std::string basefile = uri_to_path(uri);
 #ifndef DISABLE_PARSER
                 std::string resolved = Parser::resolve_import_path(spec, basefile);
 #else

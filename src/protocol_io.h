@@ -8,7 +8,11 @@
 #include <string_view>
 
 #ifdef _WIN32
+#ifdef _MSC_VER
 #include <corecrt_io.h>
+#else
+#include <io.h>
+#endif
 #include <fcntl.h>
 #endif
 

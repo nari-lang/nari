@@ -59,6 +59,10 @@ struct IOThreadPool::Impl {
     std::mutex work_mutex;
     std::condition_variable wake;
     std::vector<std::thread> workers;
+#ifdef _WIN32
+    std::mutex handle_mutex;
+    std::vector<HANDLE> worker_handles;
+#endif
     std::atomic<size_t> live_workers{ 0 };
     std::unique_ptr<IOEventLoop> events;
     std::once_flag shutdown_once;
@@ -76,6 +80,15 @@ struct IOThreadPool::Impl {
         for (size_t i = 0; i < std::max<size_t>(1, count); ++i) {
             ++live_workers;
             workers.emplace_back([this] {
+#ifdef _WIN32
+                HANDLE thread_handle = nullptr;
+                if (DuplicateHandle(
+                        GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread_handle, 0, FALSE, DUPLICATE_SAME_ACCESS
+                    )) {
+                    std::lock_guard<std::mutex> lock(handle_mutex);
+                    worker_handles.push_back(thread_handle);
+                }
+#endif
                 for (;;) {
                     IOOperationPtr op;
                     {
@@ -208,8 +221,11 @@ struct IOThreadPool::Impl {
             // A cancellation can race the next native call. Repeat until all
             // workers exit, rather than joining after a single cancel attempt.
             while (live_workers.load() != 0) {
-                for (auto &worker : workers) {
-                    CancelSynchronousIo(worker.native_handle());
+                {
+                    std::lock_guard<std::mutex> lock(handle_mutex);
+                    for (HANDLE handle : worker_handles) {
+                        CancelSynchronousIo(handle);
+                    }
                 }
                 std::unique_lock<std::mutex> lock(work_mutex);
                 wake.wait_for(lock, std::chrono::milliseconds(20), [this] { return live_workers.load() == 0; });
@@ -218,6 +234,15 @@ struct IOThreadPool::Impl {
             for (auto &worker : workers) {
                 worker.join();
             }
+#ifdef _WIN32
+            {
+                std::lock_guard<std::mutex> lock(handle_mutex);
+                for (HANDLE handle : worker_handles) {
+                    CloseHandle(handle);
+                }
+                worker_handles.clear();
+            }
+#endif
         });
     }
 
@@ -246,6 +271,7 @@ struct IOThreadPool::Impl {
                 wake.notify_one();
                 break;
             default:
+                lock.unlock();
                 events->submit(std::move(op));
                 break;
         }

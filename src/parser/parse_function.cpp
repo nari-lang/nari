@@ -7,6 +7,65 @@
 
 namespace Parser {
 
+bool Parser::parse_parameter_list(std::vector<nari::Param> &out, const char *open_msg, const char *close_msg) {
+    if (!expect(TokenKind::TK_LPAREN, open_msg)) {
+        return false;
+    }
+    bool seen_rest = false;
+    if (peek().kind != TokenKind::TK_RPAREN) {
+        while (true) {
+            bool is_rest = false;
+            if (peek().kind == TokenKind::TK_ELLIPSIS) {
+                if (seen_rest) {
+                    error_and_exit("Only one rest parameter is allowed");
+                    return false;
+                }
+                seen_rest = true;
+                is_rest = true;
+                next();
+            }
+            if (peek().kind != TokenKind::TK_IDENT) {
+                error_and_exit("Expected parameter name");
+                return false;
+            }
+            std::string pname = next().text;
+            nari::TypeAnnotationPtr param_type = nullptr;
+            if (peek().kind == TokenKind::TK_COLON) {
+                next();
+                param_type = parse_type_annotation();
+                if (recover_failed_) {
+                    return false;
+                }
+            }
+            ExprPtr default_value = nullptr;
+            if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
+                next();
+                default_value = parse_expression();
+                if (recover_failed_) {
+                    return false;
+                }
+            } else if (is_rest && peek().kind == TokenKind::TK_EQUAL) {
+                error_and_exit("Rest parameter cannot have a default value");
+                return false;
+            }
+            out.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type));
+            if (is_rest) {
+                if (peek().kind == TokenKind::TK_COMMA) {
+                    error_and_exit("Rest parameter must be last");
+                    return false;
+                }
+                break;
+            }
+            if (peek().kind == TokenKind::TK_COMMA) {
+                next();
+            } else {
+                break;
+            }
+        }
+    }
+    return expect(TokenKind::TK_RPAREN, close_msg);
+}
+
 FunctionPtr Parser::parse_function() {
     if (recover_failed_) {
         return nullptr;
@@ -24,70 +83,7 @@ FunctionPtr Parser::parse_function() {
     fn->line = nameTok.line;
     fn->col = nameTok.col;
     fn->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
-    if (!expect(TokenKind::TK_LPAREN, "function params start '('")) {
-        return {};
-    }
-    bool seen_rest = false;
-    if (peek().kind != TokenKind::TK_RPAREN) {
-        while (true) {
-            bool is_rest = false;
-            if (peek().kind == TokenKind::TK_ELLIPSIS) {
-                if (seen_rest) {
-                    error_and_exit("Only one rest parameter is allowed");
-                    return {};
-                }
-                seen_rest = true;
-                is_rest = true;
-                next(); // consume '...'
-            }
-
-            const Token &p = peek();
-            if (p.kind != TokenKind::TK_IDENT) {
-                error_and_exit("Expected parameter name");
-                return {};
-            }
-            std::string pname = next().text;
-
-            // parse optional type annotation, name: type or name: type[]
-            nari::TypeAnnotationPtr param_type = nullptr;
-            if (peek().kind == TokenKind::TK_COLON) {
-                next(); // consume ':'
-                param_type = parse_type_annotation();
-                if (recover_failed_) {
-                    return {};
-                }
-            }
-
-            ExprPtr default_value = nullptr;
-            if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                next(); // consume '='
-                default_value = parse_expression();
-                if (recover_failed_) {
-                    return {};
-                }
-            } else if (is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                error_and_exit("Rest parameter cannot have a default value");
-                return {};
-            }
-
-            fn->params.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type));
-
-            if (is_rest) {
-                if (peek().kind == TokenKind::TK_COMMA) {
-                    error_and_exit("Rest parameter must be last");
-                    return {};
-                }
-                break;
-            }
-
-            if (peek().kind == TokenKind::TK_COMMA) {
-                next();
-            } else {
-                break;
-            }
-        }
-    }
-    if (!expect(TokenKind::TK_RPAREN, "function params end ')'")) {
+    if (!parse_parameter_list(fn->params, "function params start '('", "function params end ')'")) {
         return {};
     }
 
@@ -172,7 +168,27 @@ void Parser::optimize_block(nari::BlockStmt *blk) {
         nari::Stmt *prev = (i > 0) ? blk->stmts[i - 1].get() : nullptr;
         auto replacement = try_optimize_for(fs, prev);
         if (replacement) {
-            blk->stmts[i] = std::move(replacement);
+            if (replacement->stmt_kind == nari::StmtKind::Block) {
+                // Splice block replacements into this block so declarations
+                // they contain keep this block's scope (not a nested one).
+                auto *rblk = static_cast<nari::BlockStmt *>(replacement.get());
+                std::vector<nari::StmtPtr> spliced;
+                spliced.reserve(rblk->stmts.size());
+                for (auto &s : rblk->stmts) {
+                    spliced.push_back(std::move(s));
+                }
+                const size_t count = spliced.size();
+                blk->stmts.erase(blk->stmts.begin() + static_cast<std::ptrdiff_t>(i));
+                blk->stmts.insert(
+                    blk->stmts.begin() + static_cast<std::ptrdiff_t>(i), std::make_move_iterator(spliced.begin()),
+                    std::make_move_iterator(spliced.end())
+                );
+                if (count > 0) {
+                    i += count - 1;
+                }
+            } else {
+                blk->stmts[i] = std::move(replacement);
+            }
         }
     }
 }

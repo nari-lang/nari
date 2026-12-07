@@ -2,77 +2,58 @@
 #include "compiler_support.h"
 #include "gc.h"
 
+#include <algorithm>
 #include <new>
 #include <stdlib.h>
 #include <vector>
 
-// Heap-object header free-list pools
-// A bounded free-list recycles just the fixed-size header block, the C++ members
-namespace {
-class HeaderPool {
-  public:
-    explicit HeaderPool(std::size_t cap) : slots(new std::vector<void *>()), cap(cap) {
-        this->slots->reserve(cap);
+// Heap-object header free-list pools (fast path inlined in core_types.h).
+void HeaderPool::grow_free_stack(std::size_t extra) noexcept {
+    const std::size_t used = static_cast<std::size_t>(free_cur - free_beg);
+    const std::size_t cap = static_cast<std::size_t>(free_cap - free_beg);
+    std::size_t new_cap = cap ? cap * 2 : 1024;
+    if (new_cap < used + extra) {
+        new_cap = used + extra;
     }
-
-    void *allocate(std::size_t size) {
-        if (!this->slots->empty()) {
-            void *ptr = this->slots->back();
-            this->slots->pop_back();
-            return ptr;
-        }
-        void *ptr = malloc(size);
-        if (!ptr) {
-            nari_oom_abort("small buffer pool allocation failed");
-        }
-        return ptr;
+    void **nb = static_cast<void **>(std::realloc(free_beg, new_cap * sizeof(void *)));
+    if (!nb) {
+        std::abort();
     }
-
-    void deallocate(void *ptr) noexcept {
-        if (!ptr) {
-            return;
-        }
-        if (this->slots->size() < this->cap) {
-            this->slots->push_back(ptr);
-            return;
-        }
-        std::free(ptr);
-    }
-
-  private:
-    std::vector<void *> *slots;
-    std::size_t cap;
-};
-
-constexpr std::size_t HeaderPoolCap = 8192;
-
-// One pool per pooled type, selected at compile time. The pool is private to each TU and lazily constructed.
-template <class Derived>
-HeaderPool &pool_for() {
-    static HeaderPool *p = new HeaderPool(HeaderPoolCap);
-    return *p;
+    free_beg = nb;
+    free_cur = nb + used;
+    free_cap = nb + new_cap;
 }
-} // namespace
 
-template <class Derived>
-void *PooledHeapObject<Derived>::operator new(std::size_t sz) {
-    return pool_for<Derived>().allocate(sz);
-}
-template <class Derived>
-void PooledHeapObject<Derived>::operator delete(void *ptr) noexcept {
-    pool_for<Derived>().deallocate(ptr);
+void *HeaderPool::allocate_slow(std::size_t size) {
+    const std::size_t stride = (size + 15) & ~std::size_t(15);
+    if (NARI_UNLIKELY(static_cast<std::size_t>(bump_end - bump) < stride)) {
+        constexpr std::size_t kChunkBytes = 256 * 1024;
+        char *chunk = static_cast<char *>(::operator new(kChunkBytes));
+        *reinterpret_cast<void **>(chunk) = chunk_list;
+        chunk_list = chunk;
+        bump = chunk + 16;
+        bump_end = chunk + kChunkBytes;
+    }
+    void *ptr = bump;
+    bump += stride;
+    return ptr;
 }
 
 template struct PooledHeapObject<StringObj>;
 template struct PooledHeapObject<ArrayObj>;
 template struct PooledHeapObject<ObjectObj>;
+template struct PooledHeapObject<ObjectExtras>;
 template struct PooledHeapObject<FunctionData>;
 
 Value Value::make_array() {
     Value val;
-    auto *arr = new ArrayObj();
-    arr->type_tag = ValueTag::Array;
-    GarbageCollector::instance().track(arr, GarbageCollector::TrackedType::Array);
+    auto &gc = GarbageCollector::instance();
+    ArrayObj *arr = gc.pop_recycled_array();
+    if (NARI_UNLIKELY(!arr)) {
+        arr = new ArrayObj();
+        arr->type_tag = ValueTag::Array;
+    }
+    gc.track(arr, GarbageCollector::TrackedType::Array);
     val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr);
     return val;
 }
@@ -89,13 +70,20 @@ Value Value::make_array(std::vector<Value> elements) {
 
 Value Value::make_array(const Value *elements, size_t count) {
     Value val;
-    auto *arr = new ArrayObj();
-    arr->type_tag = ValueTag::Array;
-    arr->v.reserve(count);
-    for (size_t i = 0; i < count; i++) {
-        arr->v.push_back(elements[i]);
+    auto &gc = GarbageCollector::instance();
+    ArrayObj *arr = gc.pop_recycled_array();
+    if (NARI_UNLIKELY(!arr)) {
+        arr = new ArrayObj();
+        arr->type_tag = ValueTag::Array;
     }
-    GarbageCollector::instance().track(arr, GarbageCollector::TrackedType::Array);
+    if (count > 0) {
+        if (arr->v.capacity() < count) {
+            arr->v.reserve(count);
+        }
+        std::memcpy(arr->v.storage_begin, elements, count * sizeof(Value));
+        arr->v.storage_end = arr->v.storage_begin + count;
+    }
+    gc.track(arr, GarbageCollector::TrackedType::Array);
     val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr);
     return val;
 }
@@ -164,9 +152,96 @@ Value Value::make_handle(HandlePtr handlePtr) {
 }
 
 struct ObjectDict {
-    std::unordered_map<std::string, Value> map;
-    // Insertion order for Object.keys(); the map alone cannot preserve it.
-    std::vector<std::string> keys;
+    static constexpr uint32_t kEmpty = UINT32_MAX;
+    struct Bucket {
+        uint32_t fid = kEmpty;
+        uint32_t slot = 0;
+    };
+    std::vector<Bucket> buckets;
+    uint32_t mask = 0;
+    std::vector<Value> values;
+    std::vector<uint32_t> key_fids;
+
+    void init_capacity(size_t expected) {
+        size_t cap = 16;
+        while (cap * 2 < expected * 3) {
+            cap <<= 1;
+        }
+        buckets.assign(cap, Bucket{});
+        mask = static_cast<uint32_t>(cap - 1);
+        values.reserve(expected);
+        key_fids.reserve(expected);
+    }
+
+    void rehash(size_t new_cap) {
+        std::vector<Bucket> nb(new_cap, Bucket{});
+        const uint32_t nmask = static_cast<uint32_t>(new_cap - 1);
+        for (const Bucket &b : buckets) {
+            if (b.fid == kEmpty) {
+                continue;
+            }
+            uint32_t idx = (b.fid * 2654435761u) & nmask;
+            while (nb[idx].fid != kEmpty) {
+                idx = (idx + 1) & nmask;
+            }
+            nb[idx] = b;
+        }
+        buckets = std::move(nb);
+        mask = nmask;
+    }
+
+    NARI_ALWAYS_INLINE uint32_t find_slot(uint32_t fid) const noexcept {
+        if (NARI_UNLIKELY(buckets.empty())) {
+            return kEmpty;
+        }
+        const Bucket *b = buckets.data();
+        const uint32_t m = mask;
+        uint32_t idx = (fid * 2654435761u) & m;
+        for (;;) {
+            const uint32_t bf = b[idx].fid;
+            if (bf == fid) {
+                return b[idx].slot;
+            }
+            if (bf == kEmpty) {
+                return kEmpty;
+            }
+            idx = (idx + 1) & m;
+        }
+    }
+
+    bool set_by_id(uint32_t fid, Value val) {
+        if (NARI_UNLIKELY(buckets.empty())) {
+            init_capacity(16);
+        } else if (NARI_UNLIKELY((values.size() + 1) * 10 >= buckets.size() * 7)) {
+            rehash(buckets.size() * 2);
+        }
+        Bucket *b = buckets.data();
+        const uint32_t m = mask;
+        uint32_t idx = (fid * 2654435761u) & m;
+        for (;;) {
+            const uint32_t bf = b[idx].fid;
+            if (bf == fid) {
+                values[b[idx].slot] = std::move(val);
+                return false;
+            }
+            if (bf == kEmpty) {
+                const uint32_t slot = static_cast<uint32_t>(values.size());
+                b[idx] = Bucket{ fid, slot };
+                values.push_back(std::move(val));
+                key_fids.push_back(fid);
+                return true;
+            }
+            idx = (idx + 1) & m;
+        }
+    }
+
+    void clear() noexcept {
+        for (Bucket &b : buckets) {
+            b.fid = kEmpty;
+        }
+        values.clear();
+        key_fids.clear();
+    }
 };
 
 void delete_object_dict(ObjectDict *p) noexcept {
@@ -179,7 +254,10 @@ ObjectObj::ObjectObj() : shape(object_shape_registry().empty_shape()) {
 std::vector<std::string> ObjectObj::get_keys() const {
     std::vector<std::string> out;
     if (dict_mode && dict) {
-        out = dict->keys;
+        out.reserve(dict->key_fids.size());
+        for (uint32_t fid : dict->key_fids) {
+            out.push_back(field_name(fid));
+        }
     } else {
         out.reserve(shape->field_ids.size());
         for (size_t i = 0; i < shape->field_ids.size(); i++) {
@@ -190,42 +268,36 @@ std::vector<std::string> ObjectObj::get_keys() const {
 }
 
 void ObjectObj::clear_fields() {
-    fields.clear();
-    lazy_field_context = nullptr;
-    lazy_field_factory = nullptr;
-    lazy_field_invoker = nullptr;
-    lazy_payload = Value::none();
-    lazy_captures.reset();
+    if (inline_fields_active) {
+        fields.storage_end = inline_fields_ptr();
+    } else {
+        fields.clear();
+    }
+    if (extras) {
+        extras->lazy_field_context = nullptr;
+        extras->lazy_field_factory = nullptr;
+        extras->lazy_field_invoker = nullptr;
+        extras->lazy_payload = Value::none();
+        extras->lazy_captures.reset();
+    }
     lazy_field_mask = 0;
     if (dict) {
-        dict->map.clear();
+        dict->clear();
     }
 }
 
 Value *ObjectObj::get_field(const std::string &name) noexcept {
-    if (dict_mode && dict) {
-        auto it = dict->map.find(name);
-        return it != dict->map.end() ? &it->second : nullptr;
-    }
-    const uint32_t slot = shape->slot_of(intern_field(name));
-    return slot != ObjectShape::NoSlot ? materialize_lazy_field(slot) : nullptr;
+    return get_field_by_id(intern_field(name));
 }
 
 const Value *ObjectObj::get_field(const std::string &name) const noexcept {
-    if (dict_mode && dict) {
-        auto it = dict->map.find(name);
-        return it != dict->map.end() ? &it->second : nullptr;
-    }
-    const uint32_t slot = shape->slot_of(intern_field(name));
-    return slot != ObjectShape::NoSlot ? materialize_lazy_field(slot) : nullptr;
+    return get_field_by_id(intern_field(name));
 }
 
 const Value *ObjectObj::get_field_by_id(uint32_t fid) const noexcept {
     if (dict_mode && dict) {
-        // Rare (only for >32-field objects). Recover the name and use the
-        // string path so dict-mode semantics are preserved exactly.
-        auto it = dict->map.find(field_name(fid));
-        return it != dict->map.end() ? &it->second : nullptr;
+        const uint32_t slot = dict->find_slot(fid);
+        return slot != ObjectDict::kEmpty ? &dict->values[slot] : nullptr;
     }
     const uint32_t slot = shape->slot_of(fid);
     return slot != ObjectShape::NoSlot ? materialize_lazy_field(slot) : nullptr;
@@ -236,15 +308,15 @@ Value *ObjectObj::materialize_lazy_field(uint32_t slot) const {
         return nullptr;
     }
     const uint64_t bit = slot < 64 ? uint64_t{ 1 } << slot : 0;
-    if (bit && (lazy_field_mask & bit) && lazy_field_factory) {
-        fields[slot] = lazy_field_factory(lazy_field_context, this, slot);
+    if (bit && (lazy_field_mask & bit) && extras && extras->lazy_field_factory) {
+        fields[slot] = extras->lazy_field_factory(extras->lazy_field_context, this, slot);
         lazy_field_mask &= ~bit;
         if (lazy_field_mask == 0) {
-            lazy_field_context = nullptr;
-            lazy_field_factory = nullptr;
-            lazy_field_invoker = nullptr;
-            lazy_payload = Value::none();
-            lazy_captures.reset();
+            extras->lazy_field_context = nullptr;
+            extras->lazy_field_factory = nullptr;
+            extras->lazy_field_invoker = nullptr;
+            extras->lazy_payload = Value::none();
+            extras->lazy_captures.reset();
         }
     }
     return &fields[slot];
@@ -254,18 +326,19 @@ void ObjectObj::clear_lazy_field(uint32_t slot) noexcept {
     if (slot < 64) {
         lazy_field_mask &= ~(uint64_t{ 1 } << slot);
     }
-    if (lazy_field_mask == 0) {
-        lazy_field_context = nullptr;
-        lazy_field_factory = nullptr;
-        lazy_field_invoker = nullptr;
-        lazy_payload = Value::none();
-        lazy_captures.reset();
+    if (lazy_field_mask == 0 && extras) {
+        extras->lazy_field_context = nullptr;
+        extras->lazy_field_factory = nullptr;
+        extras->lazy_field_invoker = nullptr;
+        extras->lazy_payload = Value::none();
+        extras->lazy_captures.reset();
     }
 }
 
 bool ObjectObj::invoke_lazy_field(uint32_t slot, const Value *args, size_t argc, Value &result) {
     const uint64_t bit = slot < 64 ? uint64_t{ 1 } << slot : 0;
-    return bit && (lazy_field_mask & bit) && lazy_field_invoker && lazy_field_invoker(lazy_field_context, this, slot, args, argc, result);
+    return bit && (lazy_field_mask & bit) && extras && extras->lazy_field_invoker &&
+           extras->lazy_field_invoker(extras->lazy_field_context, this, slot, args, argc, result);
 }
 
 #if COMPILER_IS_REAL_MSVC
@@ -290,18 +363,24 @@ void ObjectObj::promote_to_dict_mode() {
         materialize_lazy_field(slot);
         clear_lazy_field(slot);
     }
-    // move existing shape-mode fields into the hash map, preserving values.
-    dict.reset(new ObjectDict());
-    const size_t nfields = shape->field_ids.size();
-    dict->map.reserve(nfields * 2);
-    dict->keys.reserve(nfields);
-    for (size_t i = 0; i < nfields && i < fields.size(); i++) {
-        const std::string &nm = shape->name_at(i);
-        dict->map.emplace(nm, std::move(fields[i]));
-        dict->keys.push_back(nm);
+    // move existing shape-mode fields into the flat field-id hash table, preserving values.
+    if (dict) {
+        delete_object_dict(dict);
     }
-    fields.clear();
-    fields.shrink_to_fit();
+    GarbageCollector::instance().clear_fast_obj_flag(this);
+    dict = new ObjectDict();
+    const size_t nfields = shape->field_ids.size();
+    dict->init_capacity(nfields + 16);
+    for (size_t i = 0; i < nfields && i < fields.size(); i++) {
+        dict->set_by_id(shape->field_ids[i], std::move(fields[i]));
+    }
+    if (inline_fields_active) {
+        fields.reset_empty_without_free();
+        inline_fields_active = false;
+    } else {
+        fields.clear();
+        fields.shrink_to_fit();
+    }
     // reset to the empty shape so any code that still reads `shape` sees a sane layout
     shape = object_shape_registry().empty_shape();
     dict_mode = true;
@@ -312,55 +391,17 @@ void ObjectObj::set_field(const std::string &name, Value val) {
     if (frozen) {
         return;
     }
-    // Dict mode is the only path that genuinely needs the name; everything else is
-    // keyed by field id, so hand over to the by-id path rather than duplicating the
-    // shape/promote logic here.
-    if (dict_mode) {
-        if (!dict) {
-            dict.reset(new ObjectDict());
-        }
-        auto it = dict->map.find(name);
-        if (it != dict->map.end()) {
-            it->second = std::move(val);
-        } else {
-            dict->map.emplace(name, std::move(val));
-            dict->keys.push_back(name);
-            shape_version++;
-        }
-        return;
-    }
-    const uint32_t fid = intern_field(name);
-    if (const uint32_t slot = shape->slot_of(fid); slot != ObjectShape::NoSlot) {
-        clear_lazy_field(slot);
-        fields[slot] = std::move(val);
-        return;
-    }
-    // adding a field: promote to dict mode first if this shape is already too wide
-    if (shape->field_ids.size() >= kDictModeThreshold) {
-        promote_to_dict_mode();
-        dict->map.emplace(name, std::move(val));
-        dict->keys.push_back(name);
-        shape_version++;
-        return;
-    }
-    shape = object_shape_registry().extend(shape, fid);
-    fields.push_back(std::move(val));
-    shape_version++;
+    set_field_by_id(intern_field(name), std::move(val));
 }
 
 bool ObjectObj::has_field(const std::string &name) const noexcept {
-    if (dict_mode && dict) {
-        return dict->map.count(name) != 0;
-    }
     return has_field_by_id(intern_field(name));
 }
 
 Value *ObjectObj::get_field_by_id(uint32_t fid) noexcept {
     if (dict_mode && dict) {
-        // Rare (only past kDictModeThreshold fields)
-        // Recover the name and use the string path so dict-mode semantics are preserved exactly
-        auto it = dict->map.find(field_name(fid));
-        return it != dict->map.end() ? &it->second : nullptr;
+        const uint32_t slot = dict->find_slot(fid);
+        return slot != ObjectDict::kEmpty ? &dict->values[slot] : nullptr;
     }
     const uint32_t slot = shape->slot_of(fid);
     return slot != ObjectShape::NoSlot ? materialize_lazy_field(slot) : nullptr;
@@ -373,7 +414,13 @@ void ObjectObj::set_field_by_id(uint32_t fid, Value val) {
         return;
     }
     if (dict_mode) {
-        set_field(field_name(fid), std::move(val));
+        if (!dict) {
+            GarbageCollector::instance().clear_fast_obj_flag(this);
+            dict = new ObjectDict();
+        }
+        if (dict->set_by_id(fid, std::move(val))) {
+            shape_version++;
+        }
         return;
     }
     if (const uint32_t slot = shape->slot_of(fid); slot != ObjectShape::NoSlot) {
@@ -383,40 +430,49 @@ void ObjectObj::set_field_by_id(uint32_t fid, Value val) {
     }
     if (shape->field_ids.size() >= kDictModeThreshold) {
         promote_to_dict_mode();
-        const std::string &name = field_name(fid);
-        dict->map.emplace(name, std::move(val));
-        dict->keys.push_back(name);
+        dict->set_by_id(fid, std::move(val));
         shape_version++;
         return;
     }
     shape = object_shape_registry().extend(shape, fid);
+    if (inline_fields_active) {
+        if (fields.size() >= kInlineFieldCap) {
+            detach_inline_fields_for_grow(kInlineFieldCap * 2);
+        }
+    } else if (fields.capacity() == 0) {
+        Value *base = inline_fields_ptr();
+        fields.storage_begin = base;
+        fields.storage_end = base;
+        fields.storage_capacity = base + kInlineFieldCap;
+        inline_fields_active = true;
+    }
     fields.push_back(std::move(val));
     shape_version++;
 }
 
 bool ObjectObj::has_field_by_id(uint32_t fid) const noexcept {
     if (dict_mode && dict) {
-        return dict->map.count(field_name(fid)) != 0;
+        return dict->find_slot(fid) != ObjectDict::kEmpty;
     }
     return shape->slot_of(fid) != ObjectShape::NoSlot;
 }
 
-static const std::unordered_map<std::string, Value> g_empty_dict_fields;
+static const std::vector<Value> g_empty_dict_values;
 
-const std::unordered_map<std::string, Value> &ObjectObj::dict_fields() const noexcept {
-    return (dict_mode && dict) ? dict->map : g_empty_dict_fields;
+const std::vector<Value> &ObjectObj::dict_values() const noexcept {
+    return (dict_mode && dict) ? dict->values : g_empty_dict_values;
 }
 
 bool ObjectObj::is_empty() const noexcept {
     if (dict_mode) {
-        return !dict || dict->map.empty();
+        return !dict || dict->values.empty();
     }
     return fields.empty();
 }
 
 size_t ObjectObj::field_count() const noexcept {
     if (dict_mode) {
-        return dict ? dict->map.size() : 0;
+        return dict ? dict->values.size() : 0;
     }
     return fields.size();
 }
@@ -499,9 +555,12 @@ const Value *FunctionData::get_property(const std::string &name) const noexcept 
 }
 
 void FunctionData::set_property(const std::string &name, Value val) {
-    if (val.is_int() && is_length_name(name)) {
-        int_length = val;
-        return;
+    if (is_length_name(name)) {
+        if (val.is_int()) {
+            int_length = val;
+            return;
+        }
+        int_length = Value::none();
     }
     ensure_properties()->set_field(name, std::move(val));
 }
@@ -514,9 +573,12 @@ const Value *FunctionData::get_property_by_id(uint32_t fid) const noexcept {
 }
 
 void FunctionData::set_property_by_id(uint32_t fid, Value val) {
-    if (fid == length_field_id() && val.is_int()) {
-        int_length = val;
-        return;
+    if (fid == length_field_id()) {
+        if (val.is_int()) {
+            int_length = val;
+            return;
+        }
+        int_length = Value::none();
     }
     ensure_properties()->set_field_by_id(fid, std::move(val));
 }
@@ -524,7 +586,9 @@ void FunctionData::set_property_by_id(uint32_t fid, Value val) {
 std::vector<std::string> FunctionData::property_keys() const {
     std::vector<std::string> keys = properties ? properties->get_keys() : std::vector<std::string>{};
     if (!int_length.is_none()) {
-        keys.emplace_back("length");
+        if (std::find(keys.begin(), keys.end(), "length") == keys.end()) {
+            keys.emplace_back("length");
+        }
     }
     return keys;
 }

@@ -15,24 +15,24 @@ export let Random = {
         }
         if (seed == 0) { seed = 1; }
         // 32-bit mask to keep state bounded (Nari ints are int48, ops are signed)
-        let state = { s: seed & 2147483647 };
+        let state = { s: seed & 4294967295 };
 
         let step_fn = func() {
             let x = state.s;
-            x = x ^ ((x << 13) & 2147483647);
-            x = x ^ ((x >> 17) & 2147483647);
-            x = x ^ ((x << 5) & 2147483647);
+            x = x ^ ((x << 13) & 4294967295);
+            x = x ^ ((x >> 17) & 4294967295);
+            x = x ^ ((x << 5) & 4294967295);
             if (x == 0) { x = 1; }
-            state.s = x & 2147483647;
+            state.s = x & 4294967295;
             return state.s;
         };
 
         return {
-            // next() -> non-negative int in [0, 2^31)
+            // next() -> non-negative int in [0, 2^32)
             next: step_fn,
             // next_float() -> float in [0, 1)
             next_float: func() {
-                return step_fn() / 2147483648;
+                return step_fn() / 4294967296;
             },
             // next_int(lo, hi) -> int in [lo, hi) (lo inclusive, hi exclusive)
             next_int: func(lo, hi) {

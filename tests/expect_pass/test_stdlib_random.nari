@@ -32,7 +32,7 @@ let k = 0;
 while (k < 100) {
     let v = e.next();
     check("next non-negative", v >= 0);
-    check("next bounded", v < 2147483648);
+    check("next bounded", v < 4294967296);
     k = k + 1;
 }
 

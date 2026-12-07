@@ -54,10 +54,7 @@
 
         const SymInfo *found = nullptr;
         SymInfo resolved_sym;
-        std::string doc_fs_path = uri;
-        if (doc_fs_path.rfind("file://", 0) == 0) {
-            doc_fs_path = doc_fs_path.substr(7);
-        }
+        std::string doc_fs_path = uri_to_path(uri);
         int cursor_line_1 = line + 1;
 
         if (word == "this") {

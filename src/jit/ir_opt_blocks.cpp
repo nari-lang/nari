@@ -4152,7 +4152,7 @@ bool unroll_tiny_loops(Func &f) {
     return any_unrolled;
 }
 // Recognize non-escaping 2D arrays of Int48 arrays (like matrices)
-// and read-only element-view slots loaded from them 
+// and read-only element-view slots loaded from them
 //    (`let nbrs = adj[u]; let deg = nbrs.length(); for (let j = 0; j < deg; j++) { nbrs[j] }`).
 // Marks:
 //   - `nbrs.length()` as `proven_int48 = true` (ArrayObj.length() is in [0, INT32_MAX];
@@ -4514,8 +4514,8 @@ IntArraySlots analyze_array_of_int_arrays_and_length_loops(Func &f, uint32_t pus
     }
 
     // Mark `v.length()` (and `adj.length()`) as proven_int48 and record which slots hold `v.length()`.
-    // 
-    // Note: CSE/forwarding often feeds the `LoadIndex` SSA value `v155` directly 
+    //
+    // Note: CSE/forwarding often feeds the `LoadIndex` SSA value `v155` directly
     // into `call.method v155 .length()` right after `store.slot v155 @v`.
     std::unordered_map<ValueId, uint32_t> view_rhs_to_slot;
     for (uint32_t s : readonly_views) {

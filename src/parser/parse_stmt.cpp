@@ -192,26 +192,9 @@ StmtPtr Parser::parse_stmt_core() {
             }
             StmtPtr post = nullptr;
             if (peek().kind != TokenKind::TK_RPAREN) {
-                // allow either an expression (e.g. i = i + 1) or an assignment statement as the post clause
-                if (peek().kind == TokenKind::TK_IDENT && peek(1).kind == TokenKind::TK_EQUAL) {
-                    const Token &nameTok = peek();
-                    std::string pname = next().text; // consume identifier
-                    next();                          // consume '='
-
-                    ExprPtr prhs = parse_expression();
-                    if (recover_failed_) {
-                        return {};
-                    }
-                    auto assign = std::make_unique<nari::AssignStmt>(pname, std::move(prhs));
-                    assign->line = nameTok.line;
-                    assign->col = nameTok.col;
-                    assign->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
-                    post = std::move(assign);
-                } else {
-                    post = std::make_unique<nari::ExprStmt>(parse_expression());
-                    if (recover_failed_) {
-                        return {};
-                    }
+                post = parse_stmt_core();
+                if (recover_failed_) {
+                    return {};
                 }
             }
             if (!expect(TokenKind::TK_RPAREN, "for )")) {
@@ -548,11 +531,46 @@ StmtPtr Parser::parse_stmt_core() {
         }
 
         // check for indexed/member assignment: expr["member"] = val, or
-        // expr.member = val this part is kinda a mess :)
+        // expr.member = val (including compound assignments +=, -=, etc.)
+        auto is_compound_assign_tok = [](TokenKind k) {
+            return k == TokenKind::TK_PLUSEQ || k == TokenKind::TK_MINUSEQ || k == TokenKind::TK_STAREQ || k == TokenKind::TK_SLASHEQ ||
+                   k == TokenKind::TK_PERCENTEQ || k == TokenKind::TK_AMPEQ || k == TokenKind::TK_PIPEEQ || k == TokenKind::TK_CARETEQ ||
+                   k == TokenKind::TK_LSHIFTEQ || k == TokenKind::TK_RSHIFTEQ;
+        };
+        auto compound_binop = [](TokenKind k) -> std::string {
+            switch (k) {
+                case TokenKind::TK_PLUSEQ:
+                    return "+";
+                case TokenKind::TK_MINUSEQ:
+                    return "-";
+                case TokenKind::TK_STAREQ:
+                    return "*";
+                case TokenKind::TK_SLASHEQ:
+                    return "/";
+                case TokenKind::TK_PERCENTEQ:
+                    return "%";
+                case TokenKind::TK_AMPEQ:
+                    return "&";
+                case TokenKind::TK_PIPEEQ:
+                    return "|";
+                case TokenKind::TK_CARETEQ:
+                    return "^";
+                case TokenKind::TK_LSHIFTEQ:
+                    return "<<";
+                case TokenKind::TK_RSHIFTEQ:
+                    return ">>";
+                default:
+                    return "";
+            }
+        };
+
         bool is_indexed_assign = false;
         size_t lookahead_idx = 1;
         while (lookahead_idx < toks.size()) {
             TokenKind k = peek(lookahead_idx).kind;
+            if (k == TokenKind::TK_EOF) {
+                break;
+            }
             if (k == TokenKind::TK_LBRACKET || k == TokenKind::TK_DOT) {
                 lookahead_idx++;
 
@@ -560,9 +578,13 @@ StmtPtr Parser::parse_stmt_core() {
                     // skip to matching ]
                     int depth = 1;
                     while (lookahead_idx < toks.size() && depth > 0) {
-                        if (peek(lookahead_idx).kind == TokenKind::TK_LBRACKET) {
+                        TokenKind bk = peek(lookahead_idx).kind;
+                        if (bk == TokenKind::TK_EOF) {
+                            break;
+                        }
+                        if (bk == TokenKind::TK_LBRACKET) {
                             depth++;
-                        } else if (peek(lookahead_idx).kind == TokenKind::TK_RBRACKET) {
+                        } else if (bk == TokenKind::TK_RBRACKET) {
                             depth--;
                         }
                         lookahead_idx++;
@@ -573,7 +595,7 @@ StmtPtr Parser::parse_stmt_core() {
                         lookahead_idx++;
                     }
                 }
-            } else if (k == TokenKind::TK_EQUAL) {
+            } else if (k == TokenKind::TK_EQUAL || is_compound_assign_tok(k)) {
                 is_indexed_assign = true;
                 break;
             } else {
@@ -584,16 +606,36 @@ StmtPtr Parser::parse_stmt_core() {
         if (is_indexed_assign) {
             // Parse the target as an expression (which will be IndexExpr or
             // MemberExpr)
+            size_t target_start_idx = idx;
             ExprPtr target = parse_expression();
             if (recover_failed_) {
                 return {};
             }
-            if (!expect(TokenKind::TK_EQUAL, "indexed assignment =")) {
-                return {};
-            }
-            ExprPtr value = parse_expression();
-            if (recover_failed_) {
-                return {};
+            ExprPtr value;
+            if (is_compound_assign_tok(peek().kind)) {
+                idx = target_start_idx;
+                ExprPtr target_lhs = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
+                Token opTok = next();
+                ExprPtr rhs = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
+                auto binexpr = std::make_unique<nari::BinaryExpr>(compound_binop(opTok.kind), std::move(target_lhs), std::move(rhs));
+                binexpr->line = opTok.line;
+                binexpr->col = opTok.col;
+                binexpr->filename = opTok.filename.empty() ? current_filename : opTok.filename;
+                value = std::move(binexpr);
+            } else {
+                if (!expect(TokenKind::TK_EQUAL, "indexed assignment =")) {
+                    return {};
+                }
+                value = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
             }
             if (peek().kind == TokenKind::TK_SEMICOLON) {
                 next();
@@ -605,34 +647,58 @@ StmtPtr Parser::parse_stmt_core() {
             return idxAssignStmt;
         }
 
-        // call or expr statement
-        if (peek(1).kind == TokenKind::TK_LPAREN) {
-            ExprPtr e = parse_expression();
+        // General expression statement, including assignments whose target
+        // is not a plain identifier / simple member chain, e.g.
+        // `get_obj().field = 1` or `get_obj()[0] += 1`.
+        {
+            size_t target_start_idx = idx;
+            ExprPtr expr = parse_expression();
             if (recover_failed_) {
                 return {};
+            }
+            if (peek().kind == TokenKind::TK_EQUAL || is_compound_assign_tok(peek().kind)) {
+                ExprPtr value;
+                if (is_compound_assign_tok(peek().kind)) {
+                    idx = target_start_idx;
+                    ExprPtr target_lhs = parse_expression();
+                    if (recover_failed_) {
+                        return {};
+                    }
+                    Token opTok = next();
+                    ExprPtr rhs = parse_expression();
+                    if (recover_failed_) {
+                        return {};
+                    }
+                    auto binexpr = std::make_unique<nari::BinaryExpr>(compound_binop(opTok.kind), std::move(target_lhs), std::move(rhs));
+                    binexpr->line = opTok.line;
+                    binexpr->col = opTok.col;
+                    binexpr->filename = opTok.filename.empty() ? current_filename : opTok.filename;
+                    value = std::move(binexpr);
+                } else {
+                    next(); // consume '='
+                    value = parse_expression();
+                    if (recover_failed_) {
+                        return {};
+                    }
+                }
+                if (peek().kind == TokenKind::TK_SEMICOLON) {
+                    next();
+                }
+                auto idxAssignStmt = std::make_unique<nari::IndexAssignStmt>(std::move(expr), std::move(value));
+                idxAssignStmt->line = tok.line;
+                idxAssignStmt->col = tok.col;
+                idxAssignStmt->filename = tok.filename.empty() ? current_filename : tok.filename;
+                return idxAssignStmt;
             }
             if (peek().kind == TokenKind::TK_SEMICOLON) {
                 next();
             }
-            auto exprStmt = std::make_unique<nari::ExprStmt>(std::move(e));
+            auto exprStmt = std::make_unique<nari::ExprStmt>(std::move(expr));
             exprStmt->line = tok.line;
             exprStmt->col = tok.col;
             exprStmt->filename = tok.filename.empty() ? current_filename : tok.filename;
             return exprStmt;
         }
-
-        ExprPtr expr = parse_expression();
-        if (recover_failed_) {
-            return {};
-        }
-        if (peek().kind == TokenKind::TK_SEMICOLON) {
-            next();
-        }
-        auto exprStmt = std::make_unique<nari::ExprStmt>(std::move(expr));
-        exprStmt->line = tok.line;
-        exprStmt->col = tok.col;
-        exprStmt->filename = tok.filename.empty() ? current_filename : tok.filename;
-        return exprStmt;
     } else if (tok.kind == TokenKind::TK_LBRACE) {
         auto blk = parse_block();
         if (recover_failed_) {
@@ -666,12 +732,95 @@ StmtPtr Parser::parse_stmt_core() {
         es->col = tok.col;
         es->filename = tok.filename.empty() ? current_filename : tok.filename;
         return es;
+    } else if (tok.kind == TokenKind::TK_LPAREN || tok.kind == TokenKind::TK_LBRACKET || tok.kind == TokenKind::TK_REGEX ||
+               tok.kind == TokenKind::TK_NUMBER || tok.kind == TokenKind::TK_MINUS || tok.kind == TokenKind::TK_PLUS ||
+               tok.kind == TokenKind::TK_BANG || tok.kind == TokenKind::TK_TILDE) {
+        // Expression statements starting with `(`, `[`, a regex literal, a
+        // number, or a unary operator, plus assignments to member/index
+        // targets reached through them, e.g. `(get_obj()).field = 1`.
+        auto is_compound = [](TokenKind k) {
+            return k == TokenKind::TK_PLUSEQ || k == TokenKind::TK_MINUSEQ || k == TokenKind::TK_STAREQ || k == TokenKind::TK_SLASHEQ ||
+                   k == TokenKind::TK_PERCENTEQ || k == TokenKind::TK_AMPEQ || k == TokenKind::TK_PIPEEQ || k == TokenKind::TK_CARETEQ ||
+                   k == TokenKind::TK_LSHIFTEQ || k == TokenKind::TK_RSHIFTEQ;
+        };
+        auto compound_op = [](TokenKind k) -> std::string {
+            switch (k) {
+                case TokenKind::TK_PLUSEQ:
+                    return "+";
+                case TokenKind::TK_MINUSEQ:
+                    return "-";
+                case TokenKind::TK_STAREQ:
+                    return "*";
+                case TokenKind::TK_SLASHEQ:
+                    return "/";
+                case TokenKind::TK_PERCENTEQ:
+                    return "%";
+                case TokenKind::TK_AMPEQ:
+                    return "&";
+                case TokenKind::TK_PIPEEQ:
+                    return "|";
+                case TokenKind::TK_CARETEQ:
+                    return "^";
+                case TokenKind::TK_LSHIFTEQ:
+                    return "<<";
+                case TokenKind::TK_RSHIFTEQ:
+                    return ">>";
+                default:
+                    return "";
+            }
+        };
+        size_t target_start_idx = idx;
+        ExprPtr expr = parse_expression();
+        if (recover_failed_) {
+            return {};
+        }
+        if (peek().kind == TokenKind::TK_EQUAL || is_compound(peek().kind)) {
+            ExprPtr value;
+            if (is_compound(peek().kind)) {
+                idx = target_start_idx;
+                ExprPtr target_lhs = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
+                Token opTok = next();
+                ExprPtr rhs = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
+                auto binexpr = std::make_unique<nari::BinaryExpr>(compound_op(opTok.kind), std::move(target_lhs), std::move(rhs));
+                binexpr->line = opTok.line;
+                binexpr->col = opTok.col;
+                binexpr->filename = opTok.filename.empty() ? current_filename : opTok.filename;
+                value = std::move(binexpr);
+            } else {
+                next(); // consume '='
+                value = parse_expression();
+                if (recover_failed_) {
+                    return {};
+                }
+            }
+            if (peek().kind == TokenKind::TK_SEMICOLON) {
+                next();
+            }
+            auto assignStmt = std::make_unique<nari::IndexAssignStmt>(std::move(expr), std::move(value));
+            assignStmt->line = tok.line;
+            assignStmt->col = tok.col;
+            assignStmt->filename = tok.filename.empty() ? current_filename : tok.filename;
+            return assignStmt;
+        }
+        if (peek().kind == TokenKind::TK_SEMICOLON) {
+            next();
+        }
+        auto es = std::make_unique<nari::ExprStmt>(std::move(expr));
+        es->line = tok.line;
+        es->col = tok.col;
+        es->filename = tok.filename.empty() ? current_filename : tok.filename;
+        return es;
     } else if (tok.kind == TokenKind::TK_EOF) {
         return nullptr;
     } else {
         error_and_exit("Unexpected token in statement: '" + token_desc(tok) + "'");
         return {};
-        unreachable();
     }
 }
 

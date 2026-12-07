@@ -1,7 +1,9 @@
 #pragma once
 
+#include "ast.h"
 #include "bytecode.h"
 #include "bytecode_verify.h"
+#include "parser/parser_internal.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +48,13 @@ Function table:
             data:  type-specific (none=0, int=zigzag ULEB128, float=8, string/function=ULEB128)
         code_length:  ULEB128
         code:  N bytes (common u16 operands below 256 use a compact opcode alias)
+
+Class table (present when header flags bit 0 is set):
+    count: ULEB128
+    for each class:
+        name, parent_name, generic params, fields (name/visibility/static),
+        methods (name/visibility/static/constructor/param_count/function index),
+        init function index, optional static-init function index
 */
 
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
@@ -60,7 +69,8 @@ class BytecodeSerializer {
         // header
         write_bytes(buf, MAGIC, 4);
         write_u16(buf, FORMAT_VERSION);
-        write_u16(buf, 0); // flags (reserved)
+        const uint16_t flags = chunk.class_init_idx.empty() ? 0u : 1u;
+        write_u16(buf, flags);
 
         // string table
         write_varuint(buf, chunk.strings.size());
@@ -133,6 +143,48 @@ class BytecodeSerializer {
             }
         }
 
+        // class declarations (flags bit 0). The runtime rebuilds ClassDecl /
+        // ClassMethod shells so classes work without the parser/compiler.
+        if (flags & 1u) {
+            write_varuint(buf, chunk.class_init_idx.size());
+            for (const auto &entry : chunk.class_init_idx) {
+                const nari::ClassDecl *cd = entry.first;
+                if (!cd) {
+                    continue;
+                }
+                write_string(buf, cd->name);
+                write_string(buf, cd->parent_name);
+                write_varuint(buf, cd->generic_params.size());
+                for (const auto &gp : cd->generic_params) {
+                    write_string(buf, gp);
+                }
+                write_varuint(buf, cd->fields.size());
+                for (const auto &field : cd->fields) {
+                    write_string(buf, field.name);
+                    write_u8(buf, static_cast<uint8_t>(field.visibility));
+                    write_u8(buf, field.is_static ? 1 : 0);
+                }
+                write_varuint(buf, cd->methods.size());
+                for (const auto &method : cd->methods) {
+                    write_string(buf, method.name);
+                    write_u8(buf, static_cast<uint8_t>(method.visibility));
+                    write_u8(buf, method.is_static ? 1 : 0);
+                    write_u8(buf, method.is_constructor ? 1 : 0);
+                    write_varuint(buf, method.params.size());
+                    auto mit = chunk.method_func_idx.find(&method);
+                    write_varuint(buf, mit == chunk.method_func_idx.end() ? 0u : mit->second + 1u);
+                }
+                write_varuint(buf, entry.second);
+                auto sit = chunk.class_static_init_idx.find(cd);
+                if (sit == chunk.class_static_init_idx.end()) {
+                    write_u8(buf, 0);
+                } else {
+                    write_u8(buf, 1);
+                    write_varuint(buf, sit->second);
+                }
+            }
+        }
+
         return buf;
     }
 
@@ -167,7 +219,7 @@ class BytecodeSerializer {
             return nullptr;
         }
 
-        /* uint16_t flags = */ d.u16(); // reserved
+        uint16_t flags = d.u16();
         if (!d.ok) {
             return malformed();
         }
@@ -189,6 +241,7 @@ class BytecodeSerializer {
                 return malformed();
             }
         }
+        chunk->rebuild_string_index();
 
         // function table
         uint32_t func_count = d.varuint32();
@@ -322,10 +375,108 @@ class BytecodeSerializer {
             }
         }
 
+        // class declarations (flags bit 0)
+        if (flags & 1u) {
+            uint32_t class_count = d.varuint32();
+            if (!d.ok || class_count > MAX_COUNT) {
+                return malformed();
+            }
+            for (uint32_t ci = 0; ci < class_count; ci++) {
+                std::string class_name = d.str();
+                std::string parent_name = d.str();
+                if (!d.ok || class_name.empty()) {
+                    return malformed();
+                }
+                auto decl = std::make_unique<nari::ClassDecl>(class_name);
+                decl->parent_name = parent_name;
+                uint32_t generic_count = d.varuint32();
+                if (!d.ok || generic_count > MAX_COUNT) {
+                    return malformed();
+                }
+                decl->generic_params.resize(generic_count);
+                for (uint32_t gi = 0; gi < generic_count; gi++) {
+                    decl->generic_params[gi] = d.str();
+                    if (!d.ok) {
+                        return malformed();
+                    }
+                }
+                uint32_t field_count = d.varuint32();
+                if (!d.ok || field_count > MAX_COUNT) {
+                    return malformed();
+                }
+                for (uint32_t fi = 0; fi < field_count; fi++) {
+                    std::string field_name = d.str();
+                    uint8_t visibility = d.u8();
+                    bool is_static = d.u8() != 0;
+                    if (!d.ok) {
+                        return malformed();
+                    }
+                    decl->fields.emplace_back(field_name, static_cast<nari::Visibility>(visibility), nullptr);
+                    decl->fields.back().is_static = is_static;
+                }
+                uint32_t method_count = d.varuint32();
+                if (!d.ok || method_count > MAX_COUNT) {
+                    return malformed();
+                }
+                std::vector<uint32_t> method_funcs(method_count, 0);
+                for (uint32_t mi = 0; mi < method_count; mi++) {
+                    std::string method_name = d.str();
+                    uint8_t visibility = d.u8();
+                    bool is_static = d.u8() != 0;
+                    bool is_constructor = d.u8() != 0;
+                    uint32_t param_count = d.varuint32();
+                    uint32_t func_plus_one = d.varuint32();
+                    if (!d.ok || param_count > MAX_COUNT) {
+                        return malformed();
+                    }
+                    nari::ClassMethod method(method_name, static_cast<nari::Visibility>(visibility));
+                    method.is_static = is_static;
+                    method.is_constructor = is_constructor;
+                    method.params.reserve(param_count);
+                    for (uint32_t pi = 0; pi < param_count; pi++) {
+                        method.params.emplace_back("");
+                    }
+                    decl->methods.push_back(std::move(method));
+                    method_funcs[mi] = func_plus_one;
+                }
+                uint32_t init_func = d.varuint32();
+                uint8_t has_static_init = d.u8();
+                uint32_t static_init_func = 0;
+                if (has_static_init) {
+                    static_init_func = d.varuint32();
+                }
+                if (!d.ok || init_func >= chunk->functions.size()) {
+                    return malformed();
+                }
+                const nari::ClassDecl *raw = decl.get();
+                Parser::register_class(std::move(decl));
+                for (size_t mi = 0; mi < method_funcs.size(); mi++) {
+                    uint32_t func_plus_one = method_funcs[mi];
+                    if (func_plus_one == 0) {
+                        continue;
+                    }
+                    uint32_t func_idx = func_plus_one - 1;
+                    if (func_idx >= chunk->functions.size()) {
+                        return malformed();
+                    }
+                    chunk->method_func_idx[&raw->methods[mi]] = func_idx;
+                }
+                chunk->class_init_idx[raw] = init_func;
+                if (has_static_init) {
+                    if (static_init_func >= chunk->functions.size()) {
+                        return malformed();
+                    }
+                    chunk->class_static_init_idx[raw] = static_init_func;
+                }
+            }
+        }
+
+#ifndef NARI_BYTECODE_ONLY
         // verify every opcode's operands reference valid constants, strings, locals, functions, and jump targets.
         if (!BytecodeVerifier::verify(*chunk)) {
             return nullptr;
         }
+#endif
 
         // Transfer ownership to the caller (matches the pre-existing `Chunk*` return contract).
         return chunk.release();

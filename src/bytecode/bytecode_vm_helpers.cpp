@@ -36,6 +36,9 @@ void VM::jit_safepoint() {
 // cached object-property read used by the method-JIT LoadProperty helper.
 // Mirrors the OP_GET_PROPERTY inline cache
 uint32_t VM::field_id_for_name(uint16_t name_idx) {
+    if (NARI_UNLIKELY(name_idx >= property_field_ids.size())) {
+        property_field_ids.resize(chunk->strings.size(), UINT32_MAX);
+    }
     uint32_t &field_id = property_field_ids[name_idx];
     if (field_id == UINT32_MAX) {
         field_id = intern_field(chunk->strings[name_idx]);
@@ -44,6 +47,9 @@ uint32_t VM::field_id_for_name(uint16_t name_idx) {
 }
 
 uint32_t VM::getter_field_id_for_name(uint16_t name_idx) {
+    if (NARI_UNLIKELY(name_idx >= getter_property_field_ids.size())) {
+        getter_property_field_ids.resize(chunk->strings.size(), UINT32_MAX);
+    }
     uint32_t &field_id = getter_property_field_ids[name_idx];
     if (field_id == UINT32_MAX) {
         field_id = intern_field("__js_getter__" + chunk->strings[name_idx]);
@@ -52,6 +58,9 @@ uint32_t VM::getter_field_id_for_name(uint16_t name_idx) {
 }
 
 uint32_t VM::setter_field_id_for_name(uint16_t name_idx) {
+    if (NARI_UNLIKELY(name_idx >= setter_property_field_ids.size())) {
+        setter_property_field_ids.resize(chunk->strings.size(), UINT32_MAX);
+    }
     uint32_t &field_id = setter_property_field_ids[name_idx];
     if (field_id == UINT32_MAX) {
         field_id = intern_field("__js_setter__" + chunk->strings[name_idx]);
@@ -62,7 +71,17 @@ uint32_t VM::setter_field_id_for_name(uint16_t name_idx) {
 Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
     auto &ic = prop_ic[(static_cast<unsigned>(name_idx)) & PROP_IC_MASK];
     if (!oobj->dict_mode && ic.shape == oobj->shape && ic.name_idx == name_idx && ic.slot < oobj->fields.size()) {
-        return *oobj->materialize_lazy_field(ic.slot); // IC hit means no name/fid hashing
+        if (name_idx < js_get_prop_static_ic.size() && js_get_prop_static_ic[name_idx].shape != oobj->shape &&
+            oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
+            auto &sic = js_get_prop_static_ic[name_idx];
+            sic.shape2 = sic.shape;
+            sic.slot2 = sic.slot;
+            sic.lazy_mask2 = sic.lazy_mask;
+            sic.shape = oobj->shape;
+            sic.slot = ic.slot;
+            sic.lazy_mask = ic.slot < 64 ? uint64_t{ 1 } << ic.slot : uint64_t{ 0 };
+        }
+        return NARI_LIKELY(oobj->lazy_field_mask == 0) ? oobj->fields[ic.slot] : *oobj->materialize_lazy_field(ic.slot);
     }
     if (!oobj->dict_mode) {
         const uint32_t sit = oobj->shape->slot_of(field_id_for_name(name_idx));
@@ -70,7 +89,19 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
             ic.shape = oobj->shape;
             ic.name_idx = name_idx;
             ic.slot = sit;
-            return *oobj->materialize_lazy_field(sit);
+            if (name_idx < js_get_prop_static_ic.size() &&
+                oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
+                auto &sic = js_get_prop_static_ic[name_idx];
+                if (sic.shape != oobj->shape) {
+                    sic.shape2 = sic.shape;
+                    sic.slot2 = sic.slot;
+                    sic.lazy_mask2 = sic.lazy_mask;
+                    sic.shape = oobj->shape;
+                    sic.slot = sit;
+                    sic.lazy_mask = sit < 64 ? uint64_t{ 1 } << sit : uint64_t{ 0 };
+                }
+            }
+            return NARI_LIKELY(oobj->lazy_field_mask == 0) ? oobj->fields[sit] : *oobj->materialize_lazy_field(sit);
         }
         return Value::none();
     }
@@ -113,53 +144,96 @@ void VM::gc_collect_roots() {
 
 Value VM::make_object_cached(const uint8_t *site, uint32_t size) {
     const size_t pairs_base = stack.size() - size * 2;
+    MakeObjectIC &ic = make_object_ic[(reinterpret_cast<uintptr_t>(site) * 2654435761ull >> 24) & MAKE_OBJ_IC_MASK];
 
-    // Fast path: compare keys in place, then move values directly from the VM stack.
-    auto cit = make_object_shape_cache.find(site);
-    if (cit != make_object_shape_cache.end()) {
-        const ObjectShape *cached = cit->second;
-        if (cached->field_ids.size() == size) {
-            bool match = true;
+    // Fast path: compare cached raw immutable-key bits (zero StringObj derefs) or interned field_ids.
+    if (NARI_LIKELY(ic.site == site && ic.shape != nullptr && ic.shape->field_ids.size() == size)) {
+        const ObjectShape *cached = ic.shape;
+        const Value *pairs = stack.data() + pairs_base;
+        bool match = true;
+        if (NARI_LIKELY(ic.raw_keys_valid && size <= ObjectObj::kInlineFieldCap)) {
             for (uint32_t i = 0; i < size; i++) {
-                const Value &key = stack[pairs_base + i * 2];
+                if (NARI_UNLIKELY(pairs[i * 2].raw_bits() != ic.key_raw[i])) {
+                    match = false;
+                    break;
+                }
+            }
+        } else {
+            const uint32_t *fids = cached->field_ids.data();
+            for (uint32_t i = 0; i < size; i++) {
+                const Value &key = pairs[i * 2];
+                if (NARI_LIKELY(key.is_string() && !key.is_sso())) {
+                    auto *sk = static_cast<StringObj *>(key.heap_ptr());
+                    if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+                        sk->field_id = intern_field(sk->s);
+                    }
+                    if (NARI_LIKELY(sk->field_id == fids[i])) {
+                        continue;
+                    }
+                    match = false;
+                    break;
+                }
                 if (!key.is_string() || key.get_string() != cached->name_at(i)) {
                     match = false;
                     break;
                 }
             }
-            if (match) {
-                Value obj_val = Value::make_object();
-                ObjectObj *oobj = obj_val.get_obj_ptr();
-                oobj->shape = cached;
-                oobj->fields.resize(size);
-                for (uint32_t i = 0; i < size; i++) {
-                    oobj->fields[i] = std::move(stack[pairs_base + i * 2 + 1]);
-                }
+        }
+        if (NARI_LIKELY(match)) {
+            ObjectObj *oobj;
+            Value *dst;
+            if (NARI_LIKELY(size <= ObjectObj::kInlineFieldCap)) {
+                oobj = new ObjectObj(cached, size);
+                dst = oobj->inline_fields_ptr();
+            } else {
+                oobj = new ObjectObj(cached);
+                dst = oobj->init_fields_uninitialized(size);
                 oobj->shape_version = size;
-                stack.resize(pairs_base);
-                return obj_val;
             }
+            for (uint32_t i = 0; i < size; i++) {
+                dst[i] = pairs[i * 2 + 1];
+            }
+            GarbageCollector::instance().track_sized(oobj, static_cast<uint32_t>(sizeof(ObjectObj) + size * sizeof(Value)));
+            stack.storage_end = stack.storage_begin + pairs_base;
+            return Value::from_raw(Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj));
         }
     }
 
     // Slow path: materialize dynamic keys and establish the site's shape.
+    uint64_t raw_keys[ObjectObj::kInlineFieldCap] = {};
+    bool all_immutable_keys = (size <= ObjectObj::kInlineFieldCap);
     std::vector<std::pair<std::string, Value>> pairs(size);
     for (int i = static_cast<int>(size) - 1; i >= 0; i--) {
         pairs[i].second = pop();
-        pairs[i].first = pop().to_string();
+        Value k = pop();
+        if (all_immutable_keys) {
+            if (k.is_string() && !k.is_sso() && static_cast<StringObj *>(k.heap_ptr())->immutable) {
+                raw_keys[i] = k.raw_bits();
+            } else {
+                all_immutable_keys = false;
+            }
+        }
+        pairs[i].first = k.to_string();
     }
     Value obj_val = Value::make_object();
     ObjectObj *oobj = obj_val.get_obj_ptr();
 
     // slow path: build via set_field, then cache the resulting shape.
-    if (size <= ObjectObj::kDictModeThreshold) {
-        oobj->fields.reserve(size);
+    if (size > ObjectObj::kInlineFieldCap && size <= ObjectObj::kDictModeThreshold) {
+        oobj->detach_inline_fields_for_grow(size);
     }
     for (auto &[k, v] : pairs) {
         oobj->set_field(k, std::move(v));
     }
     if (!oobj->dict_mode && oobj->shape->field_ids.size() == size) {
-        make_object_shape_cache[site] = oobj->shape;
+        ic.site = site;
+        ic.shape = oobj->shape;
+        ic.raw_keys_valid = all_immutable_keys ? 1 : 0;
+        if (all_immutable_keys) {
+            for (uint32_t i = 0; i < size; i++) {
+                ic.key_raw[i] = raw_keys[i];
+            }
+        }
     }
     return obj_val;
 }
@@ -168,6 +242,13 @@ VM::~VM() {
 #ifndef DISABLE_JIT
     jit_session.reset();
 #endif
+    // Stop I/O workers before the final sweep: in-flight ops can still
+    // write through HandleData* and must finish while the heap is intact.
+    // ~ScriptRuntime would do this, but only after this body runs.
+    if (runtime && runtime->io_pool) {
+        runtime->io_pool->shutdown();
+        runtime->io_pool.reset();
+    }
     // drop every VM-owned reference first so any still tracked
     // heap object is unreachable by roots then force a final sweep
     stack.clear();
@@ -178,11 +259,38 @@ VM::~VM() {
     global_cache.clear();
     global_cache_valid.clear();
     js_undefined_value = Value::none();
-    GarbageCollector::instance().force_collect({});
+    // The chunk (caller-owned) and Parser static fields outlive this VM,
+    // so their Values must survive the final sweep.
+    std::vector<const Value *> persistent_roots;
+    if (chunk) {
+        for (size_t i = 0; i < chunk->const_string_cache.size() && i < chunk->const_string_valid.size(); i++) {
+            if (chunk->const_string_valid[i]) {
+                persistent_roots.push_back(&chunk->const_string_cache[i]);
+            }
+        }
+    }
+    for (const auto &[key, val] : Parser::get_static_fields()) {
+        (void)key;
+        persistent_roots.push_back(&val);
+    }
+    GarbageCollector::instance().force_collect(persistent_roots);
 }
 
 void VM::set_global(const std::string &name, const Value &val) {
     globals[name] = val;
+    // Compiled bytecode reads through an indexed global cache. Host-side
+    // writes (extensions, recovery paths) must update that cache as well or
+    // scripts keep seeing the stale value.
+    if (chunk) {
+        const size_t n = std::min(chunk->strings.size(), global_cache.size());
+        for (size_t i = 0; i < n; ++i) {
+            if (chunk->strings[i] == name) {
+                global_cache[i] = val;
+                global_cache_valid[i] = 1;
+                break;
+            }
+        }
+    }
     if (name == "__js_undefined") {
         js_undefined_value = val;
     }
@@ -239,6 +347,11 @@ void VM::rebuild_global_cache() {
     method_ic_slots.assign(n, UINT32_MAX);
     method_ic_shapes2.assign(n, nullptr);
     method_ic_slots2.assign(n, UINT32_MAX);
+    class_method_ic.assign(n, ClassMethodIC{});
+    class_method_ic_data = class_method_ic.data();
+    class_prop_ic.assign(n, ClassPropIC{});
+    class_prop_ic_data = class_prop_ic.data();
+    new_instance_ic.assign(n, NewInstanceIC{});
     for (size_t i = 0; i < n; i++) {
         const std::string &name = chunk->strings[i];
         auto it = globals.find(name);
@@ -285,9 +398,12 @@ void VM::ensure_static_fields_inited(const std::string &class_name, const nari::
 
     auto it = chunk->class_static_init_idx.find(class_decl);
     if (it != chunk->class_static_init_idx.end()) {
+        auto saved_instance = current_instance;
         std::string saved_class = current_class_name;
+        current_instance = nullptr;
         current_class_name = class_name;
         call_class_function_sync(it->second, nullptr, 0, nullptr);
+        current_instance = saved_instance;
         current_class_name = saved_class;
     }
 }
@@ -329,7 +445,8 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
     instance->layout = &layout_it->second;
 
     // fields start empty; the compiled initializer assigns each declared default in MRO order
-    instance->field_values.assign(all_fields.size(), Value::none());
+    instance->field_values.clear();
+    instance->field_values.resize(all_fields.size(), Value::none());
 
     // arity warning parity with the previous AST constructor path
     const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
@@ -349,6 +466,68 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
         call_class_function_sync(init_it->second, args.data(), args.size(), &recv);
         current_instance = saved_instance;
         current_class_name = saved_class;
+    }
+
+    return Value::from_class_instance(instance);
+}
+
+Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t argc) {
+    if (NARI_UNLIKELY(name_idx >= new_instance_ic.size())) {
+        std::vector<Value> vargs(args, args + argc);
+        return instantiate_class(chunk->strings[name_idx], std::move(vargs));
+    }
+    const std::string &class_name = chunk->strings[name_idx];
+    NewInstanceIC &ic = new_instance_ic[name_idx];
+    if (NARI_UNLIKELY(ic.layout == nullptr)) {
+        const nari::ClassDecl *class_decl = Parser::get_registered_class(class_name);
+        if (!class_decl) {
+            fprintf(stderr, "bytecode: unknown class '%s'\n", class_name.c_str());
+            return Value::none();
+        }
+        std::vector<const nari::ClassField *> all_fields;
+        bc_collect_all_fields(class_decl, all_fields);
+        auto &layout_reg = class_layout_registry();
+        auto layout_it = layout_reg.find(class_name);
+        if (layout_it == layout_reg.end()) {
+            ClassLayout layout;
+            layout.names.reserve(all_fields.size());
+            layout.index.reserve(all_fields.size());
+            for (size_t i = 0; i < all_fields.size(); i++) {
+                layout.names.push_back(all_fields[i]->name);
+                layout.index[all_fields[i]->name] = i;
+                if (all_fields[i]->visibility == nari::Visibility::Private) {
+                    layout.private_fields.insert(all_fields[i]->name);
+                }
+            }
+            layout_it = layout_reg.emplace(class_name, std::move(layout)).first;
+        }
+        ic.layout = &layout_it->second;
+        ic.field_count = static_cast<uint32_t>(all_fields.size());
+        const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
+        ic.expected_ctor_arity = (ctor && ctor->is_constructor) ? static_cast<uint32_t>(ctor->params.size()) : UINT32_MAX;
+        auto init_it = chunk->class_init_idx.find(class_decl);
+        ic.init_func_idx = (init_it != chunk->class_init_idx.end()) ? init_it->second : UINT32_MAX;
+    }
+
+    ClassInstance *instance = new ClassInstance(class_name);
+    instance->type_tag = ValueTag::ClassInstance;
+    instance->layout = ic.layout;
+    instance->field_values.resize(ic.field_count, Value::none());
+    GarbageCollector::instance().track(instance, GarbageCollector::TrackedType::ClassInstance);
+
+    if (NARI_UNLIKELY(ic.expected_ctor_arity != UINT32_MAX && argc != ic.expected_ctor_arity)) {
+        fprintf(stderr, "constructor '%s' expects %u args but got %zu\n", class_name.c_str(), ic.expected_ctor_arity, argc);
+    }
+
+    if (NARI_LIKELY(ic.init_func_idx != UINT32_MAX)) {
+        Value recv = Value::from_class_instance(instance);
+        ClassInstancePtr saved_instance = current_instance;
+        std::string saved_class = std::move(current_class_name);
+        current_instance = instance;
+        current_class_name = class_name;
+        call_class_function_sync(ic.init_func_idx, args, argc, &recv);
+        current_instance = saved_instance;
+        current_class_name = std::move(saved_class);
     }
 
     return Value::from_class_instance(instance);
@@ -392,6 +571,75 @@ Value VM::call_class_method(ClassInstance *instance, const std::string &method_n
     return return_value;
 }
 
+bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_idx, uint32_t &out_func_idx, bool &out_is_private) {
+    const std::string &method_name = chunk->strings[method_name_idx];
+    const nari::ClassDecl *class_decl = Parser::get_registered_class(instance->class_name);
+    if (!class_decl) {
+        return false;
+    }
+    const nari::ClassMethod *method = bc_find_method(class_decl, method_name);
+    if (!method) {
+        return false;
+    }
+    auto it = chunk->method_func_idx.find(method);
+    if (it == chunk->method_func_idx.end()) {
+        return false;
+    }
+    out_func_idx = it->second;
+    out_is_private = (method->visibility == nari::Visibility::Private);
+    if (instance->layout && method_name_idx < class_method_ic.size() &&
+        instance->layout->index.find(method_name) == instance->layout->index.end()) {
+        FunctionMeta *meta = &chunk->functions[out_func_idx];
+        const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 &&
+                             meta->capture_count == 0 && !meta->js_undefined_params && meta->var_names.size() <= 8;
+        ClassMethodIC &ic = class_method_ic[method_name_idx];
+        if (ic.layout0 == nullptr || ic.layout0 == instance->layout) {
+            ic.layout0 = instance->layout;
+            ic.meta0 = meta;
+            ic.compiled0 = nullptr;
+            ic.leaf0 = &nari::bytecode::leaf_method_deopt_stub;
+            ic.func_idx0 = out_func_idx;
+            ic.locals0 = static_cast<uint32_t>(meta->var_names.size());
+            ic.priv0 = out_is_private ? 1 : 0;
+            ic.fast0 = fast_ok ? 1 : 0;
+        } else {
+            ic.layout1 = instance->layout;
+            ic.meta1 = meta;
+            ic.compiled1 = nullptr;
+            ic.leaf1 = &nari::bytecode::leaf_method_deopt_stub;
+            ic.func_idx1 = out_func_idx;
+            ic.locals1 = static_cast<uint32_t>(meta->var_names.size());
+            ic.priv1 = out_is_private ? 1 : 0;
+            ic.fast1 = fast_ok ? 1 : 0;
+        }
+    }
+    return true;
+}
+
+void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout *layout) {
+#ifndef DISABLE_JIT
+    if (!layout || method_name_idx >= class_method_ic.size()) {
+        return;
+    }
+    ClassMethodIC &ic = class_method_ic[method_name_idx];
+    if (ic.layout0 == layout && ic.fast0 && !ic.compiled0) {
+        ic.compiled0 = resolve_jit_method(ic.func_idx0, {});
+        if (ic.compiled0 && jit_session) {
+            // TODO(jit): leaf-method inlining is not wired up yet; deopt to
+            // the interpreter until the emit-side support lands.
+            ic.leaf0 = &nari::bytecode::leaf_method_deopt_stub;
+        }
+    } else if (ic.layout1 == layout && ic.fast1 && !ic.compiled1) {
+        ic.compiled1 = resolve_jit_method(ic.func_idx1, {});
+        if (ic.compiled1 && jit_session) {
+            // TODO(jit): leaf-method inlining is not wired up yet; deopt to
+            // the interpreter until the emit-side support lands.
+            ic.leaf1 = &nari::bytecode::leaf_method_deopt_stub;
+        }
+    }
+#endif
+}
+
 void VM::register_all_builtins() {
 // any new builtin added to BUILTIN_FUNCTIONS or METHOD_ONLY_BUILTINS is automatically available
 #define REGISTER_BUILTIN(bname, method) register_builtin(bname);
@@ -404,14 +652,6 @@ void VM::register_all_builtins() {
     }
     // mark push as an inlineable native builtin (kind 1 = array_push)
     builtins["push"].get_function().jit_native_kind = 1;
-
-    // TODO: I forgot what this is, still needed? "File I/O aliases" supposedly.
-    register_builtin("read_file");
-    register_builtin("write_file");
-    register_builtin("append_file");
-    register_builtin("delete_file");
-    register_builtin("file_exists");
-    register_builtin("list_dir");
 }
 
 Value VM::call_builtin(const std::string &name, Value *argv, size_t argc) {
@@ -441,10 +681,8 @@ bool VM::push_builtin_result(Value result) {
         has_error = true;
         return false;
     }
-    if (runtime->flags.throw_flag) {
-        Value err = runtime->flags.throw_value;
-        runtime->flags.throw_flag = false;
-        runtime->flags.throw_value = Value::none();
+    if (runtime->has_pending_throw()) {
+        Value err = runtime->take_pending_throw();
         if (capture_native_throw(err)) {
             if (overflow_jmp) {
                 std::longjmp(*overflow_jmp, 4);
@@ -473,106 +711,55 @@ void VM::call_user_function(
     uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures, const CapturesList &cell_captures,
     const Value *receiver
 ) {
-    if (frames.size() >= MAX_CALL_DEPTH) {
-        fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
-        has_error = true;
-        if (this->overflow_jmp) {
-            std::longjmp(*this->overflow_jmp, 1);
-        }
-        return;
-    }
-
-    FunctionMeta *func = &chunk->functions[func_idx];
-
-#ifndef DISABLE_JIT
-    // track call count for JIT compilation
-    if (jit_session.get() && !jit_session.get()->method_compiled(func_idx) && ++call_counts[func_idx] == JIT_THRESHOLD &&
-        !jit_session->has_profitable_trace(func_idx)) {
-        auto *saved_caps = jit_captures_raw;
-        jit_captures_raw = cell_captures.get();
-        jit_session.get()->compile_method(*chunk, func_idx, this, true);
-        jit_captures_raw = saved_caps;
-    }
-#endif
-
-    // save current stack position for restoration on return
-    size_t slot_base = stack.size();
-
-    // handle rest parameters: pack extra args into array at rest_param_index
-    size_t param_count = func->param_count;
-    size_t locals_needed = func->var_names.size();
-    const Value missing_arg = func->js_undefined_params ? js_undefined_value : Value::none();
-
-    // common case is that there are no rest params
-    if (NARI_UNLIKELY(func->rest_param_index >= 0)) {
-        size_t rest_idx = func->rest_param_index;
-        for (size_t i = 0; i < locals_needed; i++) {
-            if (i < rest_idx) {
-                stack.push_back(i < args.size() ? args[i] : missing_arg);
-            } else if (i == rest_idx) {
-                std::vector<Value> rest_arr;
-                for (size_t j = rest_idx; j < args.size(); j++) {
-                    rest_arr.push_back(args[j]);
-                }
-                stack.push_back(Value::make_array(std::move(rest_arr)));
-            } else {
-                stack.push_back(Value::none());
-            }
-        }
-    } else {
-        // push args then fill remaining locals with none
-        for (size_t i = 0; i < locals_needed; i++) {
-            stack.push_back(i < args.size() ? args[i] : (i < param_count ? missing_arg : Value::none()));
-        }
-    }
-
-    // push new call frame
-    frames.emplace_back();
-    CallFrame &frame = frames.back();
-    frame.function = func;
-    frame.ip = func->code.data();
-    frame.slot_base = slot_base;
-    frame.receiver = receiver ? *receiver : Value::none();
-    // store captures reference on frame for OP_LOAD_CAPTURE/OP_STORE_CAPTURE
-    if (cell_captures) {
-        // pre-converted cell captures (from closure value), use directly
-        frame.captures = cell_captures;
-    } else if (captures && !captures->empty()) {
-        // convert raw Value vector to cell vector
+    if (captures && !captures->empty() && !cell_captures) {
         auto cells = std::make_shared<std::vector<CellRef>>();
         cells->reserve(captures->size());
         for (const auto &v : *captures) {
             cells->push_back(CellRef::make(v));
         }
-        frame.captures = cells;
+        call_user_function_span(func_idx, args.data(), args.size(), cells, receiver);
+        return;
     }
-
-    if (NARI_UNLIKELY(gdb_nari_active)) {
-        gdb_nari_note_function(*this, func_idx);
-    }
+    call_user_function_span(func_idx, args.data(), args.size(), cell_captures, receiver);
+}
 
 #ifndef DISABLE_JIT
-    // TODO: Skip JIT when we're being driven by an FFI callback.
-    // JIT-compiled frames leak memory under reentry on at least Wine/x86_64 (see src/ffi.cpp).
-    // The bytecode interpreter handles reentry correctly.
-    bool jit_safe = ::ffi_reentry_depth() == 0;
-    // try JIT execution after frame is fully set up
-    if (jit_safe && jit_session.get() && jit_session.get()->method_compiled(func_idx)) {
-        auto compiled = jit_session.get()->method_entry(func_idx);
-        if (compiled) {
-            // generated returns only move frames.storage_end, so keep ownership outside the frame while compiled code
-            // runs.
-            CapturesList compiled_captures = std::move(frame.captures);
-            auto *prev_captures = jit_captures_raw;
-            set_jit_captures_raw(compiled_captures.get());
-            // JIT function executes the body and handles OP_RETURN
-            compiled(this);
-            set_jit_captures_raw(prev_captures);
-            return;
-        }
+VM::JitMethodEntry VM::resolve_jit_method(uint32_t func_idx, const CapturesList &cell_captures) {
+    FunctionMeta &meta = chunk->functions[func_idx];
+    if (NARI_LIKELY(meta.jit_entry != nullptr)) {
+        return meta.jit_entry;
     }
-#endif
+    auto *session = jit_session.get();
+    if (!session) {
+        return nullptr;
+    }
+    auto compiled = session->method_entry(func_idx);
+    if (!compiled && ++call_counts[func_idx] == JIT_THRESHOLD && !session->has_profitable_trace(func_idx)) {
+        auto *saved_caps = jit_captures_raw;
+        jit_captures_raw = cell_captures.get();
+        session->compile_method(*chunk, func_idx, this, true);
+        jit_captures_raw = saved_caps;
+        compiled = session->method_entry(func_idx);
+    }
+    if (compiled) {
+        meta.jit_entry = compiled;
+    }
+    return compiled;
 }
+
+bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_captures) {
+    if (!compiled || ::ffi_reentry_depth() != 0) {
+        return false;
+    }
+    auto *prev_captures = jit_captures_raw;
+    set_jit_captures_raw(cell_captures.get());
+    jit_call_depth++;
+    compiled(this);
+    jit_call_depth--;
+    set_jit_captures_raw(prev_captures);
+    return true;
+}
+#endif
 
 // no alloc version of call_user_function
 void VM::call_user_function_stack(
@@ -590,15 +777,7 @@ void VM::call_user_function_stack(
     FunctionMeta *func = &chunk->functions[func_idx];
 
 #ifndef DISABLE_JIT
-    auto *session = jit_session.get();
-    auto compiled = session ? session->method_entry(func_idx) : nullptr;
-    if (session && !compiled && ++call_counts[func_idx] == JIT_THRESHOLD && !session->has_profitable_trace(func_idx)) {
-        auto *saved_caps = jit_captures_raw;
-        jit_captures_raw = cell_captures.get();
-        session->compile_method(*chunk, func_idx, this, true);
-        jit_captures_raw = saved_caps;
-        compiled = session->method_entry(func_idx);
-    }
+    auto compiled = resolve_jit_method(func_idx, cell_captures);
 #endif
 
     size_t locals_needed = func->var_names.size();
@@ -608,6 +787,7 @@ void VM::call_user_function_stack(
     // slot_base: new frame's locals start right after the current stack top.
     // func_val is at args_base-1; args were args_base..args_base+argc-1
     size_t slot_base = args_base - 1;
+    Value closure_root = stack[slot_base];
 
     if (func->rest_param_index >= 0) {
         // Rest packing still needs the original arguments after the caller's
@@ -658,27 +838,24 @@ void VM::call_user_function_stack(
         }
     }
 
-    frames.emplace_back();
-    CallFrame &frame = frames.back();
-    frame.function = func;
-    frame.ip = func->code.data();
-    frame.slot_base = slot_base;
-    frame.receiver = receiver ? *receiver : Value::none();
+    CallFrame &frame = push_jit_frame(func, slot_base, closure_root);
+    if (receiver) {
+        frame.receiver = *receiver;
+    }
+    // Root captures on the frame before any JIT call: compiled code can
+    // overwrite jit_captures_raw with a callee's captures and trigger GC.
     if (cell_captures) {
         frame.captures = cell_captures;
     }
 
+#ifndef NARI_BYTECODE_ONLY
     if (NARI_UNLIKELY(gdb_nari_active)) {
         gdb_nari_note_function(*this, func_idx);
     }
+#endif
 
 #ifndef DISABLE_JIT
-    if (compiled && ::ffi_reentry_depth() == 0) {
-        CapturesList compiled_captures = std::move(frame.captures);
-        auto *prev_captures = jit_captures_raw;
-        set_jit_captures_raw(compiled_captures.get());
-        compiled(this);
-        set_jit_captures_raw(prev_captures);
+    if (invoke_jit_method(compiled, cell_captures)) {
         return;
     }
 #endif
@@ -700,15 +877,7 @@ void VM::call_user_function_span(
     FunctionMeta *func = &chunk->functions[func_idx];
 
 #ifndef DISABLE_JIT
-    // single virtual lookup instead of the is_compiled + get_compiled pair
-    auto compiled = jit_session.get() ? jit_session.get()->method_entry(func_idx) : nullptr;
-    if (jit_session.get() && !compiled && ++call_counts[func_idx] == JIT_THRESHOLD && !jit_session->has_profitable_trace(func_idx)) {
-        auto *saved_caps = jit_captures_raw;
-        jit_captures_raw = cell_captures.get();
-        jit_session.get()->compile_method(*chunk, func_idx, this, true);
-        jit_captures_raw = saved_caps;
-        compiled = jit_session.get()->method_entry(func_idx);
-    }
+    auto compiled = resolve_jit_method(func_idx, cell_captures);
 #endif
 
     size_t slot_base = stack.size();
@@ -762,29 +931,23 @@ void VM::call_user_function_span(
         stack.storage_end = dst + locals_needed;
     }
 
-    frames.emplace_back();
-    CallFrame &frame = frames.back();
-    frame.function = func;
-    frame.ip = func->code.data();
-    frame.slot_base = slot_base;
-    frame.receiver = receiver ? *receiver : Value::none();
-    if (cell_captures && !cell_captures->empty()) {
+    CallFrame &frame = push_jit_frame(func, slot_base, Value::none());
+    if (receiver) {
+        frame.receiver = *receiver;
+    }
+    // Root captures on the frame before any JIT call (see above).
+    if (cell_captures) {
         frame.captures = cell_captures;
     }
 
+#ifndef NARI_BYTECODE_ONLY
     if (NARI_UNLIKELY(gdb_nari_active)) {
         gdb_nari_note_function(*this, func_idx);
     }
+#endif
 
 #ifndef DISABLE_JIT
-    if (compiled && ::ffi_reentry_depth() == 0) {
-        CapturesList compiled_captures = std::move(frame.captures);
-        auto *prev_captures = jit_captures_raw;
-        set_jit_captures_raw(compiled_captures.get());
-        compiled(this);
-        set_jit_captures_raw(prev_captures);
-        return;
-    }
+    invoke_jit_method(compiled, cell_captures);
 #endif
 }
 

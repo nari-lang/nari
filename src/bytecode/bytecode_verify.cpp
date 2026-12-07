@@ -230,21 +230,22 @@ bool BytecodeVerifier::verify_stack_flow(
                 return false;
             }
             const InsnInfo &branch = insns[idx + 1];
-            if (branch.pc != insn.pc + insn.size ||
-                (branch.op != OpCode::OP_JUMP_IF_FALSE && branch.op != OpCode::OP_JUMP_IF_TRUE && branch.op != OpCode::OP_JUMP_IF_NONE)) {
-                fail(where, insn.pc, "iterator opcode must be followed by a conditional jump");
+            if (branch.pc != insn.pc + insn.size || (branch.op != OpCode::OP_JUMP_IF_FALSE && branch.op != OpCode::OP_JUMP_IF_TRUE)) {
+                fail(where, insn.pc, "iterator opcode must be followed by OP_JUMP_IF_FALSE or OP_JUMP_IF_TRUE");
                 return false;
             }
 
             const int false_height = in_height;
             const int true_height = in_height + (insn.op == OpCode::OP_ITER_NEXT ? 1 : 2);
+            const int target_height = (branch.op == OpCode::OP_JUMP_IF_FALSE) ? false_height : true_height;
+            const int fallthrough_height = (branch.op == OpCode::OP_JUMP_IF_FALSE) ? true_height : false_height;
             int64_t target = jump_target_after_operand(branch.operand_pc, 2, branch.jump_a);
             const size_t after_branch_pc = branch.pc + branch.size;
 
-            if (!add_successor(where, insns, pc_to_index, code_size, work, height_at, target, false_height, branch.pc)) {
+            if (!add_successor(where, insns, pc_to_index, code_size, work, height_at, target, target_height, branch.pc)) {
                 return false;
             }
-            if (!add_successor(where, insns, pc_to_index, code_size, work, height_at, after_branch_pc, true_height, branch.pc)) {
+            if (!add_successor(where, insns, pc_to_index, code_size, work, height_at, after_branch_pc, fallthrough_height, branch.pc)) {
                 return false;
             }
             continue;
@@ -332,6 +333,14 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
     // An empty function would make that read dereference an empty code buffer.
     if (n_code == 0) {
         fail(where, 0, "empty function body");
+        return false;
+    }
+    if (fn.param_count > n_locals) {
+        fail(where, 0, "param_count exceeds local variable count");
+        return false;
+    }
+    if (fn.rest_param_index >= static_cast<int>(n_locals)) {
+        fail(where, 0, "rest_param_index out of range");
         return false;
     }
 
@@ -506,6 +515,10 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
                     return false;
                 }
                 uint16_t cap_count = read_u16_be(&code[pc + 2]);
+                if (cap_count != chunk.functions[fidx].capture_count) {
+                    fail(where, info.pc, "OP_MAKE_CLOSURE: capture count mismatch with target function");
+                    return false;
+                }
                 if (pc + 4 + static_cast<size_t>(cap_count) * 3 > n_code) {
                     fail(where, info.pc, "OP_MAKE_CLOSURE: capture descriptors truncated");
                     return false;
@@ -559,6 +572,15 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
                 }
                 if (ctx > 2) {
                     fail(where, info.pc, "OP_CHECK_TYPE: context byte out of range (0-2)");
+                    return false;
+                }
+                break;
+            }
+            case OpCode::OP_FORMAT_VALUE: {
+                uint16_t spec_idx = read_u16_be(&code[pc]);
+                info.u16_a = spec_idx;
+                if (spec_idx != 0xFFFF && spec_idx >= n_strs) {
+                    fail(where, info.pc, "OP_FORMAT_VALUE: format spec string idx out of range");
                     return false;
                 }
                 break;

@@ -261,6 +261,13 @@ struct LineEntry {
     int32_t line;
 };
 
+class VM;
+using LeafMethodFn = uint64_t (*)(VM *, void *);
+inline constexpr uint64_t kLeafDeoptSentinel = 0xFFFFFFFFFFFFFFFFULL;
+inline uint64_t leaf_method_deopt_stub(VM *, void *) noexcept {
+    return kLeafDeoptSentinel;
+}
+
 struct FunctionMeta {
     // index of this meta within Chunk::functions; set during registration. Replaces
     // pointer arithmetic off functions.data(), which a deque cannot provide.
@@ -281,6 +288,8 @@ struct FunctionMeta {
     // for strict-mode annotated functions)
     JitInlineKind jit_inline_kind = JitInlineKind::None;
     int64_t jit_inline_imm = 0;
+    mutable void (*jit_entry)(VM *) = nullptr;
+    mutable LeafMethodFn leaf_method = nullptr;
 
     FunctionMeta()
         : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), strict_mode(false),
@@ -540,6 +549,14 @@ struct Chunk {
         return idx;
     }
 
+    void rebuild_string_index() {
+        string_index.clear();
+        string_index.reserve(strings.size());
+        for (uint32_t i = 0; i < strings.size(); i++) {
+            string_index.emplace(strings[i], i);
+        }
+    }
+
   private:
     std::unordered_map<std::string, uint32_t> string_index; // dedup index
 };
@@ -663,7 +680,7 @@ class VM {
     FunctionMeta *current_function() {
         return current_frame().function;
     }
-    CallFrame &push_jit_frame(FunctionMeta *function, size_t slot_base, const Value &closure_root) {
+    NARI_ALWAYS_INLINE CallFrame &push_jit_frame(FunctionMeta *function, size_t slot_base, const Value &closure_root) {
         if (NARI_UNLIKELY(frames.storage_end == frames.storage_capacity)) {
             frames.emplace_back();
         } else {
@@ -735,6 +752,8 @@ class VM {
     // are not on the operand stack while that nested code runs,
     // so we mark them to prevent them from being unintentionally swept by the GC.
     std::vector<const Value *> gc_temp_roots;
+
+  public:
     struct TempRootScope {
         VM &vm;
         size_t base;
@@ -744,11 +763,49 @@ class VM {
             vm.gc_temp_roots.push_back(p);
         }
         ~TempRootScope() {
-            vm.gc_temp_roots.resize(base);
+            if (vm.gc_temp_roots.size() > base) {
+                vm.gc_temp_roots.erase(vm.gc_temp_roots.begin() + base, vm.gc_temp_roots.end());
+            }
         }
         TempRootScope(const TempRootScope &) = delete;
         TempRootScope &operator=(const TempRootScope &) = delete;
     };
+
+    // Heights of every temp-root stack, saved before a setjmp-guarded call.
+    // std::longjmp skips TempRootScope/GcTempRoot destructors, so the
+    // setjmp landing site restores these heights to drop dangling entries.
+    struct GcRootSnapshot {
+        size_t temp = 0;
+        size_t extra_value = 0;
+        size_t extra_vec = 0;
+        size_t extra_map = 0;
+    };
+    GcRootSnapshot snapshot_gc_roots() const {
+        GcRootSnapshot snap;
+        snap.temp = gc_temp_roots.size();
+        if (runtime) {
+            snap.extra_value = runtime->gc_extra_value_roots.size();
+            snap.extra_vec = runtime->gc_extra_vec_roots.size();
+            snap.extra_map = runtime->gc_extra_map_roots.size();
+        }
+        return snap;
+    }
+    void restore_gc_roots(const GcRootSnapshot &snap) {
+        if (gc_temp_roots.size() > snap.temp) {
+            gc_temp_roots.resize(snap.temp);
+        }
+        if (runtime) {
+            if (runtime->gc_extra_value_roots.size() > snap.extra_value) {
+                runtime->gc_extra_value_roots.resize(snap.extra_value);
+            }
+            if (runtime->gc_extra_vec_roots.size() > snap.extra_vec) {
+                runtime->gc_extra_vec_roots.resize(snap.extra_vec);
+            }
+            if (runtime->gc_extra_map_roots.size() > snap.extra_map) {
+                runtime->gc_extra_map_roots.resize(snap.extra_map);
+            }
+        }
+    }
 
     // Builtin-method inline cache, keyed by CALL_METHOD's name_idx (string idx).
     // Resolves a method name to its runtime builtin member-function pointer once, repeated calls skip the hash lookup.
@@ -762,9 +819,56 @@ class VM {
     std::vector<const ObjectShape *> method_ic_shapes2;
     std::vector<uint32_t> method_ic_slots2;
 
+    // 2-way polymorphic ICs for ClassInstance method calls and field accesses, keyed by string table index.
+    struct ClassMethodIC {
+        const ClassLayout *layout0 = nullptr;
+        FunctionMeta *meta0 = nullptr;
+        void (*compiled0)(VM *) = nullptr;
+        LeafMethodFn leaf0 = &leaf_method_deopt_stub;
+        uint32_t func_idx0 = UINT32_MAX;
+        uint32_t locals0 = 0;
+        uint8_t priv0 = 0;
+        uint8_t fast0 = 0;
+        const ClassLayout *layout1 = nullptr;
+        FunctionMeta *meta1 = nullptr;
+        void (*compiled1)(VM *) = nullptr;
+        LeafMethodFn leaf1 = &leaf_method_deopt_stub;
+        uint32_t func_idx1 = UINT32_MAX;
+        uint32_t locals1 = 0;
+        uint8_t priv1 = 0;
+        uint8_t fast1 = 0;
+    };
+    struct ClassPropIC {
+        const ClassLayout *layout0 = nullptr;
+        uint32_t slot0 = UINT32_MAX;
+        uint8_t priv0 = 0;
+        const ClassLayout *layout1 = nullptr;
+        uint32_t slot1 = UINT32_MAX;
+        uint8_t priv1 = 0;
+    };
+    struct NewInstanceIC {
+        const ClassLayout *layout = nullptr;
+        uint32_t field_count = 0;
+        uint32_t init_func_idx = UINT32_MAX;
+        uint32_t expected_ctor_arity = UINT32_MAX;
+    };
+    std::vector<ClassMethodIC> class_method_ic;
+    ClassMethodIC *class_method_ic_data = nullptr;
+    std::vector<ClassPropIC> class_prop_ic;
+    ClassPropIC *class_prop_ic_data = nullptr;
+    std::vector<NewInstanceIC> new_instance_ic;
+
   private:
-    // Per-site shape cache for OP_MAKE_OBJECT (object literals). Keyed by the instruction address
-    std::unordered_map<const uint8_t *, const ObjectShape *> make_object_shape_cache;
+    // Per-site direct-mapped shape cache for OP_MAKE_OBJECT (object literals).
+    struct MakeObjectIC {
+        const uint8_t *site = nullptr;
+        const ObjectShape *shape = nullptr;
+        uint64_t key_raw[ObjectObj::kInlineFieldCap] = {};
+        uint8_t raw_keys_valid = 0;
+    };
+    static constexpr size_t MAKE_OBJ_IC_SIZE = 256;
+    static constexpr size_t MAKE_OBJ_IC_MASK = MAKE_OBJ_IC_SIZE - 1;
+    MakeObjectIC make_object_ic[MAKE_OBJ_IC_SIZE] = {};
 
   public:
     // Pop `size` key/value pairs and build an object, using the per-site shape cache keyed by `site`
@@ -800,6 +904,9 @@ class VM {
     // T=120 48.25B, T=200 48.80B, T=1000 56.6B, T=5000 79.7B, T=20000 122.6B.
     // 35..75 is a flat optimum; 50 sits mid-plateau rather than on its edge.
     static constexpr uint32_t JIT_THRESHOLD = 50;
+    using JitMethodEntry = void (*)(VM *);
+    JitMethodEntry resolve_jit_method(uint32_t func_idx, const CapturesList &cell_captures);
+    bool invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_captures);
     // Recording observes interpreter values and property/index scratch state.
     jit::TraceRecording trace_recorder;
     // A compiled trace writes the number of loop iterations it ran here.
@@ -825,6 +932,8 @@ class VM {
 
     // runtime error flag, set by JIT helpers or execute_instruction on unrecoverable error.
     bool has_error = false;
+    // Last fatal panic text, for host-side recovery diagnostics.
+    std::string last_runtime_error;
 
     // Value returned by the outermost frame, captured when OP_RETURN empties the frame stack.
     Value entry_result;
@@ -863,11 +972,14 @@ class VM {
     bool dispatch_throw(Value error);
     // Capture a pending script panic at the innermost __nari_catch boundary.
     bool capture_native_throw(Value error);
-    Value call_function_value_catching(const Value &func_val);
+    Value
+    call_function_value_catching(const Value &func_val, const Value *args = nullptr, size_t argc = 0, const Value *receiver = nullptr);
     // report an uncatchable runtime panic and terminate execution.
     void runtime_panic(Value error);
     // poll pending I/O completions (usable from JIT helpers)
     void poll_io();
+    // non-blocking single tick of the event loop (completed I/O + due set_interval timers)
+    void tick_event_loop();
 
   private:
     uint8_t *&ip() {
@@ -939,9 +1051,12 @@ class VM {
 
     // create and return a new class instance
     Value instantiate_class(const std::string &class_name, std::vector<Value> args);
+    Value instantiate_class_cached(uint32_t name_idx, const Value *args, size_t argc);
 
     // call a named method on a class instance
     Value call_class_method(ClassInstance *instance, const std::string &method_name, std::vector<Value> args);
+    bool resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_idx, uint32_t &out_func_idx, bool &out_is_private);
+    void refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout *layout);
 
     // access globals, mainly used for builtins
     void set_global(const std::string &name, const Value &val);
@@ -1074,10 +1189,10 @@ inline void jit_div(VM *vm) {
         a.set_float(std::nan(""));
     } else if (a.is_int() && b.is_int()) {
         int64_t av = a.get_int(), bv = b.get_int();
-        if (av == INT64_MIN && bv == -1) {
-            a.set_float(-static_cast<double>(INT64_MIN));
+        if (av == Value::INT48_MIN && bv == -1) {
+            a.set_float(-static_cast<double>(Value::INT48_MIN));
         } else if (av % bv == 0) {
-            a.set_int(av / bv);
+            a.set_int_checked(av / bv);
         } else {
             a.set_float(a.as_number() / bn);
         }
@@ -1096,8 +1211,8 @@ inline void jit_mod(VM *vm) {
             a.set_float(std::nan(""));
         } else {
             int64_t av = a.get_int();
-            if (av == INT64_MIN && bv == -1) {
-                a.set_float(0.0);
+            if (av == Value::INT48_MIN && bv == -1) {
+                a.set_int(0);
             } else {
                 a.set_int(av % bv);
             }
@@ -1130,7 +1245,11 @@ inline bool jit_format_value_body(VM *vm, uint32_t spec_idx) {
         vm->push(Value::make_string(value.to_string()));
         return false;
     }
-    Value args[2] = { value, Value::make_string(vm->chunk->strings[spec_idx]) };
+    VM::TempRootScope root_scope(*vm);
+    root_scope.add(&value);
+    Value spec_val = Value::make_string(vm->chunk->strings[spec_idx]);
+    Value args[2] = { value, spec_val };
+    root_scope.add(&args[1]);
     vm->push(vm->call_builtin("__format_value", args, 2));
     return true;
 }

@@ -199,6 +199,13 @@ struct IOEventLoop::Impl {
         return true;
     }
 
+    static void close_socket_fd(nari_socket_t &fd) {
+        if (fd != NARI_INVALID_SOCKET) {
+            NARI_CLOSE_SOCKET(fd);
+            fd = NARI_INVALID_SOCKET;
+        }
+    }
+
 #ifndef DISABLE_HTTP
     static void dns_socket_changed(void *data, ares_socket_t fd, int readable, int writable) {
         auto &loop = *static_cast<Impl *>(data);
@@ -288,7 +295,9 @@ struct IOEventLoop::Impl {
                     return fail(state, "Failed to create socket: " + nari_socket_error_message());
                 }
                 if (!nari_prepare_socket(op->socket_fd)) {
-                    return fail(state, "Failed to configure socket: " + nari_socket_error_message());
+                    std::string msg = "Failed to configure socket: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 int enabled = 1;
                 setsockopt(op->socket_fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&enabled), sizeof(enabled));
@@ -297,14 +306,20 @@ struct IOEventLoop::Impl {
                 address.sin_addr.s_addr = INADDR_ANY;
                 address.sin_port = htons(op->port);
                 if (bind(op->socket_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
-                    return fail(state, "Failed to bind to port " + std::to_string(op->port) + ": " + nari_socket_error_message());
+                    std::string msg = "Failed to bind to port " + std::to_string(op->port) + ": " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 if (listen(op->socket_fd, 128) < 0) {
-                    return fail(state, "Failed to listen: " + nari_socket_error_message());
+                    std::string msg = "Failed to listen: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 socklen_t length = sizeof(address);
                 if (getsockname(op->socket_fd, reinterpret_cast<sockaddr *>(&address), &length) < 0) {
-                    return fail(state, "Failed to read bound port: " + nari_socket_error_message());
+                    std::string msg = "Failed to read bound port: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 op->port = ntohs(address.sin_port);
                 op->success = true;
@@ -324,13 +339,16 @@ struct IOEventLoop::Impl {
                         return fail(state, "Failed to create socket: " + nari_socket_error_message());
                     }
                     if (!nari_prepare_socket(op->socket_fd)) {
-                        return fail(state, "Failed to configure socket: " + nari_socket_error_message());
+                        std::string msg = "Failed to configure socket: " + nari_socket_error_message();
+                        close_socket_fd(op->socket_fd);
+                        return fail(state, msg);
                     }
                     if (connect(op->socket_fd, reinterpret_cast<sockaddr *>(&state.dns->address), sizeof(sockaddr_in)) == 0) {
                         op->success = true;
                         return true;
                     }
                     if (retry_socket(state, "Failed to connect")) {
+                        close_socket_fd(op->socket_fd);
                         return true;
                     }
                     state.wait_fd = op->socket_fd;
@@ -346,7 +364,9 @@ struct IOEventLoop::Impl {
                     error = nari_socket_error();
                 }
                 if (error != 0) {
-                    return fail(state, "Failed to connect: " + nari_socket_error_message(error));
+                    std::string msg = "Failed to connect: " + nari_socket_error_message(error);
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 op->success = true;
                 return true;
@@ -367,7 +387,9 @@ struct IOEventLoop::Impl {
                 return retry_socket(state, "Failed to accept connection");
             }
             if (!nari_prepare_socket(op->client_fd)) {
-                return fail(state, "Failed to configure connection: " + nari_socket_error_message());
+                std::string msg = "Failed to configure connection: " + nari_socket_error_message();
+                close_socket_fd(op->client_fd);
+                return fail(state, msg);
             }
             char ip[INET_ADDRSTRLEN]{};
             inet_ntop(AF_INET, &address.sin_addr, ip, sizeof(ip));
@@ -411,18 +433,24 @@ struct IOEventLoop::Impl {
                 return fail(state, "Failed to create UDP socket: " + nari_socket_error_message());
             }
             if (!nari_prepare_socket(op->socket_fd)) {
-                return fail(state, "Failed to configure UDP socket: " + nari_socket_error_message());
+                std::string msg = "Failed to configure UDP socket: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = INADDR_ANY;
             address.sin_port = htons(op->port);
             if (bind(op->socket_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
-                return fail(state, "Failed to bind UDP socket: " + nari_socket_error_message());
+                std::string msg = "Failed to bind UDP socket: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             socklen_t length = sizeof(address);
             if (getsockname(op->socket_fd, reinterpret_cast<sockaddr *>(&address), &length) < 0) {
-                return fail(state, "Failed to read bound port: " + nari_socket_error_message());
+                std::string msg = "Failed to read bound port: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             op->bound_port = ntohs(address.sin_port);
             op->success = true;
@@ -788,6 +816,12 @@ struct IOEventLoop::Impl {
     void submit(IOOperationPtr op) {
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if (stopped) {
+                op->success = false;
+                op->error_msg = "I/O event loop is stopped";
+                complete(std::move(op));
+                return;
+            }
             incoming.push({ std::move(op), Clock::now() });
         }
         wake.notify_one();

@@ -5,7 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#ifdef _MSC_VER
 #include <corecrt_io.h> // _isatty, _fileno
+#else
+#include <io.h> // _isatty, _fileno
+#endif
 #else
 #include <unistd.h> // isatty, fileno
 #endif

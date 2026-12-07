@@ -8,6 +8,8 @@
 struct Value;
 struct HandleData;
 struct HeapHeader;
+struct StringObj;
+struct ArrayObj;
 
 // Precise mark-and-sweep GC. It is the sole reclaimer of heap objects: every
 // tracked object is freed by the sweep once it becomes unreachable from the
@@ -32,6 +34,15 @@ class GarbageCollector {
     // Track a heap object so the mark-sweep collector can reclaim it.
     // noexcept since on OOM the entry is silently dropped
     void track(HeapHeader *p, TrackedType type) noexcept;
+
+    static constexpr uint8_t kGcFlagMarked = 0x01;
+    static constexpr uint8_t kGcFlagFastObj = 0x02;
+
+    // Inline fast-path tracking when the caller already knows the object's byte estimate.
+    // Defined in core_types_inline.h once HeapHeader is complete.
+    inline void track_sized(HeapHeader *p, uint32_t est) noexcept;
+    inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
+    inline void clear_fast_obj_flag(HeapHeader *p) noexcept;
 
     // remove from tracking.
     void untrack(HeapHeader *p);
@@ -69,6 +80,9 @@ class GarbageCollector {
 
     bool should_collect() const {
         return trigger_collection;
+    }
+    const bool *trigger_collection_ptr() const noexcept {
+        return &trigger_collection;
     }
     void reset_allocation_count() {
         allocation_count = 0;
@@ -113,6 +127,23 @@ class GarbageCollector {
     };
     Stats get_stats() const;
 
+    StringObj *pop_recycled_string() noexcept {
+        if (recycled_strings.empty()) {
+            return nullptr;
+        }
+        StringObj *s = recycled_strings.back();
+        recycled_strings.pop_back();
+        return s;
+    }
+    ArrayObj *pop_recycled_array() noexcept {
+        if (recycled_arrays.empty()) {
+            return nullptr;
+        }
+        ArrayObj *a = recycled_arrays.back();
+        recycled_arrays.pop_back();
+        return a;
+    }
+
   private:
     static GarbageCollector singleton;
     GarbageCollector() = default;
@@ -122,12 +153,18 @@ class GarbageCollector {
 
     // Compact registry of all tracked heap objects. Sequential full-heap scans
     // are substantially cheaper than chasing intrusive-list pointers.
+    // `tracked_flags` mirrors `tracked_objects` (bit 0 = marked, bit 1 = fast_obj,
+    // bits 2..4 = inline field count) so sweep() reclaims dead inline ObjectObjs
+    // without touching their 128-byte heap cache lines.
     std::vector<HeapHeader *> tracked_objects;
+    std::vector<StringObj *> recycled_strings;
+    std::vector<ArrayObj *> recycled_arrays;
+    std::vector<uint8_t> tracked_flags;
     size_t tracked_count = 0;
 
     size_t allocation_count = 0;
-    size_t collection_threshold = 1000000;
-    size_t collection_target = 1000000;
+    size_t collection_threshold = 131072;
+    size_t collection_target = 131072;
     bool trigger_collection = false;
     bool enabled = true;
 
@@ -143,5 +180,4 @@ class GarbageCollector {
 
     // mark-phase worklist
     std::vector<uint64_t> mark_stack;
-    std::unordered_set<const void *> marked_closure_environments;
 };

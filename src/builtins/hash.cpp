@@ -3,6 +3,22 @@
 #include "common.h"
 #include "nari_fs.h"
 
+#ifdef DISABLE_HTTP
+
+Value ScriptRuntime::builtin_hash_sha1(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("Hash.sha1 is disabled in this build (DISABLE_HTTP)", call);
+}
+
+Value ScriptRuntime::builtin_hash_sha256(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("Hash.sha256 is disabled in this build (DISABLE_HTTP)", call);
+}
+
+Value ScriptRuntime::builtin_hash_sha256_file(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("Hash.sha256_file is disabled in this build (DISABLE_HTTP)", call);
+}
+
+#else
+
 #include <mbedtls/sha1.h>
 #include <mbedtls/sha256.h>
 
@@ -157,3 +173,5 @@ Value ScriptRuntime::builtin_hash_sha256_file(Value *argvals, size_t argc, const
     mbedtls_sha256_free(&ctx);
     return Value::make_string(sha256_to_hex(digest));
 }
+
+#endif // DISABLE_HTTP

@@ -73,12 +73,16 @@ namespace chrono = std::chrono;
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#ifdef _MSC_VER
 #include <corecrt_io.h>
+#else
+#include <io.h>
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-typedef SSIZE_T ssize_t;
 // Prevent any other header from redefining ssize_t with a conflicting type.
 #ifndef _SSIZE_T_DEFINED
+typedef SSIZE_T ssize_t;
 #define _SSIZE_T_DEFINED
 #endif
 #define close _close

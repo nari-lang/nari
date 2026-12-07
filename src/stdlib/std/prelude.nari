@@ -191,8 +191,14 @@ func __stdlib_init__() {
                 return 0
             }
 
-            let words = trimmed.split(" ");
-            return words.length();
+            let parts = trimmed.split(" ");
+            let count = 0;
+            for (part in parts) {
+                if (part.trim().length() > 0) {
+                    count = count + 1;
+                }
+            }
+            return count;
         },
         truncate: func(str, max_length) {
             if (!max_length) {
@@ -201,6 +207,9 @@ func __stdlib_init__() {
 
             if (str.length() <= max_length) {
                 return str;
+            }
+            if (max_length <= 3) {
+                return str.substr(0, max_length);
             }
             return str.substr(0, max_length - 3) + "...";
         }
@@ -236,6 +245,9 @@ func __stdlib_init__() {
         },
         chunk: func(arr, size) {
             let result = [];
+            if (!size || size <= 0) {
+                return result;
+            }
             for (let i = 0; i < arr.length(); i = i + size) {
                 let end = i + size;
                 if (end > arr.length()) {
@@ -412,26 +424,28 @@ func __stdlib_init__() {
     }
 
     global Spawn = {
-        // race: Returns the fastest completing handle
+        // race: Returns the fastest completing handle without waiting on slower ones
         race: func(handles) {
-            let i = 0;
             let len = handles.length();
-            while (i < len) {
-                let dummy = handles[i].await;
-                i = i + 1;
+            if (len == 0) {
+                return null;
             }
 
-            let fastest_index = 0;
-            let fastest_duration = handles[0].duration;
-
-            i = 1;
-            while (i < len) {
-                let duration = handles[i].duration;
-                if (duration < fastest_duration) {
-                    fastest_index = i;
-                    fastest_duration = duration;
+            let fastest_index = -1;
+            while (fastest_index < 0) {
+                __yield();
+                let fastest_duration = 0;
+                let i = 0;
+                while (i < len) {
+                    if (handles[i].ready) {
+                        let duration = handles[i].duration;
+                        if (fastest_index < 0 || duration < fastest_duration) {
+                            fastest_index = i;
+                            fastest_duration = duration;
+                        }
+                    }
+                    i = i + 1;
                 }
-                i = i + 1;
             }
 
             let result = {};
@@ -456,28 +470,42 @@ func __stdlib_init__() {
         },
 
         // any: Return first successful handle (by completion time)
-        // Note: Returns fastest successful, not necessarily first to succeed
         any: func(handles) {
-            let i = 0;
             let len = handles.length();
-
-            while (i < len) {
-                let dummy = handles[i].await;
-                i = i + 1;
+            if (len == 0) {
+                panic("All handles failed");
             }
 
             let best_index = -1;
-            let best_duration = 999999;
-
-            i = 0;
+            let best_value = null;
+            let best_duration = 0;
+            let checked = [];
+            let i = 0;
             while (i < len) {
-                if (!handles[i].failed) {
-                    if (best_index < 0 || handles[i].duration < best_duration) {
-                        best_index = i;
-                        best_duration = handles[i].duration;
-                    }
-                }
+                checked.push(false);
                 i = i + 1;
+            }
+            let remaining = len;
+
+            while (best_index < 0 && remaining > 0) {
+                __yield();
+                i = 0;
+                while (i < len) {
+                    if (!checked[i] && handles[i].ready) {
+                        checked[i] = true;
+                        remaining = remaining - 1;
+                        if (!handles[i].failed) {
+                            let val = handles[i].await;
+                            let d = handles[i].duration;
+                            if (best_index < 0 || d < best_duration) {
+                                best_index = i;
+                                best_value = val;
+                                best_duration = d;
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
             }
 
             if (best_index < 0) {
@@ -486,8 +514,8 @@ func __stdlib_init__() {
 
             let result = {};
             result.index = best_index;
-            result.value = handles[best_index].await;
-            result.duration = handles[best_index].duration;
+            result.value = best_value;
+            result.duration = best_duration;
             return result;
         },
 

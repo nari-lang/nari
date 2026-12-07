@@ -26,9 +26,19 @@ bool Parser::looks_like_arrow_function() {
         ++i;
     }
 
-    // check if next token after matching ) is =>
+    // check if next token after matching ) is => or -> ReturnType =>
     if (i < toks.size() && toks[i].kind == TokenKind::TK_FATARROW) {
         return true;
+    }
+    if (i < toks.size() && toks[i].kind == TokenKind::TK_ARROW) {
+        ++i;
+        while (i < toks.size() && toks[i].kind != TokenKind::TK_FATARROW && toks[i].kind != TokenKind::TK_SEMICOLON &&
+               toks[i].kind != TokenKind::TK_LBRACE && toks[i].kind != TokenKind::TK_EOF) {
+            ++i;
+        }
+        if (i < toks.size() && toks[i].kind == TokenKind::TK_FATARROW) {
+            return true;
+        }
     }
 
     return false;
@@ -50,99 +60,17 @@ ExprPtr Parser::parse_function_expression() {
     func_expr->col = funcTok.col;
     func_expr->filename = funcTok.filename.empty() ? current_filename : funcTok.filename;
 
-    // parse parameters
-    if (!expect(TokenKind::TK_LPAREN, "function params start '('")) {
-        return {};
-    }
-    bool seen_rest = false;
-    if (peek().kind != TokenKind::TK_RPAREN) {
-        while (true) {
-            bool is_rest = false;
-            if (peek().kind == TokenKind::TK_ELLIPSIS) {
-                if (seen_rest) {
-                    error_and_exit("Only one rest parameter is allowed");
-                    return {};
-                }
-                seen_rest = true;
-                is_rest = true;
-                next(); // consume '...'
-            }
-
-            const Token &p = peek();
-            if (p.kind != TokenKind::TK_IDENT) {
-                error_and_exit("Expected parameter name");
-                return {};
-            }
-            std::string pname = next().text;
-
-            // parse optional type annotation: name: type or name: type[]
-            nari::TypeAnnotationPtr param_type = nullptr;
-            if (peek().kind == TokenKind::TK_COLON) {
-                next(); // consume ':'
-                if (peek().kind != TokenKind::TK_IDENT) {
-                    error_and_exit("Expected type name after ':'");
-                    return {};
-                }
-                std::string type_name = next().text;
-                bool is_array = false;
-                // Check for array syntax: type[]
-                if (peek().kind == TokenKind::TK_LBRACKET && peek(1).kind == TokenKind::TK_RBRACKET) {
-                    next(); // consume '['
-                    next(); // consume ']'
-                    is_array = true;
-                }
-                param_type = std::make_unique<nari::TypeAnnotation>(type_name, is_array);
-            }
-
-            ExprPtr default_value = nullptr;
-            if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                next(); // consume '='
-                default_value = parse_expression();
-                if (recover_failed_) {
-                    return {};
-                }
-            } else if (is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                error_and_exit("Rest parameter cannot have a default value");
-                return {};
-            }
-
-            func_expr->params.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type));
-
-            if (is_rest) {
-                if (peek().kind == TokenKind::TK_COMMA) {
-                    error_and_exit("Rest parameter must be last");
-                    return {};
-                }
-                break;
-            }
-
-            if (peek().kind == TokenKind::TK_COMMA) {
-                next();
-            } else {
-                break;
-            }
-        }
-    }
-    if (!expect(TokenKind::TK_RPAREN, "function params end ')'")) {
+    if (!parse_parameter_list(func_expr->params, "function params start '('", "function params end ')'")) {
         return {};
     }
 
-    // parse optional return type: -> type or -> type[]
+    // parse optional return type: -> type, -> type<T>, -> type[]
     if (peek().kind == TokenKind::TK_ARROW) {
         next(); // consume '->'
-        if (peek().kind != TokenKind::TK_IDENT) {
-            error_and_exit("Expected return type after '->'");
+        func_expr->return_type = parse_type_annotation();
+        if (recover_failed_) {
             return {};
         }
-        std::string return_type_name = next().text;
-        bool is_array = false;
-        // Check for array syntax: type[]
-        if (peek().kind == TokenKind::TK_LBRACKET && peek(1).kind == TokenKind::TK_RBRACKET) {
-            next(); // consume '['
-            next(); // consume ']'
-            is_array = true;
-        }
-        func_expr->return_type = std::make_unique<nari::TypeAnnotation>(return_type_name, is_array);
     }
 
     func_expr->body = parse_block();
@@ -188,81 +116,15 @@ ExprPtr Parser::parse_arrow_function_expression() {
     func_expr->col = parenTok.col;
     func_expr->filename = parenTok.filename.empty() ? current_filename : parenTok.filename;
 
-    // Parse parameters
-    if (!expect(TokenKind::TK_LPAREN, "arrow function params start '('")) {
+    if (!parse_parameter_list(func_expr->params, "arrow function params start '('", "arrow function params end ')'")) {
         return {};
     }
-    bool seen_rest = false;
-    if (peek().kind != TokenKind::TK_RPAREN) {
-        while (true) {
-            bool is_rest = false;
-            if (peek().kind == TokenKind::TK_ELLIPSIS) {
-                if (seen_rest) {
-                    error_and_exit("Only one rest parameter is allowed");
-                    return {};
-                }
-                seen_rest = true;
-                is_rest = true;
-                next(); // consume '...'
-            }
-
-            const Token &p = peek();
-            if (p.kind != TokenKind::TK_IDENT) {
-                error_and_exit("Expected parameter name");
-                return {};
-            }
-            std::string pname = next().text;
-
-            // Parse optional type annotation: name: type or name: type[]
-            nari::TypeAnnotationPtr param_type = nullptr;
-            if (peek().kind == TokenKind::TK_COLON) {
-                next(); // consume ':'
-                if (peek().kind != TokenKind::TK_IDENT) {
-                    error_and_exit("Expected type name after ':'");
-                    return {};
-                }
-                std::string type_name = next().text;
-                bool is_array = false;
-                // Check for array syntax: type[]
-                if (peek().kind == TokenKind::TK_LBRACKET && peek(1).kind == TokenKind::TK_RBRACKET) {
-                    next(); // consume '['
-                    next(); // consume ']'
-                    is_array = true;
-                }
-                param_type = std::make_unique<nari::TypeAnnotation>(type_name, is_array);
-            }
-
-            ExprPtr default_value = nullptr;
-            if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                next(); // consume '='
-                default_value = parse_expression();
-                if (recover_failed_) {
-                    return {};
-                }
-            } else if (is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                error_and_exit("Rest parameter cannot have a default value");
-                return {};
-            }
-
-            func_expr->params.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type));
-
-            if (is_rest) {
-                if (peek().kind == TokenKind::TK_COMMA) {
-                    error_and_exit("Rest parameter must be last");
-                    return {};
-                }
-                break;
-            }
-
-            if (peek().kind == TokenKind::TK_COMMA) {
-                next();
-            } else {
-                break;
-            }
+    if (peek().kind == TokenKind::TK_ARROW) {
+        next(); // consume '->'
+        func_expr->return_type = parse_type_annotation();
+        if (recover_failed_) {
+            return {};
         }
-    }
-    if (!expect(TokenKind::TK_RPAREN, "arrow function params end ')'")) {
-        return {};
     }
     if (!expect(TokenKind::TK_FATARROW, "'=>' in arrow function")) {
         return {};
@@ -852,7 +714,6 @@ nari::PatternPtr Parser::parse_pattern() {
 
     error_and_exit("Expected pattern");
     return {};
-    return nullptr;
 }
 
 // parse match expression itself: match value { pattern => expr, ... }
@@ -984,6 +845,7 @@ ExprPtr Parser::parse_primary() {
             auto b = std::make_unique<nari::BoolExpr>(true);
             b->line = tok.line;
             b->col = tok.col;
+            b->filename = tok.filename.empty() ? current_filename : tok.filename;
             next();
             return b;
         }
@@ -991,6 +853,7 @@ ExprPtr Parser::parse_primary() {
             auto b = std::make_unique<nari::BoolExpr>(false);
             b->line = tok.line;
             b->col = tok.col;
+            b->filename = tok.filename.empty() ? current_filename : tok.filename;
             next();
             return b;
         }
@@ -998,6 +861,7 @@ ExprPtr Parser::parse_primary() {
             auto n = std::make_unique<nari::NullExpr>();
             n->line = tok.line;
             n->col = tok.col;
+            n->filename = tok.filename.empty() ? current_filename : tok.filename;
             next();
             return n;
         }
@@ -1227,7 +1091,6 @@ ExprPtr Parser::parse_primary() {
     } else {
         error_and_exit("Unexpected primary token '" + token_desc(tok) + "'");
         return {};
-        return nullptr;
     }
 }
 
