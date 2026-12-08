@@ -834,26 +834,28 @@ struct JsonOutBuf {
     NARI_ALWAYS_INLINE void put_int(int64_t v) {
         ensure(24);
         if (NARI_LIKELY(v >= 0 && v < 1000000)) {
-            static constexpr char kDigits200[201] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-                                                    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-                                                    "8081828384858687888990919293949596979899";
+            static constexpr char digits200[201] = 
+                "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                "8081828384858687888990919293949596979899";
+            
             uint32_t u = static_cast<uint32_t>(v);
             if (u < 10) {
                 *cur++ = static_cast<char>('0' + u);
             } else if (u < 100) {
-                std::memcpy(cur, kDigits200 + u * 2, 2);
+                std::memcpy(cur, digits200 + u * 2, 2);
                 cur += 2;
             } else if (u < 1000) {
                 uint32_t q = u / 100;
                 uint32_t r = u - q * 100;
                 *cur++ = static_cast<char>('0' + q);
-                std::memcpy(cur, kDigits200 + r * 2, 2);
+                std::memcpy(cur, digits200 + r * 2, 2);
                 cur += 2;
             } else if (u < 10000) {
                 uint32_t q = u / 100;
                 uint32_t r = u - q * 100;
-                std::memcpy(cur, kDigits200 + q * 2, 2);
-                std::memcpy(cur + 2, kDigits200 + r * 2, 2);
+                std::memcpy(cur, digits200 + q * 2, 2);
+                std::memcpy(cur + 2, digits200 + r * 2, 2);
                 cur += 4;
             } else if (u < 100000) {
                 uint32_t q1 = u / 10000;
@@ -861,17 +863,17 @@ struct JsonOutBuf {
                 uint32_t q2 = r1 / 100;
                 uint32_t r2 = r1 - q2 * 100;
                 *cur++ = static_cast<char>('0' + q1);
-                std::memcpy(cur, kDigits200 + q2 * 2, 2);
-                std::memcpy(cur + 2, kDigits200 + r2 * 2, 2);
+                std::memcpy(cur, digits200 + q2 * 2, 2);
+                std::memcpy(cur + 2, digits200 + r2 * 2, 2);
                 cur += 4;
             } else {
                 uint32_t q1 = u / 10000;
                 uint32_t r1 = u - q1 * 10000;
                 uint32_t q2 = r1 / 100;
                 uint32_t r2 = r1 - q2 * 100;
-                std::memcpy(cur, kDigits200 + q1 * 2, 2);
-                std::memcpy(cur + 2, kDigits200 + q2 * 2, 2);
-                std::memcpy(cur + 4, kDigits200 + r2 * 2, 2);
+                std::memcpy(cur, digits200 + q1 * 2, 2);
+                std::memcpy(cur + 2, digits200 + q2 * 2, 2);
+                std::memcpy(cur + 4, digits200 + r2 * 2, 2);
                 cur += 6;
             }
             return;
