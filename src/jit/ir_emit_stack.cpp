@@ -205,6 +205,7 @@ void AsmJITMethodCompiler::emit_ir_store_c_slot(IrEmitContext &ctx, uint32_t con
     call_u32(ctx, reinterpret_cast<const void *>(jit_load_const), const_idx);
     call_u32(ctx, reinterpret_cast<const void *>(jit_store_var), slot);
     call0(ctx, reinterpret_cast<const void *>(jit_pop));
+    ctx.slot_cache.invalidate(slot);
 }
 
 void AsmJITMethodCompiler::emit_ir_copy_slot(IrEmitContext &ctx, uint32_t src, uint32_t dst) {
@@ -306,6 +307,11 @@ void AsmJITMethodCompiler::emit_ir_store_cached_capture(IrEmitContext &ctx, int6
 }
 
 void AsmJITMethodCompiler::emit_ir_load_global(IrEmitContext &ctx, uint32_t name_idx) {
+    auto cit = this->global_const_ints.find(name_idx);
+    if (cit != this->global_const_ints.end()) {
+        emit_ir_iconst(ctx, cit->second);
+        return;
+    }
     auto &cc = ctx.cc;
     auto &cmp_scratch = ctx.cmp_scratch;
     auto &fc = ctx.fc;
@@ -328,7 +334,7 @@ void AsmJITMethodCompiler::emit_ir_load_global(IrEmitContext &ctx, uint32_t name
     arch::load(cc, vfin, arch::ptr(vm_reg, static_cast<int>(VMGlobalCacheValidFinishOff)));
     arch::add_imm(cc, vaddr, static_cast<int64_t>(name_idx));
     cc.cmp(vaddr, vfin);
-    arch::jcc(cc, arch::CC::kFGE, slow);
+    arch::jcc(cc, arch::CC::kUGE, slow);
 
     // global_cache_valid[name_idx] != 0
     arch::Gp valid = cmp_scratch; // vfin is dead here; vaddr is a distinct reg
@@ -369,13 +375,16 @@ void AsmJITMethodCompiler::emit_ir_load_global(IrEmitContext &ctx, uint32_t name
     fc.push_deferred(raw);
 }
 
-void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx) {
+void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx, const void *slow_helper) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &vm_reg = ctx.vm_reg;
+    if (!slow_helper) {
+        slow_helper = reinterpret_cast<const void *>(jit_js_get_prop_static);
+    }
     static const bool disabled = std::getenv("NARI_DISABLE_JS_GET_PROP_STATIC") != nullptr;
     if (disabled) {
-        call_u32(ctx, reinterpret_cast<const void *>(jit_js_get_prop_static), name_idx);
+        call_u32(ctx, slow_helper, name_idx);
         return;
     }
 
@@ -395,8 +404,10 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
     arch::jcc(cc, arch::CC::kNE, slow);
 
     arch::zero_extend_48(cc, raw);
+    const bool allow_class_ic = (slow_helper == reinterpret_cast<const void *>(jit_get_property));
+    Label class_check = cc.new_label();
     arch::cmp_mem8_imm(cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Object)));
-    arch::jcc(cc, arch::CC::kNE, slow);
+    arch::jcc(cc, arch::CC::kNE, allow_class_ic ? class_check : slow);
 
     arch::Gp shape = cc.new_gp64("ir_jsgp_shape");
     arch::load(cc, shape, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, shape))));
@@ -436,8 +447,162 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
     arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), raw);
     arch::jmp(cc, done);
 
+    if (allow_class_ic) {
+        cc.bind(class_check);
+        if (name_idx < ctx.chunk.strings.size() && ctx.chunk.strings[name_idx] == "length") {
+            Label not_arr = cc.new_label();
+            arch::cmp_mem8_imm(
+                cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Array))
+            );
+            arch::jcc(cc, arch::CC::kNE, not_arr);
+            arch::Gp alen = cc.new_gp64("ir_jsgp_alen");
+            arch::Gp astart = cc.new_gp64("ir_jsgp_ast");
+            arch::load(cc, alen, arch::ptr(raw, static_cast<int>(ArrayVecFinishOff)));
+            arch::load(cc, astart, arch::ptr(raw, static_cast<int>(ArrayVecStartOff)));
+            arch::sub2(cc, alen, astart);
+            arch::shr(cc, alen, 3);
+            arch::Gp itag = cc.new_gp64("ir_jsgp_ait");
+            arch::nanbox_encode_int(cc, alen, itag);
+            arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), alen);
+            arch::jmp(cc, done);
+            cc.bind(not_arr);
+        }
+        arch::cmp_mem8_imm(
+            cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
+        );
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::Gp cic = cc.new_gp64("ir_cget_ic");
+        arch::load(cc, cic, arch::ptr(vm_reg, static_cast<int>(VMClassPropICDataOff)));
+        arch::test_zero(cc, cic);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::add_imm(cc, cic, static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC)));
+        arch::Gp lay = cc.new_gp64("ir_cget_lay");
+        arch::load(cc, lay, arch::ptr(raw, static_cast<int>(ClassInstanceLayoutOff)));
+        arch::test_zero(cc, lay);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        Label c_hit0 = cc.new_label();
+        Label c_load = cc.new_label();
+        arch::Gp cslot = cc.new_gp64("ir_cget_slot");
+        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, layout0))));
+        arch::jcc(cc, arch::CC::kEQ, c_hit0);
+        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, layout1))));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, priv1))), Imm(0));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::load32_zx_mem(cc, cslot, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, slot1))));
+        arch::jmp(cc, c_load);
+
+        cc.bind(c_hit0);
+        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, priv0))), Imm(0));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::load32_zx_mem(cc, cslot, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, slot0))));
+
+        cc.bind(c_load);
+        arch::Gp fbase = cc.new_gp64("ir_cget_fb");
+        arch::load(cc, fbase, arch::ptr(raw, static_cast<int>(ClassInstanceFieldsStartOff)));
+        arch::Gp fval = cc.new_gp64("ir_cget_fv");
+        arch::load(cc, fval, arch::ptr_indexed8(fbase, cslot));
+        arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), fval);
+        arch::jmp(cc, done);
+    }
+
     cc.bind(slow);
-    call_u32(ctx, reinterpret_cast<const void *>(jit_js_get_prop_static), name_idx);
+    call_u32(ctx, slow_helper, name_idx);
+    fc.merge_slow_path();
+    cc.bind(done);
+}
+
+void AsmJITMethodCompiler::emit_ir_store_property(IrEmitContext &ctx, uint32_t name_idx) {
+    auto &cc = ctx.cc;
+    auto &fc = ctx.fc;
+    auto &vm_reg = ctx.vm_reg;
+
+    Label slow = cc.new_label();
+    Label done = cc.new_label();
+    arch::Gp endp = fc.get();
+    arch::Gp obj = cc.new_gp64("ir_sp_obj");
+    arch::load(cc, obj, arch::ptr(endp, static_cast<int>(-2 * ValSize)));
+    arch::Gp otag = cc.new_gp64("ir_sp_tag");
+    arch::mov_reg(cc, otag, obj);
+    arch::shr(cc, otag, 48);
+    arch::cmp_imm(cc, otag.r32(), Imm(static_cast<int>(tag._heap)));
+    arch::jcc(cc, arch::CC::kNE, slow);
+
+    arch::zero_extend_48(cc, obj);
+    arch::cmp_mem8_imm(
+        cc, arch::ptr8(obj, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
+    );
+    arch::jcc(cc, arch::CC::kNE, slow);
+
+    arch::Gp cic = cc.new_gp64("ir_sp_ic");
+    arch::load(cc, cic, arch::ptr(vm_reg, static_cast<int>(VMClassPropICDataOff)));
+    arch::test_zero(cc, cic);
+    arch::jcc(cc, arch::CC::kEQ, slow);
+    arch::add_imm(cc, cic, static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC)));
+
+    arch::Gp lay = cc.new_gp64("ir_sp_lay");
+    arch::load(cc, lay, arch::ptr(obj, static_cast<int>(ClassInstanceLayoutOff)));
+    arch::test_zero(cc, lay);
+    arch::jcc(cc, arch::CC::kEQ, slow);
+
+    Label hit0 = cc.new_label();
+    Label do_store = cc.new_label();
+    arch::Gp cslot = cc.new_gp64("ir_sp_slot");
+    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, layout0))));
+    arch::jcc(cc, arch::CC::kEQ, hit0);
+    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, layout1))));
+    arch::jcc(cc, arch::CC::kNE, slow);
+    arch::load32_zx_mem(cc, cslot, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, slot1))));
+    arch::jmp(cc, do_store);
+
+    cc.bind(hit0);
+    arch::load32_zx_mem(cc, cslot, arch::ptr(cic, static_cast<int>(NARI_JIT_OFF(VM::ClassPropIC, slot0))));
+
+    cc.bind(do_store);
+    arch::Gp val = cc.new_gp64("ir_sp_val");
+    arch::load(cc, val, arch::ptr(endp, static_cast<int>(-ValSize)));
+    arch::Gp fbase = cc.new_gp64("ir_sp_fb");
+    arch::load(cc, fbase, arch::ptr(obj, static_cast<int>(ClassInstanceFieldsStartOff)));
+    arch::store(cc, arch::ptr_indexed8(fbase, cslot), val);
+    arch::store(cc, arch::ptr(endp, static_cast<int>(-2 * ValSize)), val);
+    arch::sub_imm(cc, endp, static_cast<int>(ValSize));
+    fc.set(endp);
+    arch::jmp(cc, done);
+
+    cc.bind(slow);
+    call_u32(ctx, reinterpret_cast<const void *>(jit_set_property), name_idx);
+    fc.merge_slow_path();
+    cc.bind(done);
+}
+
+void AsmJITMethodCompiler::emit_ir_load_this(IrEmitContext &ctx) {
+    auto &cc = ctx.cc;
+    auto &fc = ctx.fc;
+    auto &vm_reg = ctx.vm_reg;
+
+    Label slow = cc.new_label();
+    Label done = cc.new_label();
+    arch::Gp endp = fc.get();
+    arch::Gp scap = cc.new_gp64("ir_lt_cap");
+    arch::load(cc, scap, arch::ptr(vm_reg, static_cast<int>(VMStackCapacityOff)));
+    arch::cmp_jcc(cc, endp, scap, arch::CC::kUGE, slow);
+
+    arch::Gp ff = cc.new_gp64("ir_lt_ff");
+    arch::load(cc, ff, arch::ptr(vm_reg, static_cast<int>(FramesFinishOff)));
+    arch::Gp recv = cc.new_gp64("ir_lt_recv");
+    arch::load(cc, recv, arch::ptr(ff, static_cast<int>(-static_cast<int64_t>(FrameSize) + FrameReceiverOff)));
+    arch::Gp none = cc.new_gp64("ir_lt_none");
+    cc.mov(none, Imm(static_cast<uint64_t>(Value::none().raw_bits())));
+    cc.cmp(recv, none);
+    arch::jcc(cc, arch::CC::kEQ, slow);
+
+    arch::store(cc, arch::ptr(endp), recv);
+    arch::add_imm(cc, endp, static_cast<int>(ValSize));
+    fc.set(endp);
+    arch::jmp(cc, done);
+
+    cc.bind(slow);
+    call0(ctx, reinterpret_cast<const void *>(jit_load_this));
     fc.merge_slow_path();
     cc.bind(done);
 }
@@ -518,6 +683,10 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         call0(ctx, reinterpret_cast<const void *>(jit_method_char_code_at));
     } else if (method_idx < chunk.strings.size() && chunk.strings[method_idx] == "starts_with" && argc == 1) {
         call0(ctx, reinterpret_cast<const void *>(jit_method_starts_with));
+    } else if (method_idx < chunk.strings.size() && chunk.strings[method_idx] == "split" && argc == 1) {
+        call0(ctx, reinterpret_cast<const void *>(jit_method_split));
+    } else if (method_idx < chunk.strings.size() && chunk.strings[method_idx] == "has_key" && argc == 1) {
+        call0(ctx, reinterpret_cast<const void *>(jit_method_has_key));
     } else if (method_idx < chunk.strings.size() && chunk.strings[method_idx] == "substr" && argc <= 2) {
         call_u32(ctx, reinterpret_cast<const void *>(jit_method_substr), argc);
     } else if (method_idx < chunk.strings.size() && chunk.strings[method_idx] == "push" && argc == 1) {
@@ -562,6 +731,209 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         arch::store(cc, arch::ptr(endp, static_cast<int>((-2 * ValSize))), none);
         arch::sub_imm(cc, endp, static_cast<int>(ValSize));
         fc.set(endp);
+        arch::jmp(cc, done);
+
+        cc.bind(slow);
+        call_u32_u32(ctx, reinterpret_cast<const void *>(jit_call_method), method_idx, argc);
+        fc.merge_slow_path();
+        cc.bind(done);
+    } else if (argc == 0 && method_idx < ctx.chunk.strings.size() && ctx.chunk.strings[method_idx] == "unwrap") {
+        // Inline Result Ok.unwrap() fast path: replace receiver on stack with lazy_payload.
+        Label slow = cc.new_label();
+        Label done = cc.new_label();
+        arch::Gp endp = fc.get();
+        arch::Gp recv = cc.new_gp64("ir_unw_recv");
+        arch::load(cc, recv, arch::ptr(endp, static_cast<int>(-ValSize)));
+        arch::Gp utag = cc.new_gp64("ir_unw_tag");
+        arch::mov_reg(cc, utag, recv);
+        arch::shr(cc, utag, 48);
+        arch::cmp_imm(cc, utag.r32(), Imm(static_cast<int>(tag._heap)));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::Gp ptr = cc.new_gp64("ir_unw_ptr");
+        arch::mov_reg(cc, ptr, recv);
+        arch::zero_extend_48(cc, ptr);
+        arch::cmp_mem8_imm(
+            cc, arch::ptr8(ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Object))
+        );
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::cmp_mem8_imm(cc, arch::ptr8(ptr, static_cast<int>(ObjDictModeOff)), Imm(0));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::Gp ex = cc.new_gp64("ir_unw_ex");
+        arch::load(cc, ex, arch::ptr(ptr, static_cast<int>(ObjExtrasOff)));
+        arch::test_zero(cc, ex);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::Gp inv = cc.new_gp64("ir_unw_inv");
+        arch::load(cc, inv, arch::ptr(ex, static_cast<int>(ObjExtrasLazyInvOff)));
+        arch::Gp exp_inv = cc.new_gp64("ir_unw_einv");
+        cc.mov(exp_inv, Imm(reinterpret_cast<int64_t>(ScriptRuntime::jit_result_method_invoker())));
+        cc.cmp(inv, exp_inv);
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::Gp ctx_p = cc.new_gp64("ir_unw_ctx");
+        arch::load(cc, ctx_p, arch::ptr(ex, static_cast<int>(ObjExtrasLazyCtxOff)));
+        arch::Gp umask = cc.new_gp64("ir_unw_um");
+        arch::load(cc, umask, arch::ptr(ctx_p, 0));
+        arch::Gp lmask = cc.new_gp64("ir_unw_lm");
+        arch::load(cc, lmask, arch::ptr(ptr, static_cast<int>(ObjLazyMaskOff)));
+        cc.test(lmask, umask);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::Gp val = cc.new_gp64("ir_unw_val");
+        arch::load(cc, val, arch::ptr(ex, static_cast<int>(ObjExtrasLazyPayloadOff)));
+        arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), val);
+        arch::jmp(cc, done);
+
+        cc.bind(slow);
+        call_u32_u32(ctx, reinterpret_cast<const void *>(jit_call_method), method_idx, argc);
+        fc.merge_slow_path();
+        cc.bind(done);
+    } else if (argc <= 4) {
+        // Inline 2-way ClassMethodIC direct native call for ClassInstance receivers.
+        auto &vm_reg = ctx.vm_reg;
+        auto &vm_arg_scratch = ctx.vm_arg_scratch;
+        Label slow = cc.new_label();
+        Label done = cc.new_label();
+        arch::Gp endp = fc.get();
+        const int obj_off = static_cast<int>(-static_cast<int64_t>(argc + 1) * ValSize);
+        arch::Gp obj = cc.new_gp64("ir_cm_obj");
+        arch::load(cc, obj, arch::ptr(endp, obj_off));
+        arch::Gp tmp = cc.new_gp64("ir_cm_tmp");
+        arch::mov_reg(cc, tmp, obj);
+        arch::shr(cc, tmp, 48);
+        arch::cmp_imm(cc, tmp.r32(), Imm(static_cast<int>(tag._heap)));
+        arch::jcc(cc, arch::CC::kNE, slow);
+
+        arch::Gp inst = cc.new_gp64("ir_cm_inst");
+        arch::mov_reg(cc, inst, obj);
+        arch::zero_extend_48(cc, inst);
+        arch::cmp_mem8_imm(
+            cc, arch::ptr8(inst, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
+        );
+        arch::jcc(cc, arch::CC::kNE, slow);
+
+        arch::Gp ic = cc.new_gp64("ir_cm_ic");
+        arch::load(cc, ic, arch::ptr(vm_reg, static_cast<int>(VMClassMethodICDataOff)));
+        arch::test_zero(cc, ic);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::add_imm(cc, ic, static_cast<int64_t>(method_idx) * static_cast<int64_t>(sizeof(VM::ClassMethodIC)));
+
+        arch::Gp lay = cc.new_gp64("ir_cm_lay");
+        arch::load(cc, lay, arch::ptr(inst, static_cast<int>(ClassInstanceLayoutOff)));
+        arch::test_zero(cc, lay);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+
+        Label hit0 = cc.new_label();
+        Label invoke_cm = cc.new_label();
+        arch::Gp callee = cc.new_gp64("ir_cm_fn");
+        arch::Gp meta = cc.new_gp64("ir_cm_meta");
+        arch::Gp locals = cc.new_gp64("ir_cm_loc");
+        arch::cmp_mem(cc, lay, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, layout0))));
+        arch::jcc(cc, arch::CC::kEQ, hit0);
+        arch::cmp_mem(cc, lay, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, layout1))));
+        arch::jcc(cc, arch::CC::kNE, slow);
+        arch::cmp_mem8_imm(cc, arch::ptr8(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, fast1))), Imm(0));
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::load(cc, callee, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, compiled1))));
+        arch::test_zero(cc, callee);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::load(cc, meta, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, meta1))));
+        arch::load32_zx_mem(cc, locals, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, locals1))));
+        arch::jmp(cc, invoke_cm);
+
+        cc.bind(hit0);
+        arch::cmp_mem8_imm(cc, arch::ptr8(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, fast0))), Imm(0));
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::load(cc, callee, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, compiled0))));
+        arch::test_zero(cc, callee);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::load(cc, meta, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, meta0))));
+        arch::load32_zx_mem(cc, locals, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(VM::ClassMethodIC, locals0))));
+
+        cc.bind(invoke_cm);
+        // Bail if callee expects fewer slots than argc (rare extra-arg truncation).
+        if (argc > 0) {
+            arch::cmp_imm(cc, locals, Imm(static_cast<int>(argc)));
+            arch::jcc(cc, arch::CC::kULT, slow);
+        }
+        // Frame headroom & call depth check.
+        arch::Gp ff = cc.new_gp64("ir_cm_ff");
+        arch::Gp fcap = cc.new_gp64("ir_cm_fcap");
+        arch::load(cc, ff, arch::ptr(vm_reg, static_cast<int>(FramesFinishOff)));
+        arch::load(cc, fcap, arch::ptr(vm_reg, static_cast<int>(VMFramesCapacityOff)));
+        arch::sub2(cc, fcap, ff);
+        arch::cmp_imm(cc, fcap, Imm(static_cast<int>(FrameSize)));
+        arch::jcc(cc, arch::CC::kULT, slow);
+        arch::Gp fbegin = cc.new_gp64("ir_cm_fbeg");
+        arch::load(cc, fbegin, arch::ptr(vm_reg, static_cast<int>(FramesStartOff)));
+        arch::add_imm(cc, fbegin, static_cast<int64_t>(MAX_CALL_DEPTH) * FrameSize);
+        cc.cmp(ff, fbegin);
+        arch::jcc(cc, arch::CC::kUGE, slow);
+
+        // Verify reused frame slot owns no C++ objects (single OR-chain branch).
+        arch::load(cc, tmp, arch::ptr(ff, static_cast<int>(FrameCapturesOff)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameCapturesOff + 8)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff + 8)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameOpenUpvalOff)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff)));
+        arch::or_mem(cc, tmp, arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff + 8)));
+        arch::test_zero(cc, tmp);
+        arch::jcc(cc, arch::CC::kNE, slow);
+
+        // Value-stack headroom: base_ptr = endp + obj_off; nf = base_ptr + locals * 8.
+        arch::Gp base_ptr = cc.new_gp64("ir_cm_base");
+        arch::lea(cc, base_ptr, endp, obj_off);
+        arch::Gp nf = cc.new_gp64("ir_cm_nf");
+        arch::mov_reg(cc, nf, locals);
+        arch::shl(cc, nf, nf, 3);
+        arch::add_reg(cc, nf, base_ptr);
+        arch::Gp scap = cc.new_gp64("ir_cm_scap");
+        arch::load(cc, scap, arch::ptr(vm_reg, static_cast<int>(VMStackCapacityOff)));
+        cc.cmp(nf, scap);
+        arch::jcc(cc, arch::CC::kUGT, slow);
+
+        // Shift args down over receiver slot.
+        for (uint32_t i = 0; i < argc; i++) {
+            const int src_off = (static_cast<int>(i) - static_cast<int>(argc)) * static_cast<int>(ValSize);
+            arch::load(cc, tmp, arch::ptr(endp, src_off));
+            arch::store(cc, arch::ptr(base_ptr, static_cast<int>(i) * static_cast<int>(ValSize)), tmp);
+        }
+
+        // None-fill any non-parameter locals [argc..locals).
+        arch::Gp none = cc.new_gp64("ir_cm_none");
+        cc.mov(none, Imm(static_cast<uint64_t>(Value::none().raw_bits())));
+        arch::Gp fill_p = cc.new_gp64("ir_cm_fp");
+        arch::lea(cc, fill_p, base_ptr, static_cast<int64_t>(argc) * static_cast<int64_t>(ValSize));
+        Label fill_loop = cc.new_label();
+        Label fill_done = cc.new_label();
+        cc.bind(fill_loop);
+        cc.cmp(fill_p, nf);
+        arch::jcc(cc, arch::CC::kUGE, fill_done);
+        arch::store(cc, arch::ptr(fill_p), none);
+        arch::add_imm(cc, fill_p, static_cast<int>(ValSize));
+        arch::jmp(cc, fill_loop);
+        cc.bind(fill_done);
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMStackFinishOff)), nf);
+
+        // Publish CallFrame with receiver = obj.
+        arch::Gp sbi = cc.new_gp64("ir_cm_sbi");
+        arch::mov_reg(cc, sbi, base_ptr);
+        arch::sub_mem(cc, sbi, arch::ptr(vm_reg, static_cast<int>(VMStackStartOff)));
+        arch::shr(cc, sbi, 3);
+        arch::Gp ip = cc.new_gp64("ir_cm_ip");
+        arch::load(cc, ip, arch::ptr(meta, static_cast<int>(NARI_JIT_OFF(bytecode::FunctionMeta, code.storage_begin))));
+        arch::store(cc, arch::ptr(ff, static_cast<int>(FrameFunctionOff)), meta);
+        arch::store(cc, arch::ptr(ff, static_cast<int>(FrameIpOff)), ip);
+        arch::store(cc, arch::ptr(ff, static_cast<int>(SlotBaseOff)), sbi);
+        arch::store(cc, arch::ptr(ff, static_cast<int>(FrameClosureRootOff)), none);
+        arch::store(cc, arch::ptr(ff, static_cast<int>(FrameReceiverOff)), obj);
+        arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueIdxOff)), Imm(UINT16_MAX));
+        arch::add_imm(cc, ff, static_cast<int>(FrameSize));
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(FramesFinishOff)), ff);
+
+        fc.invalidate();
+        InvokeNode *inv;
+        (void)vm_arg0(ctx);
+        cc.invoke(Out(inv), callee, FuncSignature::build<void, void *>());
+        inv->set_arg(0, vm_arg_scratch);
         arch::jmp(cc, done);
 
         cc.bind(slow);
@@ -818,7 +1190,7 @@ void AsmJITMethodCompiler::emit_int_mul(IrEmitContext &ctx, bool skip_lhs_tag_ch
     cc.bind(done);
 }
 
-void AsmJITMethodCompiler::emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_check, bool skip_rhs_tag_check) {
+void AsmJITMethodCompiler::emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_check, bool skip_rhs_tag_check, int64_t const_rhs) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     Label slow = cc.new_label();
@@ -837,21 +1209,22 @@ void AsmJITMethodCompiler::emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_ch
         arch::jcc(cc, arch::CC::kNE, slow);
     }
 
-    arch::Gp rhs = cc.new_gp64("imod_rhs");
     arch::Gp lhs = cc.new_gp64("imod_lhs");
-    arch::load(cc, rhs, arch::ptr(endp, static_cast<int>((-ValSize))));
-    arch::sign_extend_48(cc, rhs);
     arch::load(cc, lhs, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
     arch::sign_extend_48(cc, lhs);
-    arch::test_zero(cc, rhs);
-    arch::jcc(cc, arch::CC::kEQ, slow);
-    arch::cmp_imm(cc, rhs, Imm(-1));
-    arch::jcc(cc, arch::CC::kEQ, slow);
-
     arch::Gp hi = cc.new_gp64("imod_hi");
-    cc.mov(hi, lhs);
-    arch::sar(cc, hi, 63);
-    arch::smod_only(cc, hi, lhs, rhs);
+    if (const_rhs >= 2 && const_rhs <= INT32_MAX) {
+        arch::smod_const(cc, hi, lhs, const_rhs);
+    } else {
+        arch::Gp rhs = cc.new_gp64("imod_rhs");
+        arch::load(cc, rhs, arch::ptr(endp, static_cast<int>((-ValSize))));
+        arch::sign_extend_48(cc, rhs);
+        arch::test_zero(cc, rhs);
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::cmp_imm(cc, rhs, Imm(-1));
+        arch::jcc(cc, arch::CC::kEQ, slow);
+        arch::smod_only(cc, hi, lhs, rhs);
+    }
     arch::Gp itag = cc.new_gp64("imod_itag");
     arch::nanbox_encode_int(cc, hi, itag);
     arch::store(cc, arch::ptr(endp, static_cast<int>((-2 * ValSize))), hi);

@@ -111,6 +111,8 @@ class AsmJITMethodCompiler : public MethodJITBase {
 
     uint32_t typeof_name_idx_ = UINT32_MAX;
     uint32_t js_to_number_name_idx_ = UINT32_MAX;
+    uint32_t to_number_name_idx_ = UINT32_MAX;
+    uint32_t substr_method_name_idx_ = UINT32_MAX;
 
     // Static callee->builtin specialization for OP_CALL inline fast paths.
     // Maps a global-name string index to the FunctionData::jit_native_kind of the
@@ -152,6 +154,12 @@ class AsmJITMethodCompiler : public MethodJITBase {
     bool lhs_int(IrEmitContext &ctx, const ir::Inst &in);
     bool rhs_int(IrEmitContext &ctx, const ir::Inst &in);
     RegTierResult compile_reg_tier(IrEmitContext &ctx);
+
+  public:
+    nari::bytecode::LeafMethodFn
+    compile_leaf_method_for_layout(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout);
+
+  private:
     void
     emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint = -1, const DirectCallee *dc = nullptr);
     void emit_direct_call_guarded(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, const DirectCallee &d);
@@ -169,7 +177,9 @@ class AsmJITMethodCompiler : public MethodJITBase {
     void emit_ir_load_cached_capture(IrEmitContext &ctx, int64_t capture_offset, const char *name);
     void emit_ir_store_cached_capture(IrEmitContext &ctx, int64_t capture_offset, const char *name);
     void emit_ir_load_global(IrEmitContext &ctx, uint32_t name_idx);
-    void emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx);
+    void emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx, const void *slow_helper = nullptr);
+    void emit_ir_store_property(IrEmitContext &ctx, uint32_t name_idx);
+    void emit_ir_load_this(IrEmitContext &ctx);
     void emit_ir_raw_const(IrEmitContext &ctx, uint64_t raw, const char *name);
     void emit_ir_fconst(IrEmitContext &ctx, double imm);
     void emit_ir_iconst(IrEmitContext &ctx, int64_t imm);
@@ -179,7 +189,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     void emit_ir_store_index(IrEmitContext &ctx, bool skip_arr_guard, bool skip_idx_guard);
     void emit_int_binop(IrEmitContext &ctx, ir::Op op, bool skip_lhs_tag_check = false, bool skip_rhs_tag_check = false);
     void emit_int_mul(IrEmitContext &ctx, bool skip_lhs_tag_check = false, bool skip_rhs_tag_check = false);
-    void emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_check = false, bool skip_rhs_tag_check = false);
+    void emit_int_mod(IrEmitContext &ctx, bool skip_lhs_tag_check = false, bool skip_rhs_tag_check = false, int64_t const_rhs = 0);
     void emit_int_cmp(IrEmitContext &ctx, ir::Op op, bool skip_lhs_tag_check = false, bool skip_rhs_tag_check = false);
     void emit_float_cmp(IrEmitContext &ctx, ir::Op op);
     void lower_body(IrEmitContext &ctx, const ir::Inst &in);

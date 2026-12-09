@@ -203,6 +203,7 @@ void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
     Label is_function = cc.new_label();
     Label is_regex = cc.new_label();
     Label is_handle = cc.new_label();
+    Label is_bytes = cc.new_label();
     Label slow = cc.new_label();
     Label store = cc.new_label();
     Label done = cc.new_label();
@@ -240,6 +241,8 @@ void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
     arch::jcc(cc, arch::CC::kEQ, is_regex);
     arch::cmp_imm(cc, tag.r32(), Imm(static_cast<int>(ValueTag::Handle)));
     arch::jcc(cc, arch::CC::kEQ, is_handle);
+    arch::cmp_imm(cc, tag.r32(), Imm(static_cast<int>(ValueTag::Bytes)));
+    arch::jcc(cc, arch::CC::kEQ, is_bytes);
     arch::cmp_imm(cc, tag.r32(), Imm(static_cast<int>(ValueTag::ClassInstance)));
     arch::jcc(cc, arch::CC::kEQ, slow);
     arch::jmp(cc, is_none);
@@ -260,6 +263,7 @@ void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
     load_typeof_value(is_function, ScriptRuntime::TY_FUNCTION);
     load_typeof_value(is_regex, ScriptRuntime::TY_REGEX);
     load_typeof_value(is_handle, ScriptRuntime::TY_HANDLE);
+    load_typeof_value(is_bytes, ScriptRuntime::TY_BYTES);
 
     cc.bind(store);
     arch::store(cc, arch::ptr(endp, static_cast<int>((-2 * ValSize))), result);
@@ -274,15 +278,12 @@ void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
 void AsmJITMethodCompiler::poll_shutdown(IrEmitContext &ctx) {
     auto &cc = ctx.cc;
     auto &shutdown_requested = ctx.shutdown_requested;
-    Label running = cc.new_label();
     arch::Gp flag_addr = cc.new_gp64("shutdown_addr");
     arch::Gp requested = cc.new_gp64("shutdown_requested");
     cc.mov(flag_addr, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&Runtime::g_shutdown_requested))));
     arch::load8_zx(cc, requested, arch::ptr8(flag_addr));
     arch::test_zero(cc, requested);
-    arch::jcc(cc, arch::CC::kEQ, running);
-    arch::jmp(cc, shutdown_requested);
-    cc.bind(running);
+    arch::jcc(cc, arch::CC::kNE, shutdown_requested);
 }
 
 void AsmJITMethodCompiler::call_u32(IrEmitContext &ctx, const void *helper, uint32_t a) {
