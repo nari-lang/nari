@@ -54,6 +54,20 @@ naric script.nari -o script.naric
 nari script.naric
 ```
 
+On Linux x86-64, compile a script directly to a native executable with
+`naric --aot`:
+
+```bash
+naric --aot script.nari -o script
+./script
+```
+
+The executable links against the AOT runtime shared library installed next to
+`naric` (or `NARI_AOT_RUNTIME=` / `--runtime-lib`). 
+Fully native programs that do not reference runtime `eval()` link the smaller interpreter-free
+`libnari_aot_runtime_min.so`, but programs with interpreter fallbacks or `eval()` link `libnari_aot_runtime.so`. 
+Use `--verbose` or `NARI_AOT_REPORT=1` to list fallbacks and the selected runtime.
+
 ## Editor Support
 
 See [EDITOR_SUPPORT.md](EDITOR_SUPPORT.md) for information on the VSCode extension, `nari-lsp`, debugging, syntax highlighting, and other editor integration.

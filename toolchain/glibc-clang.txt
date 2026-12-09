@@ -4,6 +4,7 @@ cpp = 'clang++'
 ar = 'llvm-ar'
 strip = 'llvm-strip'
 pkg-config = 'pkg-config'
+cmake = 'cmake'
 
 [host_machine]
 system = 'linux'

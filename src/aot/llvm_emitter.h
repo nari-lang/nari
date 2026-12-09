@@ -1,6 +1,5 @@
 #pragma once
-// Emits LLVM IR (.ll) from Nari's optimized typed SSA IR for self-contained
-// AOT compilation via clang -O3 -flto=thin.
+// Emits LLVM IR for AOT compilation with clang.
 #ifndef DISABLE_JIT
 
 #include "bytecode/bytecode.h"
@@ -38,8 +37,7 @@ class LlvmModuleEmitter {
   public:
     explicit LlvmModuleEmitter(const std::string &source_name = "nari_aot_module", bool sharded = false);
 
-    // Try to emit a standalone `define internal i64 @<symbol>(ptr %vm, ptr %inst) alwaysinline`
-    // for a simple leaf class method (reads/writes `this.<field>` with arithmetic).
+    // emit a standalone leaf class method helper
     bool emit_leaf_method(
         const nari::bytecode::Chunk &chunk,
         uint32_t func_idx,
@@ -48,8 +46,7 @@ class LlvmModuleEmitter {
         const std::string &symbol
     );
 
-    // Emit one compiled Nari function as `define void @<symbol>(ptr %vm)`
-    // (and optionally a register-passing `define internal i64 @nari_aot_fast_<idx>`).
+    // emit one compiled Nari function and optional fast entry
     bool emit_function(
         const nari::bytecode::Chunk &chunk,
         uint32_t chunk_idx,
@@ -75,7 +72,7 @@ class LlvmModuleEmitter {
         uint32_t *out_required_slots = nullptr
     );
 
-    // Emit embedded chunk bytes, NariAotModule descriptor, selective builtin tables, and C `main()`.
+    // emit chunk data, the module descriptor, builtin tables and main
     void emit_module_entry(
         const nari::bytecode::Chunk &chunk,
         const std::vector<uint8_t> &chunk_bytes,
@@ -84,7 +81,7 @@ class LlvmModuleEmitter {
         const std::vector<LlvmLeafDesc> &leaves
     );
 
-    // Emit shard-only footer (cross-shard declarations, module globals, attributes, metadata).
+    // emit cross-shard declarations, globals, attributes and metadata
     void emit_shard_footer();
 
     const std::string &str() const {
