@@ -2077,6 +2077,199 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
     }
     return { RegTierOutcome::FallThrough, nullptr };
 }
+static bool can_inline_leaf_fn(
+    const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, uint32_t argc, const std::unordered_map<uint32_t, int64_t> &global_const_ints
+) {
+    if (chunk_idx >= chunk.functions.size() || argc == 0 || argc > 2) {
+        return false;
+    }
+    ir::Func irFuncs;
+    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.num_params != argc || irFuncs.num_slots != argc || irFuncs.blocks.size() != 1) {
+        return false;
+    }
+    const ir::Block &b = irFuncs.blocks[0];
+    if (!b.phis.empty() || b.insts.size() > 32 || b.terminator == ir::InvalidValue || irFuncs.inst(b.terminator).op != ir::Op::Return ||
+        irFuncs.inst(b.terminator).operands.empty()) {
+        return false;
+    }
+    for (ir::ValueId vid : b.insts) {
+        const ir::Inst &in = irFuncs.inst(vid);
+        switch (in.op) {
+            case ir::Op::LoadSlot:
+                if (in.imm_u32 >= argc) {
+                    return false;
+                }
+                break;
+            case ir::Op::LoadGlobal:
+                if (global_const_ints.find(in.imm_u32) == global_const_ints.end()) {
+                    return false;
+                }
+                break;
+            case ir::Op::IConst:
+            case ir::Op::Pop:
+            case ir::Op::Dup:
+            case ir::Op::DynAdd:
+            case ir::Op::IAdd:
+            case ir::Op::DynSub:
+            case ir::Op::ISub:
+            case ir::Op::DynMul:
+            case ir::Op::IMul:
+            case ir::Op::DynMod:
+            case ir::Op::IMod:
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool emit_leaf_fn_body(
+    arch::Compiler &lcc, const nari::bytecode::Chunk &chunk, uint32_t chunk_idx,
+    const std::unordered_map<uint32_t, int64_t> &global_const_ints, const arch::Gp *param_regs, uint32_t argc, Label deopt,
+    arch::Gp out_ret, bool box_result
+) {
+    ir::Func irFuncs;
+    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.blocks.size() != 1) {
+        return false;
+    }
+    const ir::Block &b = irFuncs.blocks[0];
+    struct LVal {
+        bool is_const = false;
+        int64_t cval = 0;
+        arch::Gp reg;
+    };
+    std::vector<LVal> vst;
+    auto to_reg = [&](const LVal &v) -> arch::Gp {
+        if (!v.is_const) {
+            return v.reg;
+        }
+        arch::Gp g = lcc.new_gp64("lf_c");
+        lcc.mov(g, Imm(v.cval));
+        return g;
+    };
+    auto check_i48 = [&](arch::Gp v) {
+        arch::Gp chk = lcc.new_gp64("lf_chk");
+        arch::mov_reg(lcc, chk, v);
+        arch::sign_extend_48(lcc, chk);
+        lcc.cmp(chk, v);
+        arch::jcc(lcc, arch::CC::kNE, deopt);
+    };
+    for (ir::ValueId vid : b.insts) {
+        const ir::Inst &in = irFuncs.inst(vid);
+        switch (in.op) {
+            case ir::Op::LoadSlot:
+                vst.push_back({ false, 0, param_regs[in.imm_u32] });
+                break;
+            case ir::Op::IConst:
+                vst.push_back({ true, in.imm_int, {} });
+                break;
+            case ir::Op::LoadGlobal:
+                vst.push_back({ true, global_const_ints.at(in.imm_u32), {} });
+                break;
+            case ir::Op::Pop:
+                if (!vst.empty()) {
+                    vst.pop_back();
+                }
+                break;
+            case ir::Op::Dup:
+                if (!vst.empty()) {
+                    vst.push_back(vst.back());
+                }
+                break;
+            case ir::Op::DynAdd:
+            case ir::Op::IAdd: {
+                LVal rb = vst.back();
+                vst.pop_back();
+                LVal ra = vst.back();
+                vst.pop_back();
+                arch::Gp res = lcc.new_gp64("lf_add");
+                if (rb.is_const && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
+                    arch::lea(lcc, res, to_reg(ra), static_cast<int32_t>(rb.cval));
+                } else {
+                    arch::add3(lcc, res, to_reg(ra), to_reg(rb));
+                }
+                check_i48(res);
+                vst.push_back({ false, 0, res });
+                break;
+            }
+            case ir::Op::DynSub:
+            case ir::Op::ISub: {
+                LVal rb = vst.back();
+                vst.pop_back();
+                LVal ra = vst.back();
+                vst.pop_back();
+                arch::Gp res = lcc.new_gp64("lf_sub");
+                arch::sub3(lcc, res, to_reg(ra), to_reg(rb));
+                check_i48(res);
+                vst.push_back({ false, 0, res });
+                break;
+            }
+            case ir::Op::DynMul:
+            case ir::Op::IMul: {
+                LVal rb = vst.back();
+                vst.pop_back();
+                LVal ra = vst.back();
+                vst.pop_back();
+                arch::Gp res = lcc.new_gp64("lf_mul");
+#if NARI_JIT_ARM64
+                arch::Gp va = to_reg(ra);
+                arch::Gp vb = to_reg(rb);
+                arch::Gp hi = lcc.new_gp64("lf_mhi");
+                lcc.smulh(hi, va, vb);
+                arch::imul(lcc, res, va, vb);
+                arch::Gp sgn = lcc.new_gp64("lf_msgn");
+                lcc.asr(sgn, res, Imm(63));
+                lcc.cmp(hi, sgn);
+                arch::jcc(lcc, arch::CC::kNE, deopt);
+#else
+                if (rb.is_const && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
+                    arch::imul_imm(lcc, res, to_reg(ra), rb.cval);
+                } else if (ra.is_const && ra.cval >= INT32_MIN && ra.cval <= INT32_MAX) {
+                    arch::imul_imm(lcc, res, to_reg(rb), ra.cval);
+                } else {
+                    arch::imul(lcc, res, to_reg(ra), to_reg(rb));
+                }
+                lcc.jo(deopt);
+#endif
+                check_i48(res);
+                vst.push_back({ false, 0, res });
+                break;
+            }
+            case ir::Op::DynMod:
+            case ir::Op::IMod: {
+                LVal rb = vst.back();
+                vst.pop_back();
+                LVal ra = vst.back();
+                vst.pop_back();
+                arch::Gp res = lcc.new_gp64("lf_mod");
+                if (rb.is_const && rb.cval > 0) {
+                    arch::smod_const(lcc, res, to_reg(ra), rb.cval);
+                } else {
+                    arch::Gp vb = to_reg(rb);
+                    arch::test_zero(lcc, vb);
+                    arch::jcc(lcc, arch::CC::kEQ, deopt);
+                    arch::cmp_imm(lcc, vb, Imm(-1));
+                    arch::jcc(lcc, arch::CC::kEQ, deopt);
+                    arch::smod_only(lcc, res, to_reg(ra), vb);
+                }
+                vst.push_back({ false, 0, res });
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    if (vst.empty()) {
+        return false;
+    }
+    arch::mov_reg(lcc, out_ret, to_reg(vst.back()));
+    if (box_result) {
+        arch::Gp itag = lcc.new_gp64("lf_itag");
+        arch::nanbox_encode_int(lcc, out_ret, itag);
+    }
+    return true;
+}
 
 } // namespace jit
 } // namespace nari
