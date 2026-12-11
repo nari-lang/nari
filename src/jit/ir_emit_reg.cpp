@@ -2270,6 +2270,660 @@ static bool emit_leaf_fn_body(
     }
     return true;
 }
+static bool can_inline_leaf_method(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout) {
+    if (!layout || chunk_idx >= chunk.functions.size()) {
+        return false;
+    }
+    ir::Func irFuncs;
+    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.num_params != 0 || irFuncs.num_slots != 0 || irFuncs.blocks.size() != 1) {
+        return false;
+    }
+    const ir::Block &b = irFuncs.blocks[0];
+    if (!b.phis.empty() || b.terminator == ir::InvalidValue || irFuncs.inst(b.terminator).op != ir::Op::Return) {
+        return false;
+    }
+    bool has_this = false;
+    for (ir::ValueId vid : b.insts) {
+        const ir::Inst &in = irFuncs.inst(vid);
+        switch (in.op) {
+            case ir::Op::LoadThis:
+                has_this = true;
+                break;
+            case ir::Op::LoadProperty:
+            case ir::Op::StoreProperty:
+                if (in.imm_u32 >= chunk.strings.size() || layout->index.find(chunk.strings[in.imm_u32]) == layout->index.end()) {
+                    return false;
+                }
+                break;
+            case ir::Op::DynMul:
+            case ir::Op::IMul:
+            case ir::Op::DynMod:
+            case ir::Op::IMod:
+            case ir::Op::DynSub:
+            case ir::Op::ISub:
+            case ir::Op::LoadGlobal:
+            case ir::Op::IConst:
+            case ir::Op::NConst:
+            case ir::Op::BConst:
+            case ir::Op::Pop:
+            case ir::Op::Dup:
+            case ir::Op::DynAdd:
+            case ir::Op::IAdd:
+                break;
+            default:
+                return false;
+        }
+    }
+    return has_this;
+}
+
+static bool emit_leaf_method_body(
+    arch::Compiler &lcc, const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout,
+    const std::unordered_map<uint32_t, int64_t> &global_const_ints, arch::Gp lvm, arch::Gp linst, Label deopt, arch::Gp out_ret
+) {
+    auto emit_impl = [&]() -> void * {
+        if (!layout || chunk_idx >= chunk.functions.size()) {
+            return nullptr;
+        }
+        ir::Func irFuncs;
+        if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.num_params != 0 || irFuncs.num_slots != 0 || irFuncs.blocks.size() != 1) {
+            return nullptr;
+        }
+        const ir::Block &b = irFuncs.blocks[0];
+        if (!b.phis.empty() || b.terminator == ir::InvalidValue || irFuncs.inst(b.terminator).op != ir::Op::Return) {
+            return nullptr;
+        }
+        const ir::Inst &t = irFuncs.inst(b.terminator);
+        bool has_this = false;
+        bool has_var_mul = false;
+        bool has_const_mod = false;
+        bool has_potential_late_deopt = false;
+        std::vector<uint32_t> read_fields;
+        std::unordered_set<uint32_t> read_fields_seen;
+        for (ir::ValueId vid : b.insts) {
+            const ir::Inst &in = irFuncs.inst(vid);
+            switch (in.op) {
+                case ir::Op::LoadThis:
+                    has_this = true;
+                    break;
+                case ir::Op::LoadProperty:
+                    if (in.imm_u32 >= chunk.strings.size() || layout->index.find(chunk.strings[in.imm_u32]) == layout->index.end()) {
+                        return nullptr;
+                    }
+                    if (read_fields_seen.insert(in.imm_u32).second) {
+                        read_fields.push_back(in.imm_u32);
+                    }
+                    break;
+                case ir::Op::StoreProperty:
+                    if (in.imm_u32 >= chunk.strings.size() || layout->index.find(chunk.strings[in.imm_u32]) == layout->index.end()) {
+                        return nullptr;
+                    }
+                    break;
+                case ir::Op::DynMul:
+                case ir::Op::IMul:
+                    if (in.operands.size() == 2) {
+                        const ir::Inst &la = irFuncs.inst(in.operands[0]);
+                        const ir::Inst &lb = irFuncs.inst(in.operands[1]);
+                        if (la.op != ir::Op::IConst && lb.op != ir::Op::IConst) {
+                            has_var_mul = true;
+                        }
+                        if (la.op == ir::Op::DynMul || la.op == ir::Op::IMul || lb.op == ir::Op::DynMul || lb.op == ir::Op::IMul) {
+                            has_potential_late_deopt = true;
+                        }
+                    }
+                    break;
+                case ir::Op::DynMod:
+                case ir::Op::IMod:
+                    if (in.operands.size() == 2 && irFuncs.inst(in.operands[1]).op == ir::Op::IConst &&
+                        irFuncs.inst(in.operands[1]).imm_int > 0) {
+                        has_const_mod = true;
+                    } else {
+                        has_potential_late_deopt = true;
+                    }
+                    break;
+                case ir::Op::DynSub:
+                case ir::Op::ISub:
+                    has_potential_late_deopt = true;
+                    break;
+                case ir::Op::LoadGlobal:
+                    if (global_const_ints.find(in.imm_u32) == global_const_ints.end()) {
+                        has_potential_late_deopt = true;
+                    }
+                    break;
+                case ir::Op::IConst:
+                case ir::Op::NConst:
+                case ir::Op::BConst:
+                case ir::Op::Pop:
+                case ir::Op::Dup:
+                case ir::Op::DynAdd:
+                case ir::Op::IAdd:
+                    break;
+                default:
+                    return nullptr;
+            }
+        }
+        const uint64_t leaf_fast_max = (has_var_mul && has_const_mod) ? 0x00007FFFULL : 0x007FFFFFULL;
+        // When no instruction after unboxing all read fields can deopt, we can
+        // pre-unbox all read fields at entry and commit StoreProperty immediately,
+        // cutting register pressure and eliminating callee-saved spills.
+        const bool immediate_stores = !has_potential_late_deopt && read_fields.size() <= 6;
+        if (!has_this) {
+            return nullptr;
+        }
+
+        arch::Gp lfb = lcc.new_gp64("l_fb");
+        arch::load(lcc, lfb, arch::ptr(linst, static_cast<int>(ClassInstanceFieldsStartOff)));
+        arch::Gp int_tag_reg = lcc.new_gp64("l_itag_k");
+        lcc.mov(int_tag_reg, Imm(static_cast<int64_t>(nb.int_tag)));
+
+        struct LRE {
+            enum Kind {
+                This,
+                IntConst,
+                IntReg,
+                BoolConst,
+                NoneVal,
+                BoxedReg
+            } kind = NoneVal;
+            arch::Gp reg;
+            int64_t cval = 0;
+            uint32_t from_field = UINT32_MAX;  // if loaded from this.<field>, caches unboxed IntReg back
+            bool non_neg = false;              // proven 0 <= value < 2^47
+            uint64_t upper_bound = UINT64_MAX; // proven <= upper_bound when non_neg is true
+        };
+        std::vector<LRE> lst;
+        std::unordered_map<uint32_t, LRE> field_val_cache;
+        struct BufferedStore {
+            uint32_t name_idx;
+            int32_t byte_off;
+            LRE val;
+        };
+        std::vector<BufferedStore> buffered_stores;
+
+        auto field_byte_off = [&](uint32_t name_idx) -> int32_t {
+            auto it = layout->index.find(chunk.strings[name_idx]);
+            return static_cast<int32_t>(it->second * static_cast<size_t>(ValSize));
+        };
+
+        constexpr uint64_t kInt48MaxU = (1ULL << 47) - 1;
+        auto unbox_int = [&](const LRE &e, arch::Gp &out, bool &out_non_neg, uint64_t &out_upper) -> bool {
+            if (e.kind == LRE::IntReg) {
+                out = e.reg;
+                out_non_neg = e.non_neg;
+                out_upper = e.upper_bound;
+                return true;
+            }
+            if (e.kind == LRE::IntConst) {
+                out = lcc.new_gp64("l_ic");
+                lcc.mov(out, Imm(e.cval));
+                out_non_neg = (e.cval >= 0);
+                out_upper = e.cval >= 0 ? static_cast<uint64_t>(e.cval) : UINT64_MAX;
+                return true;
+            }
+            if (e.kind == LRE::BoxedReg) {
+                // Speculate non-negative Int48 in [0, 2^23 - 1]:
+                //   out = e.reg ^ int_tag_reg
+                //   if ((uint64_t)out > 0x007FFFFF) 
+                //     goto deopt
+                out = lcc.new_gp64("l_iunbox");
+                arch::xor3(lcc, out, e.reg, int_tag_reg);
+                arch::cmp_imm(lcc, out, Imm(static_cast<int32_t>(leaf_fast_max)));
+                arch::jcc(lcc, arch::CC::kUGT, deopt);
+                out_non_neg = true;
+                out_upper = leaf_fast_max;
+                if (e.from_field != UINT32_MAX) {
+                    auto fit = field_val_cache.find(e.from_field);
+                    if (fit != field_val_cache.end() && fit->second.kind == LRE::BoxedReg) {
+                        LRE unboxed;
+                        unboxed.kind = LRE::IntReg;
+                        unboxed.reg = out;
+                        unboxed.non_neg = true;
+                        unboxed.upper_bound = leaf_fast_max;
+                        fit->second = unboxed;
+                    }
+                }
+                return true;
+            }
+            return false;
+        };
+
+        auto box_lre = [&](const LRE &e) -> arch::Gp {
+            if (e.kind == LRE::BoxedReg) {
+                return e.reg;
+            }
+            arch::Gp g = lcc.new_gp64("l_box");
+            if (e.kind == LRE::NoneVal) {
+                lcc.mov(g, Imm(static_cast<int64_t>(nb.none_tag)));
+            } else if (e.kind == LRE::BoolConst) {
+                lcc.mov(g, Imm(static_cast<int64_t>(nb.bool_tag | (e.cval ? 1ULL : 0ULL))));
+            } else if (e.kind == LRE::IntConst) {
+                lcc.mov(g, Imm(static_cast<int64_t>(nb.int_tag | (static_cast<uint64_t>(e.cval) & nb.ptr_mask))));
+            } else if (e.kind == LRE::IntReg) {
+                if (e.non_neg) {
+                    arch::or3(lcc, g, e.reg, int_tag_reg);
+                } else {
+                    arch::mov_reg(lcc, g, e.reg);
+                    arch::zero_extend_48(lcc, g);
+                    arch::or3(lcc, g, g, int_tag_reg);
+                }
+            } else {
+                lcc.mov(g, Imm(static_cast<int64_t>(nb.none_tag)));
+            }
+            return g;
+        };
+
+        if (immediate_stores) {
+            for (uint32_t fidx : read_fields) {
+                const int32_t boff = field_byte_off(fidx);
+                arch::Gp raw_f = lcc.new_gp64("l_pf_raw");
+                arch::load(lcc, raw_f, arch::ptr(lfb, boff));
+                arch::Gp out_f = lcc.new_gp64("l_pf_u");
+                arch::xor3(lcc, out_f, raw_f, int_tag_reg);
+                arch::cmp_imm(lcc, out_f, Imm(static_cast<int32_t>(leaf_fast_max)));
+                arch::jcc(lcc, arch::CC::kUGT, deopt);
+                LRE e;
+                e.kind = LRE::IntReg;
+                e.reg = out_f;
+                e.non_neg = true;
+                e.upper_bound = leaf_fast_max;
+                field_val_cache.emplace(fidx, e);
+            }
+        }
+
+        for (ir::ValueId vid : b.insts) {
+            const ir::Inst &in = irFuncs.inst(vid);
+            switch (in.op) {
+                case ir::Op::LoadThis: {
+                    LRE e;
+                    e.kind = LRE::This;
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::IConst: {
+                    LRE e;
+                    e.kind = LRE::IntConst;
+                    e.cval = in.imm_int;
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::BConst: {
+                    LRE e;
+                    e.kind = LRE::BoolConst;
+                    e.cval = in.imm_int;
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::NConst: {
+                    LRE e;
+                    e.kind = LRE::NoneVal;
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::Pop:
+                    if (lst.empty()) {
+                        return nullptr;
+                    }
+                    lst.pop_back();
+                    break;
+                case ir::Op::Dup:
+                    if (lst.empty()) {
+                        return nullptr;
+                    }
+                    lst.push_back(lst.back());
+                    break;
+                case ir::Op::LoadGlobal: {
+                    const uint32_t name_idx = in.imm_u32;
+                    auto cit = global_const_ints.find(name_idx);
+                    if (cit != global_const_ints.end()) {
+                        LRE e;
+                        e.kind = LRE::IntConst;
+                        e.cval = cit->second;
+                        lst.push_back(e);
+                        break;
+                    }
+                    arch::Gp vaddr = lcc.new_gp64("l_lg_va");
+                    arch::Gp vfin = lcc.new_gp64("l_lg_vf");
+                    arch::load(lcc, vaddr, arch::ptr(lvm, static_cast<int>(VMGlobalCacheValidStartOff)));
+                    arch::load(lcc, vfin, arch::ptr(lvm, static_cast<int>(VMGlobalCacheValidFinishOff)));
+                    arch::add_imm(lcc, vaddr, static_cast<int64_t>(name_idx));
+                    lcc.cmp(vaddr, vfin);
+                    arch::jcc(lcc, arch::CC::kUGE, deopt);
+                    arch::Gp valid = lcc.new_gp64("l_lg_ok");
+                    arch::load8_zx(lcc, valid, arch::ptr8(vaddr, 0));
+                    arch::test_zero(lcc, valid);
+                    arch::jcc(lcc, arch::CC::kEQ, deopt);
+                    arch::Gp cstart = lcc.new_gp64("l_lg_cs");
+                    arch::load(lcc, cstart, arch::ptr(lvm, static_cast<int>(VMGlobalCacheStartOff)));
+                    arch::Gp g = lcc.new_gp64("l_lg_v");
+                    const int64_t cache_off = static_cast<int64_t>(name_idx) * static_cast<int64_t>(ValSize);
+                    if (cache_off >= INT32_MIN && cache_off <= INT32_MAX) {
+                        arch::load(lcc, g, arch::ptr(cstart, static_cast<int>(cache_off)));
+                    } else {
+                        arch::add_imm(lcc, cstart, cache_off);
+                        arch::load(lcc, g, arch::ptr(cstart, 0));
+                    }
+                    LRE e;
+                    e.kind = LRE::BoxedReg;
+                    e.reg = g;
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::LoadProperty: {
+                    if (lst.empty() || lst.back().kind != LRE::This) {
+                        return nullptr;
+                    }
+                    lst.pop_back();
+                    const uint32_t name_idx = in.imm_u32;
+                    auto fit = field_val_cache.find(name_idx);
+                    if (fit != field_val_cache.end()) {
+                        lst.push_back(fit->second);
+                        break;
+                    }
+                    const int32_t boff = field_byte_off(name_idx);
+                    arch::Gp g = lcc.new_gp64("l_fval");
+                    arch::load(lcc, g, arch::ptr(lfb, boff));
+                    LRE e;
+                    e.kind = LRE::BoxedReg;
+                    e.reg = g;
+                    e.from_field = name_idx;
+                    field_val_cache.emplace(name_idx, e);
+                    lst.push_back(e);
+                    break;
+                }
+                case ir::Op::StoreProperty: {
+                    if (lst.size() < 2) {
+                        return nullptr;
+                    }
+                    LRE rval = lst.back();
+                    lst.pop_back();
+                    LRE robj = lst.back();
+                    lst.pop_back();
+                    if (robj.kind != LRE::This || rval.kind == LRE::This) {
+                        return nullptr;
+                    }
+                    const uint32_t name_idx = in.imm_u32;
+                    const int32_t boff = field_byte_off(name_idx);
+                    if (immediate_stores) {
+                        arch::Gp bval = box_lre(rval);
+                        arch::store(lcc, arch::ptr(lfb, boff), bval);
+                    } else {
+                        bool updated = false;
+                        for (auto &bs : buffered_stores) {
+                            if (bs.name_idx == name_idx) {
+                                bs.val = rval;
+                                updated = true;
+                                break;
+                            }
+                        }
+                        if (!updated) {
+                            buffered_stores.push_back({ name_idx, boff, rval });
+                        }
+                    }
+                    field_val_cache[name_idx] = rval;
+                    lst.push_back(rval);
+                    break;
+                }
+                case ir::Op::DynAdd:
+                case ir::Op::IAdd:
+                case ir::Op::DynSub:
+                case ir::Op::ISub: {
+                    if (lst.size() < 2) {
+                        return nullptr;
+                    }
+                    LRE rb = lst.back();
+                    lst.pop_back();
+                    LRE ra = lst.back();
+                    lst.pop_back();
+                    const bool is_add = in.op == ir::Op::DynAdd || in.op == ir::Op::IAdd;
+                    arch::Gp va;
+                    bool a_nn = false;
+                    uint64_t a_up = UINT64_MAX;
+                    if (!unbox_int(ra, va, a_nn, a_up)) {
+                        return nullptr;
+                    }
+                    bool b_nn = false;
+                    uint64_t b_up = UINT64_MAX;
+                    arch::Gp res = lcc.new_gp64("l_add");
+                    if (rb.kind == LRE::IntConst && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
+                        b_nn = (rb.cval >= 0);
+                        b_up = b_nn ? static_cast<uint64_t>(rb.cval) : UINT64_MAX;
+                        if (is_add) {
+                            arch::lea(lcc, res, va, rb.cval);
+                        } else {
+                            arch::mov_reg(lcc, res, va);
+                            arch::sub_imm(lcc, res, rb.cval);
+                        }
+                    } else {
+                        arch::Gp vb;
+                        if (!unbox_int(rb, vb, b_nn, b_up)) {
+                            return nullptr;
+                        }
+                        arch::mov_reg(lcc, res, va);
+                        if (is_add) {
+                            arch::add2(lcc, res, vb);
+                        } else {
+                            arch::sub2(lcc, res, vb);
+                        }
+                    }
+                    const bool res_nn = is_add && a_nn && b_nn;
+                    uint64_t res_up = UINT64_MAX;
+                    if (res_nn && a_up <= kInt48MaxU && b_up <= kInt48MaxU - a_up) {
+                        res_up = a_up + b_up; // statically proven in [0, Int48Max] — no overflow check!
+                    } else if (res_nn) {
+                        arch::Gp chk = lcc.new_gp64("l_achk");
+                        arch::mov_reg(lcc, chk, res);
+                        arch::shr(lcc, chk, 47);
+                        arch::test_zero(lcc, chk);
+                        arch::jcc(lcc, arch::CC::kNE, deopt);
+                        res_up = kInt48MaxU;
+                    } else {
+                        arch::Gp chk = lcc.new_gp64("l_achk");
+                        arch::mov_reg(lcc, chk, res);
+                        arch::sign_extend_48(lcc, chk);
+                        lcc.cmp(chk, res);
+                        arch::jcc(lcc, arch::CC::kNE, deopt);
+                    }
+                    LRE out;
+                    out.kind = LRE::IntReg;
+                    out.reg = res;
+                    out.non_neg = res_nn;
+                    out.upper_bound = res_up;
+                    lst.push_back(out);
+                    break;
+                }
+                case ir::Op::DynMul:
+                case ir::Op::IMul: {
+                    if (lst.size() < 2) {
+                        return nullptr;
+                    }
+                    LRE rb = lst.back();
+                    lst.pop_back();
+                    LRE ra = lst.back();
+                    lst.pop_back();
+                    arch::Gp va;
+                    bool a_nn = false;
+                    uint64_t a_up = UINT64_MAX;
+                    if (!unbox_int(ra, va, a_nn, a_up)) {
+                        return nullptr;
+                    }
+                    bool b_nn = false;
+                    uint64_t b_up = UINT64_MAX;
+                    arch::Gp res = lcc.new_gp64("l_mul");
+                    if (rb.kind == LRE::IntConst && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
+                        b_nn = (rb.cval >= 0);
+                        b_up = b_nn ? static_cast<uint64_t>(rb.cval) : UINT64_MAX;
+                    }
+                    const bool res_nn = a_nn && b_nn;
+                    const bool static_safe = res_nn && a_up <= kInt48MaxU && b_up <= kInt48MaxU && (b_up == 0 || a_up <= kInt48MaxU / b_up);
+                    const bool no_64_overflow = res_nn && a_up <= 0xFFFFFFFFULL && b_up <= 0xFFFFFFFFULL;
+#if NARI_JIT_ARM64
+                    arch::Gp vb;
+                    if (!unbox_int(rb, vb, b_nn, b_up)) {
+                        return nullptr;
+                    }
+                    if (!static_safe && !no_64_overflow) {
+                        arch::Gp high = lcc.new_gp64("l_mhi");
+                        lcc.smulh(high, va, vb);
+                        arch::imul(lcc, res, va, vb);
+                        arch::Gp sign = lcc.new_gp64("l_msgn");
+                        lcc.asr(sign, res, Imm(63));
+                        lcc.cmp(high, sign);
+                        arch::jcc(lcc, arch::CC::kNE, deopt);
+                    } else {
+                        arch::imul(lcc, res, va, vb);
+                    }
+#else
+                    if (rb.kind == LRE::IntConst && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
+                        arch::imul_imm(lcc, res, va, rb.cval);
+                    } else {
+                        arch::Gp vb;
+                        if (!unbox_int(rb, vb, b_nn, b_up)) {
+                            return nullptr;
+                        }
+                        arch::imul(lcc, res, va, vb);
+                    }
+                    const bool res_nn2 = a_nn && b_nn;
+                    const bool static_safe2 =
+                        res_nn2 && a_up <= kInt48MaxU && b_up <= kInt48MaxU && (b_up == 0 || a_up <= kInt48MaxU / b_up);
+                    const bool no_64_overflow2 = res_nn2 && a_up <= 0xFFFFFFFFULL && b_up <= 0xFFFFFFFFULL;
+                    if (!static_safe2 && !no_64_overflow2) {
+                        lcc.jo(deopt);
+                    }
+#endif
+                    const bool final_nn = a_nn && b_nn;
+                    const bool final_safe =
+                        final_nn && a_up <= kInt48MaxU && b_up <= kInt48MaxU && (b_up == 0 || a_up <= kInt48MaxU / b_up);
+                    uint64_t res_up = UINT64_MAX;
+                    if (final_safe) {
+                        res_up = a_up * b_up;
+                    } else if (final_nn) {
+                        arch::Gp chk = lcc.new_gp64("l_mchk");
+                        arch::mov_reg(lcc, chk, res);
+                        arch::shr(lcc, chk, 47);
+                        arch::test_zero(lcc, chk);
+                        arch::jcc(lcc, arch::CC::kNE, deopt);
+                        res_up = kInt48MaxU;
+                    } else {
+                        arch::Gp chk = lcc.new_gp64("l_mchk");
+                        arch::mov_reg(lcc, chk, res);
+                        arch::sign_extend_48(lcc, chk);
+                        lcc.cmp(chk, res);
+                        arch::jcc(lcc, arch::CC::kNE, deopt);
+                    }
+                    LRE out;
+                    out.kind = LRE::IntReg;
+                    out.reg = res;
+                    out.non_neg = final_nn;
+                    out.upper_bound = res_up;
+                    lst.push_back(out);
+                    break;
+                }
+                case ir::Op::DynMod:
+                case ir::Op::IMod: {
+                    if (lst.size() < 2) {
+                        return nullptr;
+                    }
+                    LRE rb = lst.back();
+                    lst.pop_back();
+                    LRE ra = lst.back();
+                    lst.pop_back();
+                    arch::Gp va;
+                    bool a_nn = false;
+                    uint64_t a_up = UINT64_MAX;
+                    if (!unbox_int(ra, va, a_nn, a_up)) {
+                        return nullptr;
+                    }
+                    arch::Gp res = lcc.new_gp64("l_mod");
+                    uint64_t res_up = UINT64_MAX;
+                    if (rb.kind == LRE::IntConst && rb.cval > 0) {
+                        if (a_nn) {
+                            arch::smod_const_nonneg(lcc, res, va, rb.cval, a_up);
+                            res_up = static_cast<uint64_t>(rb.cval - 1);
+                        } else {
+                            arch::smod_const(lcc, res, va, rb.cval);
+                        }
+                    } else {
+                        arch::Gp vb;
+                        bool b_nn = false;
+                        uint64_t b_up = UINT64_MAX;
+                        if (!unbox_int(rb, vb, b_nn, b_up)) {
+                            return nullptr;
+                        }
+                        arch::test_zero(lcc, vb);
+                        arch::jcc(lcc, arch::CC::kEQ, deopt);
+                        arch::cmp_imm(lcc, vb, Imm(-1));
+                        arch::jcc(lcc, arch::CC::kEQ, deopt);
+                        arch::smod_only(lcc, res, va, vb);
+                    }
+                    LRE out;
+                    out.kind = LRE::IntReg;
+                    out.reg = res;
+                    out.non_neg = a_nn;
+                    out.upper_bound = res_up;
+                    lst.push_back(out);
+                    break;
+                }
+                default:
+                    return nullptr;
+            }
+        }
+
+        // All guards passed!
+        for (const auto &bs : buffered_stores) {
+            arch::Gp bval = box_lre(bs.val);
+            arch::store(lcc, arch::ptr(lfb, bs.byte_off), bval);
+        }
+        if (t.operands.empty() || lst.empty() || lst.back().kind == LRE::NoneVal) {
+            lcc.mov(out_ret, Imm(static_cast<int64_t>(nb.none_tag)));
+        } else if (lst.back().kind == LRE::This) {
+            return nullptr;
+        } else {
+            arch::mov_reg(lcc, out_ret, box_lre(lst.back()));
+        }
+        return reinterpret_cast<void *>(1);
+    };
+    return emit_impl() != nullptr;
+}
+
+nari::bytecode::LeafMethodFn
+AsmJITMethodCompiler::compile_leaf_method_for_layout(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout) {
+    if (!can_inline_leaf_method(chunk, chunk_idx, layout)) {
+        return nullptr;
+    }
+    CodeHolder leaf_code;
+    leaf_code.init(this->rt.environment(), this->rt.cpu_features());
+    arch::Compiler lcc(&leaf_code);
+    FuncNode *fn_node = lcc.add_func(FuncSignature::build<uint64_t, void *, void *>());
+    arch::Gp lvm = lcc.new_gp64("l_vm");
+    arch::Gp linst = lcc.new_gp64("l_inst");
+    fn_node->set_arg(0, lvm);
+    fn_node->set_arg(1, linst);
+
+    Label deopt = lcc.new_label();
+    arch::Gp ret_reg = lcc.new_gp64("l_ret");
+    if (!emit_leaf_method_body(lcc, chunk, chunk_idx, layout, this->global_const_ints, lvm, linst, deopt, ret_reg)) {
+        return nullptr;
+    }
+    lcc.ret(ret_reg);
+
+    lcc.bind(deopt);
+    arch::Gp dret = lcc.new_gp64("l_dret");
+    lcc.mov(dret, Imm(static_cast<int64_t>(nari::bytecode::kLeafDeoptSentinel)));
+    lcc.ret(dret);
+
+    lcc.end_func();
+    if (lcc.finalize() != kErrorOk) {
+        return nullptr;
+    }
+    nari::bytecode::LeafMethodFn lfn = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(jit_runtime_mutex());
+        if (this->rt.add(&lfn, &leaf_code) != kErrorOk || !lfn) {
+            return nullptr;
+        }
+    }
+    return lfn;
+}
 
 } // namespace jit
 } // namespace nari
