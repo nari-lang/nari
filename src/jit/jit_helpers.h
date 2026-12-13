@@ -89,19 +89,6 @@ void jit_method_substr(VM *, uint32_t);
 void jit_method_split(VM *);
 void jit_method_has_key(VM *);
 void jit_poll_shutdown(VM *);
-// Deprecated helpers, kept until the emit-side switches to the fast-path variants.
-void jit_push_int(VM *, int64_t);
-void jit_push_float(VM *, int64_t); // f64 bit pattern
-void jit_slot_store_raw(VM *, uint32_t idx, uint64_t raw);
-void jit_slot_copy(VM *, uint32_t src_idx, uint32_t dst_idx);
-void jit_dup(VM *);
-void jit_load_true(VM *);
-void jit_load_false(VM *);
-void jit_load_zero(VM *);
-void jit_load_one(VM *);
-void jit_return(VM *);
-void jit_make_object(VM *, uint32_t);
-void jit_check_type(VM *, uint32_t type_str_idx, uint32_t packed);
 }
 
 extern "C" {} // extern "C"

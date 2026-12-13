@@ -73,6 +73,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 5].prop_val_type == TraceType::Int) {
             TraceStep fused{ TraceStep::Kind::ObjAddConstInPlace };
             fused.slot = steps[i + 0].slot;
+            fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;
             fused.prop_val_type = TraceType::Int;
             if (steps[i + 3].kind == TraceStep::Kind::LoadOneConst) {
@@ -97,6 +98,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 4].prop_val_type == TraceType::Int && steps[i + 6].prop_val_type == TraceType::Int) {
             TraceStep fused{ TraceStep::Kind::ObjAddPropInPlace };
             fused.slot = steps[i + 0].slot;
+            fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;
             fused.rhs_prop_slot_index = steps[i + 4].prop_slot_index;
             fused.prop_val_type = TraceType::Int;

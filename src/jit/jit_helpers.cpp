@@ -347,8 +347,14 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
     const size_t base = vm->stack.size() - count;
     const Value *vals = vm->stack.data() + base;
 
-    // Single-pass stack-buffer fast path.
-    // formats ints and copies strings directly into `out_buf` with nothing intermediate.
+    static constexpr char kDig2[201] = "0001020304050607080910111213141516171819"
+                                       "2021222324252627282930313233343536373839"
+                                       "4041424344454647484950515253545556575859"
+                                       "6061626364656667686970717273747576777879"
+                                       "8081828384858687888990919293949596979899";
+
+    // Single-pass stack-buffer fast path: formats ints and copies strings directly
+    // into `out_buf` with zero intermediate buffers or std::vector overhead.
     char out_buf[512];
     char *dst = out_buf;
     char *const out_end = out_buf + sizeof(out_buf);
@@ -366,16 +372,51 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                 dst += n;
             }
         } else if (v.is_int()) {
-            // std::to_chars writes directly into the output buffer; no
-            // intermediate string and no hand-rolled digit table needed.
-            if (NARI_UNLIKELY(out_end - dst < 24)) {
+            const int64_t iv = v.get_int();
+            if (NARI_LIKELY(iv >= 0 && iv <= 999999 && out_end - dst >= 8)) {
+                uint32_t u = static_cast<uint32_t>(iv);
+                if (u < 10) {
+                    *dst++ = static_cast<char>('0' + u);
+                } else if (u < 100) {
+                    std::memcpy(dst, kDig2 + u * 2, 2);
+                    dst += 2;
+                } else if (u < 10000) {
+                    uint32_t hi = u / 100;
+                    uint32_t lo = u - hi * 100;
+                    if (hi < 10) {
+                        *dst++ = static_cast<char>('0' + hi);
+                    } else {
+                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        dst += 2;
+                    }
+                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    dst += 2;
+                } else {
+                    uint32_t hi = u / 10000;
+                    uint32_t rem = u - hi * 10000;
+                    uint32_t mid = rem / 100;
+                    uint32_t lo = rem - mid * 100;
+                    if (hi < 10) {
+                        *dst++ = static_cast<char>('0' + hi);
+                    } else {
+                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        dst += 2;
+                    }
+                    std::memcpy(dst, kDig2 + mid * 2, 2);
+                    dst += 2;
+                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    dst += 2;
+                }
+            } else if (NARI_LIKELY(out_end - dst >= 24)) {
+                auto [p, ec] = std::to_chars(dst, out_end, iv);
+                if (NARI_LIKELY(ec == std::errc())) {
+                    dst = p;
+                } else {
+                    break;
+                }
+            } else {
                 break;
             }
-            auto [p, ec] = std::to_chars(dst, out_end, v.get_int());
-            if (NARI_UNLIKELY(ec != std::errc())) {
-                break;
-            }
-            dst = p;
         } else if (v.is_bool()) {
             const char *s = v.get_bool() ? "true" : "false";
             const size_t n = v.get_bool() ? 4 : 5;
@@ -444,9 +485,14 @@ void jit_str_concat_chain_head(VM *vm) {
     vm->jit_safepoint();
 }
 
-// the IR pass mark_inplace_concat() proved that `a` (peek(1))
+// In-place variant: the IR pass mark_inplace_concat() proved that `a` (peek(1))
 // is the freshly-allocated, single-use result of a preceding StrConcat, so its
-// StringObj buffer is uniquely owned and safe to append into.
+// StringObj buffer is uniquely owned and safe to append into. This avoids the
+// O(n) prefix copy AND the fresh StringObj allocation that jit_str_concat does
+// every call, turning a left-associative concat chain from O(n^2)+n-allocs into
+// O(n)+1-alloc. Falls back to the copying path if `a` is unexpectedly not a
+// mutable heap string (immutable/interned/SSO/non-string) so it stays correct
+// even if an assumption is ever violated.
 void jit_str_concat_inplace(VM *vm) {
     Value &b = vm->peek(0);
     Value &a = vm->peek(1);
@@ -1148,8 +1194,9 @@ static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_
                     static const uint32_t value_id = intern_field("value");
                     const Value *previous_ptr = this_cell->get_field_by_id(value_id);
                     Value previous = previous_ptr ? *previous_ptr : Value::none();
-                    // overwriting the cell below removes its last root, and 
-                    // jit_call_value_impl can run user code that triggers GC before it is restored.
+                    // Root `previous`: overwriting the cell below removes
+                    // its last root, and jit_call_value_impl can run user
+                    // code that triggers GC before it is restored.
                     VM::TempRootScope root_scope(*vm);
                     root_scope.add(&previous);
                     this_cell->set_field_by_id(value_id, receiver);
@@ -2997,195 +3044,6 @@ bool stl_layouts_ok() {
     }();
     return ok;
 }
-
-extern "C" {
-// Deprecated implementations (see header)
-void jit_push_int(VM *vm, int64_t v) {
-    vm->push(Value::make_int_checked(v));
-}
-
-void jit_push_float(VM *vm, int64_t bits) {
-    double d;
-    memcpy(&d, &bits, sizeof(d));
-    vm->push(Value::make_float(d));
-}
-
-void jit_slot_store_raw(VM *vm, uint32_t idx, uint64_t raw) {
-    Value val = Value::from_raw(raw);
-    auto &frame = vm->current_frame();
-    vm->stack[frame.slot_base + idx] = val;
-    if (Value *cell = frame.find_open_upvalue(idx)) {
-        *cell = val;
-    }
-}
-
-void jit_slot_copy(VM *vm, uint32_t src_idx, uint32_t dst_idx) {
-    auto &frame = vm->current_frame();
-    Value val = vm->stack[frame.slot_base + src_idx];
-    if (Value *cell = frame.find_open_upvalue(src_idx)) {
-        val = *cell;
-    }
-    vm->stack[frame.slot_base + dst_idx] = val;
-    if (Value *cell = frame.find_open_upvalue(dst_idx)) {
-        *cell = val;
-    }
-}
-
-void jit_dup(VM *vm) {
-    vm->push(vm->peek());
-}
-
-void jit_load_true(VM *vm) {
-    vm->push(Value::make_bool(true));
-}
-
-void jit_load_false(VM *vm) {
-    vm->push(Value::make_bool(false));
-}
-
-void jit_load_zero(VM *vm) {
-    vm->push(Value::make_int(0));
-}
-
-void jit_load_one(VM *vm) {
-    vm->push(Value::make_int(1));
-}
-
-void jit_return(VM *vm) {
-    Value result = vm->pop();
-    size_t slot_base = vm->current_frame().slot_base;
-    vm->frames.pop_back();
-
-    if (!vm->frames.empty()) {
-        vm->stack.resize(slot_base);
-        vm->push(result);
-    } else {
-        vm->push(result);
-    }
-}
-
-void jit_make_object(VM *vm, uint32_t size) {
-    // collect pairs in insertion order (stack: `[key0, val0, ..., keyN, valN]` with valN on top)
-    std::vector<std::pair<std::string, Value>> pairs(size);
-    for (int i = static_cast<int>(size) - 1; i >= 0; i--) {
-        pairs[i].second = vm->pop();
-        pairs[i].first = vm->pop().to_string();
-    }
-    Value obj_val = Value::make_object();
-    ObjectObj *oobj = obj_val.get_obj_ptr();
-    if (size <= ObjectObj::kDictModeThreshold) {
-        oobj->fields.reserve(size);
-    }
-    for (auto &[k, v] : pairs) {
-        oobj->set_field(k, std::move(v));
-    }
-    vm->push(std::move(obj_val));
-    vm->jit_safepoint(); // result is on the stack (rooted) before any collect
-}
-
-void jit_check_type(VM *vm, uint32_t type_str_idx, uint32_t packed) {
-    uint8_t context = static_cast<uint8_t>((packed & 0xFF));
-    int src_line = static_cast<int>(((packed >> 8) & 0xFFFFFF));
-    // Peek the TOS value.
-    if (vm->stack.empty()) {
-        return; // should never happen! (TODO: add unreachable() here?)
-    }
-    const Value &val = vm->stack.back();
-
-    const std::string &expected = vm->chunk->strings[type_str_idx];
-
-    bool ok = false;
-    if (expected == "int") {
-        ok = val.is_int();
-    } else if (expected == "float") {
-        ok = val.is_float();
-    } else if (expected == "number") {
-        ok = val.is_numeric();
-    } else if (expected == "string") {
-        ok = val.is_string();
-    } else if (expected == "bool") {
-        ok = val.is_bool();
-    } else if (expected == "null") {
-        ok = val.is_none();
-    } else if (expected == "array") {
-        ok = val.is_array();
-    } else if (expected == "object") {
-        ok = val.is_object();
-    } else if (expected == "function") {
-        ok = val.is_function();
-    } else if (expected == "regex") {
-        ok = val.is_regex();
-    } else if (val.is_class_instance()) {
-        ok = (val.get_class_instance()->class_name == expected);
-    }
-    // else: unknown annotation, skip, this should only be possible if we add new types in the future, and the
-    // interpreter doesn't support it yet
-
-    if (ok) {
-        return; // fast path: type matches
-    }
-
-    // build the error message.
-    std::string actual;
-    if (val.is_none()) {
-        actual = "null";
-    } else if (val.is_int()) {
-        actual = "int";
-    } else if (val.is_float()) {
-        actual = "float";
-    } else if (val.is_string()) {
-        actual = "string";
-    } else if (val.is_bool()) {
-        actual = "bool";
-    } else if (val.is_array()) {
-        actual = "array";
-    } else if (val.is_object()) {
-        actual = "object";
-    } else if (val.is_function()) {
-        actual = "function";
-    } else if (val.is_regex()) {
-        actual = "regex";
-    } else if (val.is_class_instance()) {
-        actual = val.get_class_instance()->class_name;
-    } else {
-        actual = "unknown";
-    }
-
-    const char *ctx_str = context == 0 ? "parameter" : (context == 1 ? "return value" : "variable");
-
-    // resolve source location from the active call frame
-    std::string fn_name = "<anonymous>";
-    std::string src_file;
-    if (!vm->frames.empty()) {
-        const FunctionMeta *fn = vm->frames.back().function;
-        if (fn) {
-            if (!fn->name.empty()) {
-                fn_name = fn->name;
-            }
-            src_file = fn->source_file;
-        }
-    }
-    std::string loc;
-    if (!src_file.empty()) {
-        loc = " at '" + fn_name + "' (" + src_file;
-        if (src_line > 0) {
-            loc += ":" + std::to_string(src_line);
-        }
-        loc += ")";
-    }
-
-    std::string msg = std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
-
-    Value err = Value::make_string(msg);
-    if (!vm->dispatch_throw(err)) {
-        // uncaught, ensure stack non-empty for JIT safety
-        if (vm->stack.empty()) {
-            vm->push(Value::none());
-        }
-    }
-}
-
-} // extern "C"
 
 } // namespace jit
 } // namespace nari

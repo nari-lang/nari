@@ -72,7 +72,7 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
             rec.aborted = true;
             // A failed trace should not leave the function interpreting forever.
             if (!method_compiled(func_idx)) {
-                compile_method(*vm.chunk, func_idx);
+                compile_method(*vm.chunk, func_idx, &vm);
             }
         }
         return false;
@@ -84,6 +84,9 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
     const CompiledTrace *compiled = find_trace(func_idx, anchor_pc);
     if (compiled && compiled->valid) {
         assert(!vm.frames.empty() && "trace JIT entered with empty call frames");
+        if (vm.stack.size() + 64 > vm.stack.capacity()) {
+            vm.stack.reserve(std::max(vm.stack.size() + 64, vm.stack.capacity() * 2));
+        }
         jit_tls_prepare(vm);
         vm.trace_last_iters = 0;
         compiled->fn(&vm); // compiled trace sets the bytecode IP

@@ -53,12 +53,22 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
     auto abort_recording = [&]() {
         rec.aborted = true;
         rec.pending_inline_func = nullptr;
+        rec.pending_closure_capture0 = nullptr;
     };
+
+    if ((rec.pending_inline_func != nullptr || rec.pending_closure_capture0 != nullptr) && op != OpCode::OP_CALL) {
+        abort_recording();
+        return;
+    }
 
     switch (op) {
         // loads
         case OpCode::OP_LOAD_VAR: {
             uint16_t slot = op16();
+            if (current_frame().find_open_upvalue(slot) != nullptr) {
+                abort_recording();
+                break;
+            }
             TraceType t = vtype(peek());
             if (t == TraceType::Int) {
                 jit::TraceStep s = { Kind::LoadIntVar };
@@ -112,7 +122,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
         case OpCode::OP_STORE_VAR: {
             // STORE_VAR = peek, no pop: interpreter stack unchanged
             uint16_t slot = op16();
-            if (rec.type_vstack.empty()) {
+            if (rec.type_vstack.empty() || current_frame().find_open_upvalue(slot) != nullptr) {
                 abort_recording();
                 break;
             }
@@ -589,7 +599,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 break;
             }
             rec.type_vstack.pop_back(); // pop Obj
-            jit::TraceStep s = { Kind::ObjGetProp };
+            jit::TraceStep s = jit::TraceStep::with_resume(Kind::ObjGetProp, insn_pc);
             s.prop_slot_index = trace_prop_slot;
             s.prop_val_type = vt;
             rec.steps.push_back(s);

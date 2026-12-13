@@ -32,6 +32,9 @@ class JitSession final {
     }
     MethodJITBase::CompiledFunc
     compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr, bool captures_ok = false);
+    bytecode::LeafMethodFn compile_leaf_method(const bytecode::Chunk &chunk, uint32_t idx, const ClassLayout *layout) {
+        return this->method ? this->method->compile_leaf_method_for_layout(chunk, idx, layout) : nullptr;
+    }
 
   private:
     const CompiledTrace *find_trace(uint32_t func_idx, size_t anchor_pc) const;
