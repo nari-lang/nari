@@ -303,12 +303,37 @@ inline void test(Compiler &cc, const Gp &a, int64_t imm) {
 #endif
 }
 
-// Jump if the previous arithmetic operation overflowed (x86 OF / ARM64 VS).
-inline void jo(Compiler &cc, const asmjit::Label &label) {
+inline void imul_checked(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b, const asmjit::Label &bail) {
 #if NARI_JIT_ARM64
-    cc.b(asmjit::arm::CondCode::kVS, label);
+    Gp hi = cc.new_gp64();
+    cc.smulh(hi, a, b);
+    cc.mul(dst, a, b);
+    Gp sign = cc.new_gp64();
+    cc.asr(sign, dst, asmjit::Imm(63));
+    cc.cmp(hi, sign);
+    cc.b(asmjit::arm::CondCode::kNE, bail);
 #else
-    cc.jo(label);
+    cc.mov(dst, a);
+    cc.imul(dst, b);
+    cc.jo(bail);
+#endif
+}
+
+inline void imul_imm_checked(Compiler &cc, const Gp &dst, const Gp &a, int64_t imm, const asmjit::Label &bail) {
+#if NARI_JIT_ARM64
+    Gp tmp = cc.new_gp64();
+    cc.mov(tmp, asmjit::Imm(imm));
+    imul_checked(cc, dst, a, tmp, bail);
+#else
+    if (imm >= INT32_MIN && imm <= INT32_MAX) {
+        cc.imul(dst, a, asmjit::Imm(static_cast<int32_t>(imm)));
+    } else {
+        Gp tmp = cc.new_gp64();
+        cc.mov(tmp, asmjit::Imm(imm));
+        cc.mov(dst, a);
+        cc.imul(dst, tmp);
+    }
+    cc.jo(bail);
 #endif
 }
 

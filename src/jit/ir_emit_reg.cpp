@@ -1212,12 +1212,11 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     arch::Gp lhs = sr_unbox_i48(ra);
                                     arch::Gp res = scc.new_gp64("sr_mul");
                                     if (rb.kind == SRE::IntConst && rb.cval >= INT32_MIN && rb.cval <= INT32_MAX) {
-                                        arch::imul_imm(scc, res, lhs, rb.cval);
+                                        arch::imul_imm_checked(scc, res, lhs, rb.cval, sr_bail);
                                     } else {
                                         arch::Gp rhs = sr_unbox_i48(rb);
-                                        arch::imul(scc, res, lhs, rhs);
+                                        arch::imul_checked(scc, res, lhs, rhs, sr_bail);
                                     }
-                                    arch::jo(scc, sr_bail);
                                     arch::Gp chk = scc.new_gp64("sr_mc");
                                     arch::mov_reg(scc, chk, res);
                                     arch::sign_extend_48(scc, chk);

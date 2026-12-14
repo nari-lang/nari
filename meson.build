@@ -611,12 +611,13 @@ elif is_darwin
     # macOS: dl is part of libSystem, libc++ is the default stdlib.
     platform_deps = []
 else
-    dl_dep = cc.find_library('dl', required: true)
+    # libdl was merged into libc in glibc 2.34 (and is a stub on Bionic),
+    # so treat it as optional where the platform no longer ships it.
+    dl_dep = cc.find_library('dl', required: false)
+    platform_deps = dl_dep.found() ? [dl_dep] : []
     if cc.has_header_symbol('version', '_LIBCPP_VERSION')
         _cxx_lib = cc.find_library('c++', required: true)
-        platform_deps = [dl_dep, _cxx_lib]
-    else
-        platform_deps = [dl_dep]
+        platform_deps += [_cxx_lib]
     endif
 endif
 
