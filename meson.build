@@ -5,7 +5,7 @@ project(
     # The codebase is exception-free. Let Meson select the compiler-specific
     # flags, including /EHs-c- for MSVC and -fno-exceptions for GCC/Clang.
     default_options: ['cpp_std=c++17', 'c_std=c11', 'cpp_eh=none'],
-    version: '0.0.1',
+    version: '0.5.0',
 )
 
 is_linux = host_machine.system() == 'linux'
@@ -205,6 +205,9 @@ if get_option('lto_mode') != 'none' and not is_wasm and not target_mcu and get_o
 endif
 
 add_project_arguments(cpp_args, language: 'cpp')
+
+# Single version definition used by --version output in all three binaries.
+add_project_arguments('-DNARI_VERSION_STR="' + meson.project_version() + '"', language: 'cpp')
 
 # TODO: I would be really really happy if someone could make this work with something else instead of python
 python3 = find_program('python3', required: true)

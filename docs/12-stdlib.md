@@ -21,7 +21,7 @@ Every program gets these globals without an import:
 | `stdlib_version` | Standard library version string |
 
 ```nari
-print(stdlib_version);   // "0.1.0"
+print(stdlib_version);   // same version string as `nari --version`
 ```
 
 Everything else needs an explicit import, for example

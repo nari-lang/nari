@@ -99,6 +99,7 @@
     X("__platform_environ", builtin_platform_environ)                                                                                      \
     X("__platform_cwd", builtin_platform_cwd)                                                                                              \
     X("__platform_isatty", builtin_platform_isatty)                                                                                        \
+    X("__stdlib_version", builtin_stdlib_version)                                                                                          \
     X("__process_exit", builtin_process_exit)                                                                                              \
     X("__process_argc", builtin_process_argc)                                                                                              \
     X("__process_argv", builtin_process_argv)                                                                                              \

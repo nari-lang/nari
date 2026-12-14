@@ -122,6 +122,11 @@ Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::Ca
     return Value::make_string(ENDIAN_STRING);
 }
 
+
+Value ScriptRuntime::builtin_stdlib_version(Value *, size_t, const nari::CallExpr *) {
+    return Value::make_string(NARI_VERSION_STR);
+}
+
 // true when jit is available, otherwise false if it's not compiled in or the STL layout ABI check fails
 Value ScriptRuntime::builtin_platform_jit(Value *, size_t, const nari::CallExpr *) {
 #ifndef DISABLE_JIT

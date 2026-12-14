@@ -391,6 +391,10 @@ int main(int argc, char **argv) {
         std::string a = argv[i];
         const std::string tl_opt = "--trace-level=";
 
+        if (a == "--version" || a == "-version") {
+            printf("nari %s\n", NARI_VERSION_STR);
+            return SUCCESS;
+        }
         if (a.rfind("--help", 0) == 0 || a.rfind("-h", 0) == 0) {
             fprintf(stderr, "%s", usage);
             return SUCCESS;

@@ -743,6 +743,7 @@ class ScriptRuntime {
     Value builtin_platform_environ(Value *, size_t, const CallExpr *);
     Value builtin_platform_cwd(Value *, size_t, const CallExpr *);
     Value builtin_platform_isatty(Value *, size_t, const CallExpr *);
+    Value builtin_stdlib_version(Value *, size_t, const CallExpr *);
 
     Value builtin_process_argc(Value *, size_t, const CallExpr *);
     Value builtin_process_argv(Value *, size_t, const CallExpr *);

@@ -14,6 +14,8 @@ check("os.type", typeof(platform.os) == "string");
 check("endianness.type", typeof(platform.endianness) == "string");
 check("hostname.type", typeof(platform.hostname) == "string");
 check("jit.type", typeof(platform.jit) == "bool");
+check("stdlib_version.type", typeof(stdlib_version) == "string");
+check("stdlib_version.nonempty", stdlib_version != "");
 
 // Consistency with the rest of the platform surface.
 check("arch.nonempty", platform.arch != "");
