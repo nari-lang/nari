@@ -185,6 +185,22 @@ Use the PowerShell build script from a normal PowerShell prompt:
 
 See [BUILD_WINDOWS.md](BUILD_WINDOWS.md) for detailed native Windows and Wine-based cross-build instructions.
 
+### Android Build (Termux / Bionic)
+
+Nari cross-compiles for `aarch64-linux-android` (API 24) with the NDK
+clang wrappers. First build the static OpenSSL/curl/zlib deps, then configure
+with the Android cross file (the bundled pkg-config wrapper keeps host
+libraries out of the cross build):
+
+```bash
+./scripts/build-android-deps.sh
+export PATH="$PWD/scripts:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+meson setup build/android --cross-file toolchain/android-aarch64.txt \
+  --buildtype=release -Dsystem_deps=true -Ddefault_library=static \
+  -Dmimalloc=disabled -Db_lto=true -Db_ndebug=true
+meson compile -C build/android
+```
+
 ### WebAssembly Build
 
 ```bash

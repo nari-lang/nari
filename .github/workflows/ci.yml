@@ -224,9 +224,86 @@ jobs:
             dist/*.zip.sha256
           if-no-files-found: error
 
+  android:
+    name: android-arm64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build python3-pip
+          pip install --break-system-packages meson
+
+      # static OpenSSL/curl/zlib for Android, built from pinned sources by
+      # scripts/build-android-deps.sh
+      - name: Cache Android deps
+        id: android-deps-cache
+        uses: actions/cache@v4
+        with:
+          path: build/android-deps
+          key: android-deps-${{ hashFiles('scripts/build-android-deps.sh') }}
+
+      - name: Build Android deps
+        if: steps.android-deps-cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-android-deps.sh
+
+      - name: Configure + compile (Android/Bionic)
+        run: |
+          export PATH="$PWD/scripts:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          meson setup build/android --cross-file toolchain/android-aarch64.txt \
+            --buildtype=release -Dsystem_deps=true -Ddefault_library=static \
+            -Dmimalloc=disabled -Db_lto=true -Db_ndebug=true
+          meson compile -C build/android
+
+      - name: Compute version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.tag }}"
+          else
+            VERSION="dev-$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Package (Android)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          NAME="nari-${VERSION}-android-arm64"
+          STAGE="dist/${NAME}"
+          mkdir -p "${STAGE}/bin"
+          cp build/android/nari build/android/naric build/android/nari-lsp "${STAGE}/bin/"
+          strip "${STAGE}/bin/nari" "${STAGE}/bin/naric" "${STAGE}/bin/nari-lsp" || true
+          cp LICENSE "${STAGE}/LICENSE" || true
+          cp README.md "${STAGE}/README.md" || true
+          ( cd dist && tar --format=ustar -czf "${NAME}.tar.gz" "${NAME}" )
+          ( cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256" )
+          rm -rf "${STAGE}"
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nari-android-arm64
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, android]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

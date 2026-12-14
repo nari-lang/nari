@@ -1,16 +1,16 @@
-# Android (Bionic; Termux or a normal app) cross file. 
-# Requires the NDK clang wrappers on PATH (like $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin).
-# Usage:
+# Android cross file. 
+# First build the static OpenSSL/curl deps (scripts/build-android-deps.sh), then:
 #   meson setup build/android-termux --cross-file toolchain/android-aarch64.txt \
 #     --buildtype=release -Dsystem_deps=true -Ddefault_library=static \
-#     -Dmimalloc=disabled -Db_lto=true
+#     -Dmimalloc=disabled -Db_lto=true -Db_ndebug=true
+# pkg-config is pinned to those deps via scripts/android-pkg-config.sh so host libraries can't leak into the build
 [binaries]
 c = 'aarch64-linux-android24-clang'
 cpp = 'aarch64-linux-android24-clang++'
 ar = 'llvm-ar'
 strip = 'llvm-strip'
 cmake = 'cmake'
-pkg-config = 'pkg-config'
+pkg-config = 'android-pkg-config.sh'
 
 [host_machine]
 system = 'android'
