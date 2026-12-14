@@ -63,6 +63,80 @@ enum class FFIType {
     Struct,  // custom structs passed by value
 };
 
+// Shared name -> FFIType mapping (single source for builtins/ffi.cpp + ffi.cpp).
+inline FFIType ffi_type_from_name(const std::string &name, FFIType fallback) {
+    if (name == "f32" || name == "float") {
+        return FFIType::Float;
+    }
+    if (name == "f64" || name == "double") {
+        return FFIType::Double;
+    }
+    if (name == "i8" || name == "int8" || name == "char") {
+        return FFIType::Int8;
+    }
+    if (name == "u8" || name == "uint8" || name == "uchar" || name == "byte") {
+        return FFIType::UInt8;
+    }
+    if (name == "i16" || name == "int16" || name == "short") {
+        return FFIType::Int16;
+    }
+    if (name == "u16" || name == "uint16" || name == "ushort" || name == "word") {
+        return FFIType::UInt16;
+    }
+    if (name == "i32" || name == "int" || name == "int32") {
+        return FFIType::Int32;
+    }
+    if (name == "i64" || name == "long" || name == "int64") {
+        return FFIType::Int64;
+    }
+    if (name == "u32" || name == "uint" || name == "uint32") {
+        return FFIType::UInt32;
+    }
+    if (name == "u64" || name == "ulong" || name == "uint64") {
+        return FFIType::UInt64;
+    }
+    if (name == "bool" || name == "boolean") {
+        return FFIType::Bool;
+    }
+    if (name == "string" || name == "pointer") {
+        return FFIType::Pointer;
+    }
+    if (name == "void") {
+        return FFIType::Void;
+    }
+    return fallback;
+}
+inline const char *ffi_type_canonical_name(FFIType t) {
+    switch (t) {
+        case FFIType::Float:
+            return "float";
+        case FFIType::Double:
+            return "double";
+        case FFIType::Int8:
+            return "i8";
+        case FFIType::UInt8:
+            return "u8";
+        case FFIType::Int16:
+            return "i16";
+        case FFIType::UInt16:
+            return "u16";
+        case FFIType::Int32:
+            return "int";
+        case FFIType::Int64:
+            return "long";
+        case FFIType::UInt32:
+            return "uint";
+        case FFIType::UInt64:
+            return "ulong";
+        case FFIType::Bool:
+            return "bool";
+        case FFIType::Pointer:
+            return "pointer";
+        default:
+            return "int";
+    }
+}
+
 struct FFIStructField {
     std::string name;
     FFIType type;
@@ -144,7 +218,7 @@ inline bool FFIStructField::operator==(const FFIStructField &other) const {
         (aggregate_def == nullptr) != (other.aggregate_def == nullptr)) {
         return false;
     }
-    return !aggregate_def || aggregate_def->name == other.aggregate_def->name;
+    return !aggregate_def || *aggregate_def == *other.aggregate_def;
 }
 
 struct FFISignature {
@@ -195,6 +269,28 @@ struct FFISignature {
 };
 
 struct FFISignatureHash {
+    static void hash_struct_def(std::size_t &h, const FFIStructDef &sdef) {
+        h ^= static_cast<size_t>(sdef.is_union);
+        h *= 0x100000001B3ULL;
+        for (char c : sdef.name) {
+            h ^= static_cast<unsigned char>(c);
+            h *= 0x100000001B3ULL;
+        }
+        for (const auto &field : sdef.fields) {
+            for (char c : field.name) {
+                h ^= static_cast<unsigned char>(c);
+                h *= 0x100000001B3ULL;
+            }
+            h ^= static_cast<size_t>(field.type);
+            h *= 0x100000001B3ULL;
+            h ^= field.count;
+            h *= 0x100000001B3ULL;
+            if (field.aggregate_def) {
+                hash_struct_def(h, *field.aggregate_def);
+            }
+        }
+    }
+
     std::size_t operator()(const FFISignature &sig) const {
         // pack return type + variadic + fixed count + param count into initial seed
         std::size_t h = static_cast<size_t>(sig.return_type);
@@ -209,42 +305,12 @@ struct FFISignatureHash {
 
         // hash struct definitions
         if (sig.return_struct_def) {
-            h ^= static_cast<size_t>(sig.return_struct_def->is_union);
-            h *= 0x100000001B3ULL;
-            for (char c : sig.return_struct_def->name) {
-                h ^= c;
-                h *= 0x100000001B3ULL;
-            }
-            for (const auto &field : sig.return_struct_def->fields) {
-                for (char c : field.name) {
-                    h ^= c;
-                    h *= 0x100000001B3ULL;
-                }
-                h ^= static_cast<size_t>(field.type);
-                h *= 0x100000001B3ULL;
-                h ^= field.count;
-                h *= 0x100000001B3ULL;
-            }
+            hash_struct_def(h, *sig.return_struct_def);
         }
 
         for (const auto &sdef : sig.param_struct_defs) {
             if (sdef) {
-                h ^= static_cast<size_t>(sdef->is_union);
-                h *= 0x100000001B3ULL;
-                for (char c : sdef->name) {
-                    h ^= c;
-                    h *= 0x100000001B3ULL;
-                }
-                for (const auto &field : sdef->fields) {
-                    for (char c : field.name) {
-                        h ^= c;
-                        h *= 0x100000001B3ULL;
-                    }
-                    h ^= static_cast<size_t>(field.type);
-                    h *= 0x100000001B3ULL;
-                    h ^= field.count;
-                    h *= 0x100000001B3ULL;
-                }
+                hash_struct_def(h, *sdef);
             }
         }
 
@@ -405,14 +471,14 @@ class FFICaller {
         bool prepared = false;
     };
 
-    using FFISigMap = std::unordered_map<FFISignature, FFICaller::CIFCache, FFISignatureHash>;
+    using FFISigMap = std::unordered_map<FFISignature, std::shared_ptr<FFICaller::CIFCache>, FFISignatureHash>;
 
   private:
     static FFISigMap cif_cache;
     static FFISigMap cif_variadic_cache;
 
-    static CIFCache &get_or_create_cif(const FFISignature &sig);
-    static CIFCache &get_or_create_cif_variadic(const FFISignature &sig);
+    static std::shared_ptr<CIFCache> get_or_create_cif(const FFISignature &sig);
+    static std::shared_ptr<CIFCache> get_or_create_cif_variadic(const FFISignature &sig);
 };
 
 // struct marshalling helpers

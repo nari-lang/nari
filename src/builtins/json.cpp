@@ -120,11 +120,47 @@ struct JsonDirectParser {
     const char *end;
     bool ok = true;
     std::string err;
-    // current container nesting; capped so malicious/degenerate input
-    // (e.g. 100k "[") can't overflow the C stack via recursion
+    // current container nesting, capped so malicious input can't overflow the C stack
     int depth = 0;
-    // Shape of the most recently built object
-    const ObjectShape *spec_shape = nullptr;
+    // Shape cache across objects and calls within this ScriptRuntime.
+    const ObjectShape **recent_shapes = nullptr;
+    static constexpr size_t kRecentShapes = 8;
+
+    void remember_shape(const ObjectShape *s) {
+        if (!recent_shapes || !s || s->field_ids.empty()) {
+            return;
+        }
+        if (recent_shapes[0] == s) {
+            return;
+        }
+        size_t pos = kRecentShapes - 1;
+        for (size_t i = 1; i < kRecentShapes; i++) {
+            if (recent_shapes[i] == s) {
+                pos = i;
+                break;
+            }
+        }
+        for (size_t i = pos; i > 0; i--) {
+            recent_shapes[i] = recent_shapes[i - 1];
+        }
+        recent_shapes[0] = s;
+    }
+
+    static bool shape_keys_clean(const ObjectShape *s) {
+        if (NARI_LIKELY(s->json_keys_clean != 0)) {
+            return s->json_keys_clean == 1;
+        }
+        for (size_t i = 0; i < s->field_ids.size(); i++) {
+            for (unsigned char c : s->name_at(i)) {
+                if (c < 0x20 || c == '"' || c == '\\') {
+                    s->json_keys_clean = 2;
+                    return false;
+                }
+            }
+        }
+        s->json_keys_clean = 1;
+        return true;
+    }
 
     void fail(const char *msg) {
         if (ok) {
@@ -186,7 +222,7 @@ struct JsonDirectParser {
         std::string out;
         while (ok) {
             const char *run = p;
-            while (p < end && *p != '"' && *p != '\\') {
+            while (p < end && *p != '"' && *p != '\\' && static_cast<unsigned char>(*p) >= 0x20) {
                 p++;
             }
             if (p > run) {
@@ -194,6 +230,10 @@ struct JsonDirectParser {
             }
             if (p >= end) {
                 fail("unterminated string");
+                break;
+            }
+            if (static_cast<unsigned char>(*p) < 0x20) {
+                fail("unescaped control character in string");
                 break;
             }
             char c = *p++;
@@ -266,21 +306,29 @@ struct JsonDirectParser {
         return out;
     }
 
-    bool match_shape_key(const std::string &expected) {
-        if (p >= end || *p != '"') {
-            return false;
-        }
-        for (unsigned char c : expected) {
-            if (c < 0x20 || c == '"' || c == '\\') {
-                return false;
-            }
-        }
+    NARI_ALWAYS_INLINE bool match_shape_key_clean(const std::string &expected) {
         const size_t size = expected.size();
-        if (static_cast<size_t>(end - p) < size + 2 || p[size + 1] != '"' || std::memcmp(p + 1, expected.data(), size) != 0) {
+        if (NARI_UNLIKELY(
+                static_cast<size_t>(end - p) < size + 2 || *p != '"' || p[size + 1] != '"' || std::memcmp(p + 1, expected.data(), size) != 0
+            )) {
             return false;
         }
         p += size + 2;
         return true;
+    }
+
+    Value parse_string_value() {
+        // Fast path: unescaped string directly to StringObj without temporary std::string.
+        const char *q = p + 1;
+        const char *run = q;
+        while (q < end && *q != '"' && *q != '\\' && static_cast<unsigned char>(*q) >= 0x20) {
+            q++;
+        }
+        if (NARI_LIKELY(q < end && *q == '"')) {
+            p = q + 1;
+            return Value::make_string_sv(run, static_cast<size_t>(q - run));
+        }
+        return Value::make_string(parse_string());
     }
 
     Value parse_number() {
@@ -290,17 +338,27 @@ struct JsonDirectParser {
             negative = true;
             p++;
         }
+        if (p >= end || *p < '0' || *p > '9') {
+            fail("invalid number");
+            return Value::none();
+        }
         bool is_float = false;
-        bool have_digit = false;
         bool int_overflow = false;
         uint64_t magnitude = 0;
         const uint64_t max_magnitude = negative ? uint64_t(INT64_MAX) + 1 : uint64_t(INT64_MAX);
-        while (p < end) {
-            char c = *p;
-            if (c >= '0' && c <= '9') {
-                have_digit = true;
-                if (!is_float && !int_overflow) {
-                    const uint64_t digit = static_cast<uint64_t>(c - '0');
+        if (*p == '0') {
+            p++;
+            if (p < end && *p >= '0' && *p <= '9') {
+                fail("leading zero in number");
+                return Value::none();
+            }
+        } else {
+            const char *dstart = p;
+            while (p < end && *p >= '0' && *p <= '9') {
+                const uint64_t digit = static_cast<uint64_t>(*p - '0');
+                if (NARI_LIKELY(static_cast<size_t>(p - dstart) < 18)) {
+                    magnitude = magnitude * 10 + digit;
+                } else if (!int_overflow) {
                     if (magnitude > (max_magnitude - digit) / 10) {
                         int_overflow = true;
                     } else {
@@ -308,17 +366,35 @@ struct JsonDirectParser {
                     }
                 }
                 p++;
-            } else if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                is_float = true;
-                p++;
-            } else {
-                break;
             }
         }
-        // Fast path: a plain integer (no '.'/'e'/'E'/'+').
-        // The scanner already delimited [start, p), std::from_chars parses it in place with no string allocation and no
-        // locale.
-        if (!is_float && have_digit && !int_overflow) {
+        if (p < end && *p == '.') {
+            is_float = true;
+            p++;
+            if (p >= end || *p < '0' || *p > '9') {
+                fail("invalid fractional part in number");
+                return Value::none();
+            }
+            while (p < end && *p >= '0' && *p <= '9') {
+                p++;
+            }
+        }
+        if (p < end && (*p == 'e' || *p == 'E')) {
+            is_float = true;
+            p++;
+            if (p < end && (*p == '+' || *p == '-')) {
+                p++;
+            }
+            if (p >= end || *p < '0' || *p > '9') {
+                fail("invalid exponent in number");
+                return Value::none();
+            }
+            while (p < end && *p >= '0' && *p <= '9') {
+                p++;
+            }
+        }
+        // Fast path: a plain integer (no '.'/'e'/'E').
+        if (!is_float && !int_overflow) {
             if (negative) {
                 if (magnitude == uint64_t(INT64_MAX) + 1) {
                     return Value::make_int_checked(INT64_MIN);
@@ -327,44 +403,42 @@ struct JsonDirectParser {
             }
             return Value::make_int_checked(static_cast<int64_t>(magnitude));
         }
-        if (!is_float) {
-            int64_t iv = 0;
-            auto [ptr, ec] = std::from_chars(start, p, iv);
-            if (ec == std::errc() && ptr == p) {
-                return Value::make_int_checked(iv);
-            }
-        }
         std::string num(start, static_cast<size_t>(p - start));
-        if (num.empty() || num == "-") {
+        char *endp = nullptr;
+        double dv = std::strtod(num.c_str(), &endp);
+        if (!endp || endp != num.c_str() + num.size() || std::isnan(dv)) {
             fail("invalid number");
             return Value::none();
         }
-        if (is_float) {
-            return Value::make_float(std::strtod(num.c_str(), nullptr));
-        }
-        errno = 0;
-        char *endp = nullptr;
-        long long iv = std::strtoll(num.c_str(), &endp, 10);
-        if (errno == ERANGE) {
-            // out of int64 range: fall back to double like nlohmann does
-            return Value::make_float(std::strtod(num.c_str(), nullptr));
-        }
-        return Value::make_int_checked(static_cast<int64_t>(iv));
+        return Value::make_float(dv);
     }
 
     Value parse_array() {
         p++; // '['
-        std::vector<Value> arr;
         skip_ws();
         if (p < end && *p == ']') {
             p++;
-            return Value::make_array(std::move(arr));
+            return Value::make_array(nullptr, 0);
         }
-        arr.reserve(4);
+        constexpr size_t kInlineArr = 16;
+        Value iv[kInlineArr];
+        size_t count = 0;
+        std::vector<Value> overflow;
         while (ok) {
-            arr.push_back(parse_value());
+            Value v = parse_value();
             if (!ok) {
                 break;
+            }
+            if (NARI_LIKELY(overflow.empty() && count < kInlineArr)) {
+                iv[count++] = std::move(v);
+            } else {
+                if (overflow.empty()) {
+                    overflow.reserve(32);
+                    for (size_t i = 0; i < count; i++) {
+                        overflow.push_back(std::move(iv[i]));
+                    }
+                }
+                overflow.push_back(std::move(v));
             }
             skip_ws();
             if (p >= end) {
@@ -380,7 +454,10 @@ struct JsonDirectParser {
                 break;
             }
         }
-        return Value::make_array(std::move(arr));
+        if (NARI_LIKELY(overflow.empty())) {
+            return Value::make_array(iv, count);
+        }
+        return Value::make_array(std::move(overflow));
     }
 
     Value parse_object() {
@@ -391,14 +468,44 @@ struct JsonDirectParser {
             return Value::make_object();
         }
 
-        // collect key/value pairs first then build, so we can add a cached shape in one shot.
-        constexpr size_t kInline = 8;
-        std::string ik[kInline];
+        // Collect values first so a shape hit builds the ObjectObj in one shot
+        // with zero key std::string allocations or field interning.
+        constexpr size_t kInline = 12;
         Value iv[kInline];
-        std::vector<std::pair<std::string, Value>> overflow;
+        std::vector<Value> overflow_vals;
+        std::vector<std::string> slow_keys;
         size_t count = 0;
-        const ObjectShape *expected_shape = spec_shape;
-        bool shape_matches = expected_shape != nullptr;
+
+        // Pick a candidate shape from recent_shapes by matching the first key.
+        const ObjectShape *expected_shape = nullptr;
+        bool shape_matches = false;
+        bool shape_has_prefixes = false;
+        if (recent_shapes && p < end && *p == '"') {
+            for (size_t si = 0; si < kRecentShapes; si++) {
+                const ObjectShape *cand = recent_shapes[si];
+                if (!cand) {
+                    break;
+                }
+                if (cand->json_key_prefixes.size() == cand->field_ids.size() && !cand->json_key_prefixes.empty()) {
+                    const std::string &kp0 = cand->json_key_prefixes[0]; // "\"key\":"
+                    const size_t klen = kp0.size() - 1;                  // "\"key\""
+                    if (static_cast<size_t>(end - p) >= klen && std::memcmp(p, kp0.data(), klen) == 0) {
+                        expected_shape = cand;
+                        shape_matches = true;
+                        shape_has_prefixes = true;
+                        break;
+                    }
+                } else if (shape_keys_clean(cand)) {
+                    const std::string &k0 = cand->name_at(0);
+                    const size_t sz = k0.size();
+                    if (static_cast<size_t>(end - p) >= sz + 2 && p[sz + 1] == '"' && std::memcmp(p + 1, k0.data(), sz) == 0) {
+                        expected_shape = cand;
+                        shape_matches = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         while (ok) {
             skip_ws();
@@ -406,37 +513,63 @@ struct JsonDirectParser {
                 fail("expected string key in object");
                 break;
             }
-            std::string key;
-            if (!shape_matches || count >= expected_shape->field_ids.size() || !match_shape_key(expected_shape->name_at(count))) {
-                if (shape_matches) {
-                    for (size_t i = 0; i < count; i++) {
-                        if (i < kInline) {
-                            ik[i] = expected_shape->name_at(i);
-                        } else {
-                            overflow[i - kInline].first = expected_shape->name_at(i);
+            bool matched_colon = false;
+            if (NARI_LIKELY(shape_matches && count < expected_shape->field_ids.size())) {
+                if (NARI_LIKELY(shape_has_prefixes)) {
+                    const std::string &kp = expected_shape->json_key_prefixes[count];
+                    const char *kdata = count ? kp.data() + 1 : kp.data();
+                    const size_t klen = count ? kp.size() - 1 : kp.size(); // "\"key\":"
+                    if (NARI_LIKELY(static_cast<size_t>(end - p) >= klen && std::memcmp(p, kdata, klen) == 0)) {
+                        p += klen;
+                        matched_colon = true;
+                    } else if (static_cast<size_t>(end - p) >= klen - 1 && std::memcmp(p, kdata, klen - 1) == 0) {
+                        p += klen - 1;
+                    } else {
+                        slow_keys.reserve(count + 4);
+                        for (size_t i = 0; i < count; i++) {
+                            slow_keys.push_back(expected_shape->name_at(i));
                         }
+                        shape_matches = false;
+                        slow_keys.push_back(parse_string());
+                    }
+                } else if (match_shape_key_clean(expected_shape->name_at(count))) {
+                    // Key matched cached shape slot `count`.
+                } else {
+                    slow_keys.reserve(count + 4);
+                    for (size_t i = 0; i < count; i++) {
+                        slow_keys.push_back(expected_shape->name_at(i));
+                    }
+                    shape_matches = false;
+                    slow_keys.push_back(parse_string());
+                }
+            } else {
+                if (shape_matches) {
+                    slow_keys.reserve(count + 4);
+                    for (size_t i = 0; i < count; i++) {
+                        slow_keys.push_back(expected_shape->name_at(i));
                     }
                     shape_matches = false;
                 }
-                key = parse_string();
+                slow_keys.push_back(parse_string());
             }
             if (!ok) {
                 break;
             }
-            skip_ws();
-            if (p >= end || *p++ != ':') {
-                fail("expected ':' in object");
-                break;
+            if (!matched_colon) {
+                skip_ws();
+                if (p >= end || *p++ != ':') {
+                    fail("expected ':' in object");
+                    break;
+                }
             }
             Value v = parse_value();
             if (!ok) {
                 break;
             }
             if (count < kInline) {
-                ik[count] = std::move(key);
                 iv[count] = std::move(v);
             } else {
-                overflow.emplace_back(std::move(key), std::move(v));
+                overflow_vals.push_back(std::move(v));
             }
             count++;
             skip_ws();
@@ -457,40 +590,42 @@ struct JsonDirectParser {
             return Value::make_object();
         }
 
-        if (shape_matches && expected_shape->field_ids.size() != count) {
-            for (size_t i = 0; i < count; i++) {
-                if (i < kInline) {
-                    ik[i] = expected_shape->name_at(i);
-                } else {
-                    overflow[i - kInline].first = expected_shape->name_at(i);
-                }
+        auto val_at = [&](size_t i) -> Value & { return i < kInline ? iv[i] : overflow_vals[i - kInline]; };
+
+        // Fast path: all keys matched `expected_shape` in order.
+        if (NARI_LIKELY(shape_matches && count > 0 && expected_shape->field_ids.size() == count)) {
+            ObjectObj *oobj;
+            Value *dst;
+            if (NARI_LIKELY(count <= ObjectObj::kInlineFieldCap)) {
+                oobj = new ObjectObj(expected_shape, static_cast<uint32_t>(count));
+                dst = oobj->inline_fields_ptr();
+            } else {
+                oobj = new ObjectObj(expected_shape);
+                dst = oobj->init_fields_uninitialized(static_cast<uint32_t>(count));
+                oobj->shape_version = static_cast<uint32_t>(count);
             }
-            shape_matches = false;
+            for (size_t i = 0; i < count; i++) {
+                dst[i] = val_at(i);
+            }
+            GarbageCollector::instance().track_sized(oobj, static_cast<uint32_t>(sizeof(ObjectObj) + count * sizeof(Value)));
+            remember_shape(expected_shape);
+            return Value::from_raw(Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj));
+        }
+
+        if (shape_matches) {
+            slow_keys.reserve(count);
+            for (size_t i = 0; i < count; i++) {
+                slow_keys.push_back(expected_shape->name_at(i));
+            }
         }
 
         Value obj = Value::make_object();
         ObjectObj *oobj = obj.get_obj_ptr();
-        auto key_at = [&](size_t i) -> std::string & { return i < kInline ? ik[i] : overflow[i - kInline].first; };
-        auto val_at = [&](size_t i) -> Value & { return i < kInline ? iv[i] : overflow[i - kInline].second; };
-
-        // Fast path: same keys (in order) as the previous object, we reuse its
-        // shape, fill fields by slot, skips interning/transition hashing.
-        if (shape_matches && count > 0 && expected_shape->field_ids.size() == count) {
-            oobj->shape = expected_shape;
-            oobj->fields.resize(count);
-            for (size_t i = 0; i < count; i++) {
-                oobj->fields[i] = std::move(val_at(i));
-            }
-            oobj->shape_version = static_cast<uint32_t>(count);
-            spec_shape = expected_shape;
-            return obj;
-        }
-        // slow path: build via set_field, then remember the resulting shape.
         for (size_t i = 0; i < count; i++) {
-            oobj->set_field(key_at(i), std::move(val_at(i)));
+            oobj->set_field(slow_keys[i], std::move(val_at(i)));
         }
         if (!oobj->dict_mode && !oobj->shape->field_ids.empty()) {
-            spec_shape = oobj->shape;
+            remember_shape(oobj->shape);
         }
         return obj;
     }
@@ -536,7 +671,7 @@ struct JsonDirectParser {
                 return v;
             }
             case '"':
-                return Value::make_string(parse_string());
+                return parse_string_value();
             case 't':
                 if (!match_lit("true")) {
                     fail("invalid literal");
@@ -568,12 +703,12 @@ Value ScriptRuntime::builtin_json_parse(Value *argvals, size_t argc, const CallE
         return runtime_fatal("TypeError: JSON.parse requires a string argument", call);
     }
     const std::string &src = argvals[0].get_string();
-    // persist the last object shape to attempt to avoid recompiling for homogeneous records
-    static thread_local const ObjectShape *json_last_shape = nullptr;
+    // No cross-parse shape cache: a thread_local ObjectShape* would dangle
+    // if the shape registry were reset between runs on this thread. The
+    // parser still reuses the shape of objects parsed earlier in this call.
     JsonDirectParser jp{ src.data(), src.data() + src.size() };
-    jp.spec_shape = json_last_shape;
+    jp.recent_shapes = json_shape_cache;
     Value result = jp.parse_value();
-    json_last_shape = jp.spec_shape;
     if (jp.ok) {
         jp.skip_ws();
         if (jp.p != jp.end) {
@@ -639,62 +774,248 @@ static void json_escape_into(const std::string &s, std::string &out) {
     }
 }
 
+// Fast flat char buffer for compact JSON serialization, eliminating per-token
+// libc++ std::string::append/push_back PLT calls.
+struct JsonOutBuf {
+    static constexpr size_t kStackCap = 512;
+    char stack_buf[kStackCap];
+    char *beg = stack_buf;
+    char *cur = stack_buf;
+    char *end = stack_buf + kStackCap;
+    bool on_heap = false;
+
+    ~JsonOutBuf() {
+        if (on_heap) {
+            std::free(beg);
+        }
+    }
+
+    void grow(size_t need) {
+        const size_t used = static_cast<size_t>(cur - beg);
+        size_t new_cap = static_cast<size_t>(end - beg) * 2;
+        if (new_cap < used + need) {
+            new_cap = used + need + 64;
+        }
+        char *nb;
+        if (on_heap) {
+            nb = static_cast<char *>(std::realloc(beg, new_cap));
+        } else {
+            nb = static_cast<char *>(std::malloc(new_cap));
+            if (nb) {
+                std::memcpy(nb, beg, used);
+            }
+        }
+        if (!nb) {
+            std::abort();
+        }
+        beg = nb;
+        cur = nb + used;
+        end = nb + new_cap;
+        on_heap = true;
+    }
+
+    NARI_ALWAYS_INLINE void ensure(size_t n) {
+        if (NARI_UNLIKELY(static_cast<size_t>(end - cur) < n)) {
+            grow(n);
+        }
+    }
+
+    NARI_ALWAYS_INLINE void put(char c) {
+        ensure(1);
+        *cur++ = c;
+    }
+
+    NARI_ALWAYS_INLINE void put_bytes(const char *s, size_t n) {
+        ensure(n);
+        std::memcpy(cur, s, n);
+        cur += n;
+    }
+
+    NARI_ALWAYS_INLINE void put_int(int64_t v) {
+        ensure(24);
+        if (NARI_LIKELY(v >= 0 && v < 1000000)) {
+            static constexpr char digits200[201] = 
+                "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                "8081828384858687888990919293949596979899";
+            
+            uint32_t u = static_cast<uint32_t>(v);
+            if (u < 10) {
+                *cur++ = static_cast<char>('0' + u);
+            } else if (u < 100) {
+                std::memcpy(cur, digits200 + u * 2, 2);
+                cur += 2;
+            } else if (u < 1000) {
+                uint32_t q = u / 100;
+                uint32_t r = u - q * 100;
+                *cur++ = static_cast<char>('0' + q);
+                std::memcpy(cur, digits200 + r * 2, 2);
+                cur += 2;
+            } else if (u < 10000) {
+                uint32_t q = u / 100;
+                uint32_t r = u - q * 100;
+                std::memcpy(cur, digits200 + q * 2, 2);
+                std::memcpy(cur + 2, digits200 + r * 2, 2);
+                cur += 4;
+            } else if (u < 100000) {
+                uint32_t q1 = u / 10000;
+                uint32_t r1 = u - q1 * 10000;
+                uint32_t q2 = r1 / 100;
+                uint32_t r2 = r1 - q2 * 100;
+                *cur++ = static_cast<char>('0' + q1);
+                std::memcpy(cur, digits200 + q2 * 2, 2);
+                std::memcpy(cur + 2, digits200 + r2 * 2, 2);
+                cur += 4;
+            } else {
+                uint32_t q1 = u / 10000;
+                uint32_t r1 = u - q1 * 10000;
+                uint32_t q2 = r1 / 100;
+                uint32_t r2 = r1 - q2 * 100;
+                std::memcpy(cur, digits200 + q1 * 2, 2);
+                std::memcpy(cur + 2, digits200 + q2 * 2, 2);
+                std::memcpy(cur + 4, digits200 + r2 * 2, 2);
+                cur += 6;
+            }
+            return;
+        }
+        auto res = std::to_chars(cur, cur + 24, v);
+        cur = res.ptr;
+    }
+
+    void put_escaped_string_quoted(const std::string &s) {
+        static const char *hex = "0123456789abcdef";
+        const char *data = s.data();
+        const size_t sz = s.size();
+        size_t clean = 0;
+        while (clean < sz) {
+            unsigned char c = static_cast<unsigned char>(data[clean]);
+            if (NARI_UNLIKELY(c < 0x20 || c == '"' || c == '\\')) {
+                break;
+            }
+            clean++;
+        }
+        if (NARI_LIKELY(clean == sz)) {
+            ensure(sz + 2);
+            *cur++ = '"';
+            std::memcpy(cur, data, sz);
+            cur += sz;
+            *cur++ = '"';
+            return;
+        }
+        ensure(clean + 2);
+        *cur++ = '"';
+        std::memcpy(cur, data, clean);
+        cur += clean;
+        for (size_t i = clean; i < sz; i++) {
+            unsigned char c = static_cast<unsigned char>(data[i]);
+            ensure(6);
+            switch (c) {
+                case '"':
+                    cur[0] = '\\';
+                    cur[1] = '"';
+                    cur += 2;
+                    break;
+                case '\\':
+                    cur[0] = '\\';
+                    cur[1] = '\\';
+                    cur += 2;
+                    break;
+                case '\b':
+                    cur[0] = '\\';
+                    cur[1] = 'b';
+                    cur += 2;
+                    break;
+                case '\f':
+                    cur[0] = '\\';
+                    cur[1] = 'f';
+                    cur += 2;
+                    break;
+                case '\n':
+                    cur[0] = '\\';
+                    cur[1] = 'n';
+                    cur += 2;
+                    break;
+                case '\r':
+                    cur[0] = '\\';
+                    cur[1] = 'r';
+                    cur += 2;
+                    break;
+                case '\t':
+                    cur[0] = '\\';
+                    cur[1] = 't';
+                    cur += 2;
+                    break;
+                default:
+                    if (c < 0x20) {
+                        cur[0] = '\\';
+                        cur[1] = 'u';
+                        cur[2] = '0';
+                        cur[3] = '0';
+                        cur[4] = hex[(c >> 4) & 0xF];
+                        cur[5] = hex[c & 0xF];
+                        cur += 6;
+                    } else {
+                        *cur++ = static_cast<char>(c);
+                    }
+            }
+        }
+        put('"');
+    }
+
+    const char *data() const {
+        return beg;
+    }
+    size_t size() const {
+        return static_cast<size_t>(cur - beg);
+    }
+};
+
 // Direct Value -> compact JSON text. Object/class keys are emitted in insertion order.
 // Returns false on cyclic or too-deeply-nested input (out is left partial).
-static bool value_to_json_string(const Value &v, std::string &out, std::vector<const void *> &seen) {
-    if (v.is_none()) {
-        out += "null";
-        return true;
-    }
-    if (v.is_bool()) {
-        out += v.get_bool() ? "true" : "false";
-        return true;
-    }
+static bool value_to_json_buf(const Value &v, JsonOutBuf &out, std::vector<const void *> &seen) {
     if (v.is_int()) {
-        char buf[24];
-        auto res = std::to_chars(buf, buf + sizeof(buf), v.get_int());
-        out.append(buf, res.ptr - buf); // no temp string allocation
-        return true;
-    }
-    if (v.is_float()) {
-        append_json_float(out, v.get_float());
+        out.put_int(v.get_int());
         return true;
     }
     if (v.is_string()) {
-        out += '"';
-        json_escape_into(v.get_string(), out);
-        out += '"';
+        out.put_escaped_string_quoted(v.get_string());
         return true;
     }
-    if (v.is_bytes()) {
-        out += '[';
-        const auto &data = v.get_bytes();
-        for (size_t i = 0; i < data.size(); i++) {
-            if (i) {
-                out += ',';
-            }
-            char buf[8];
-            auto res = std::to_chars(buf, buf + sizeof(buf), static_cast<unsigned>(data[i]));
-            out.append(buf, res.ptr - buf);
+    if (v.is_bool()) {
+        if (v.get_bool()) {
+            out.put_bytes("true", 4);
+        } else {
+            out.put_bytes("false", 5);
         }
-        out += ']';
+        return true;
+    }
+    if (v.is_none()) {
+        out.put_bytes("null", 4);
+        return true;
+    }
+    if (v.is_float()) {
+        std::string ftmp;
+        append_json_float(ftmp, v.get_float());
+        out.put_bytes(ftmp.data(), ftmp.size());
         return true;
     }
     if (v.is_array()) {
         if (!json_enter(seen, v.heap_ptr())) {
             return false;
         }
-        out += '[';
+        out.put('[');
         const auto &a = v.get_array();
-        for (size_t i = 0; i < a.size(); i++) {
+        const size_t n = a.size();
+        const Value *els = a.data();
+        for (size_t i = 0; i < n; i++) {
             if (i) {
-                out += ',';
+                out.put(',');
             }
-            if (!value_to_json_string(a[i], out, seen)) {
+            if (!value_to_json_buf(els[i], out, seen)) {
                 return false;
             }
         }
-        out += ']';
+        out.put(']');
         seen.pop_back();
         return true;
     }
@@ -702,20 +1023,32 @@ static bool value_to_json_string(const Value &v, std::string &out, std::vector<c
         if (!json_enter(seen, v.heap_ptr())) {
             return false;
         }
-        out += '{';
+        out.put('{');
         const ObjectObj *o = v.get_obj_ptr();
         if (!o->dict_mode) {
             // shape mode: fields[i] is the value for shape->name_at(i).
-            // Iterate by slot to avoid hashing each field name (get_keys + get_field).
-            const size_t n_named = o->shape->field_ids.size();
-            for (size_t i = 0; i < n_named && i < o->fields.size(); i++) {
-                if (i) {
-                    out += ',';
+            // Cache pre-escaped "\"key\":" / ",\"key\":" prefixes on the shape.
+            const ObjectShape *sh = o->shape;
+            const size_t n_named = sh->field_ids.size();
+            if (NARI_UNLIKELY(sh->json_key_prefixes.size() != n_named)) {
+                sh->json_key_prefixes.resize(n_named);
+                for (size_t i = 0; i < n_named; i++) {
+                    std::string &kp = sh->json_key_prefixes[i];
+                    kp.clear();
+                    if (i) {
+                        kp.push_back(',');
+                    }
+                    kp.push_back('"');
+                    json_escape_into(sh->name_at(i), kp);
+                    kp.append("\":", 2);
                 }
-                out += '"';
-                json_escape_into(o->shape->name_at(i), out);
-                out += "\":";
-                if (!value_to_json_string(o->fields[i], out, seen)) {
+            }
+            const size_t n = std::min(n_named, o->fields.size());
+            const Value *fvals = o->fields.data();
+            const std::string *prefixes = sh->json_key_prefixes.data();
+            for (size_t i = 0; i < n; i++) {
+                out.put_bytes(prefixes[i].data(), prefixes[i].size());
+                if (!value_to_json_buf(fvals[i], out, seen)) {
                     return false;
                 }
             }
@@ -724,46 +1057,56 @@ static bool value_to_json_string(const Value &v, std::string &out, std::vector<c
             for (const auto &name : o->get_keys()) {
                 if (const Value *val = o->get_field(name)) {
                     if (!first) {
-                        out += ',';
+                        out.put(',');
                     }
                     first = false;
-                    out += '"';
-                    json_escape_into(name, out);
-                    out += "\":";
-                    if (!value_to_json_string(*val, out, seen)) {
+                    out.put_escaped_string_quoted(name);
+                    out.put(':');
+                    if (!value_to_json_buf(*val, out, seen)) {
                         return false;
                     }
                 }
             }
         }
-        out += '}';
+        out.put('}');
         seen.pop_back();
+        return true;
+    }
+    if (v.is_bytes()) {
+        out.put('[');
+        const auto &data = v.get_bytes();
+        for (size_t i = 0; i < data.size(); i++) {
+            if (i) {
+                out.put(',');
+            }
+            out.put_int(static_cast<int64_t>(data[i]));
+        }
+        out.put(']');
         return true;
     }
     if (v.is_class_instance()) {
         if (!json_enter(seen, v.heap_ptr())) {
             return false;
         }
-        out += '{';
+        out.put('{');
         const ClassInstance *ci = v.get_class_instance();
         if (ci->layout) {
             for (size_t i = 0; i < ci->field_values.size(); i++) {
                 if (i) {
-                    out += ',';
+                    out.put(',');
                 }
-                out += '"';
-                json_escape_into(ci->layout->names[i], out);
-                out += "\":";
-                if (!value_to_json_string(ci->field_values[i], out, seen)) {
+                out.put_escaped_string_quoted(ci->layout->names[i]);
+                out.put(':');
+                if (!value_to_json_buf(ci->field_values[i], out, seen)) {
                     return false;
                 }
             }
         }
-        out += '}';
+        out.put('}');
         seen.pop_back();
         return true;
     }
-    out += "null";
+    out.put_bytes("null", 4);
     return true;
 }
 
@@ -785,20 +1128,11 @@ Value ScriptRuntime::builtin_json_stringify(Value *argvals, size_t argc, const C
     seen.clear();
     // compact output serializes directly from the Value, no DOM in between
     if (indent < 0) {
-        static thread_local size_t output_size_hint = 64;
-        std::string out;
-        out.reserve(output_size_hint);
-        if (!value_to_json_string(argvals[0], out, seen)) {
+        JsonOutBuf out;
+        if (!value_to_json_buf(argvals[0], out, seen)) {
             return make_err(Value::make_string("TypeError: JSON.stringify: cyclic or too deeply nested structure"));
         }
-        size_t new_hint = out.size();
-        if (new_hint < 64) {
-            new_hint = 64;
-        } else if (new_hint > 64 * 1024) {
-            new_hint = 64 * 1024;
-        }
-        output_size_hint = new_hint;
-        return make_ok(Value::make_string(std::move(out)));
+        return make_ok(Value::make_string_sv(out.data(), out.size()));
     }
     bool ok = true;
     // Nari strings can carry arbitrary bytes; the pretty-printer replaces

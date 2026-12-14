@@ -155,6 +155,9 @@ inline Value Value::make_int_checked(int64_t val) {
 inline Value Value::make_float(double val) {
     Value new_val;
     std::memcpy(&new_val._raw, &val, sizeof(double));
+    if (NARI_UNLIKELY((new_val._raw >> 48) >= TAG_HEAP)) {
+        new_val._raw = 0x7FF8000000000000ULL;
+    }
     return new_val;
 }
 inline Value Value::make_bool(bool val) {
@@ -162,10 +165,86 @@ inline Value Value::make_bool(bool val) {
     new_val._raw = NB_BOOL_TAG | (val ? 1ULL : 0ULL);
     return new_val;
 }
+inline void GarbageCollector::clear_fast_obj_flag(HeapHeader *p) noexcept {
+    if (p) {
+        p->gc_fast_obj = 0;
+        if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
+            tracked_flags[p->gc_index] &= static_cast<uint8_t>(~kGcFlagFastObj);
+        }
+    }
+}
+
+inline void GarbageCollector::track_new_fast(HeapHeader *p, uint32_t est) noexcept {
+    if (NARI_UNLIKELY(!enabled)) {
+        return;
+    }
+    p->gc_est = est;
+    p->gc_index = tracked_objects.size();
+    tracked_objects.push_back(p);
+    uint8_t fl = 0;
+    if (p->gc_fast_obj) {
+        const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
+        fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
+    }
+    tracked_flags.push_back(fl);
+    p->gc_tracked = true;
+    tracked_count = tracked_objects.size();
+    allocation_count++;
+    total_allocated++;
+    estimated_memory_usage += est;
+    if (NARI_UNLIKELY(tracked_count > peak_tracked)) {
+        peak_tracked = tracked_count;
+    }
+    if (NARI_UNLIKELY(tracked_count >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
+        trigger_collection = true;
+    }
+}
+
+inline void GarbageCollector::track_sized(HeapHeader *p, uint32_t est) noexcept {
+    if (NARI_UNLIKELY(!p || !enabled || p->gc_tracked)) {
+        return;
+    }
+    p->gc_est = est;
+    p->gc_index = tracked_objects.size();
+    tracked_objects.push_back(p);
+    uint8_t fl = 0;
+    if (p->gc_fast_obj) {
+        const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
+        fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
+    }
+    tracked_flags.push_back(fl);
+    p->gc_tracked = true;
+    tracked_count = tracked_objects.size();
+    allocation_count++;
+    total_allocated++;
+    estimated_memory_usage += est;
+    if (NARI_UNLIKELY(tracked_count > peak_tracked)) {
+        peak_tracked = tracked_count;
+    }
+    if (NARI_UNLIKELY(tracked_count >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
+        trigger_collection = true;
+    }
+}
+
 inline Value Value::make_string(std::string val) {
     Value new_val;
     auto *str = new StringObj(std::move(val));
-    GarbageCollector::instance().track(str, GarbageCollector::TrackedType::String);
+    GarbageCollector::instance().track_sized(str, static_cast<uint32_t>(sizeof(StringObj)));
+    new_val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(str);
+    return new_val;
+}
+inline Value Value::make_string_sv(const char *data, size_t len) {
+    Value new_val;
+    auto &gc = GarbageCollector::instance();
+    StringObj *str = gc.pop_recycled_string();
+    if (NARI_LIKELY(str != nullptr)) {
+        str->s.assign(data, len);
+        str->cached_data = str->s.data();
+        str->cached_len = len;
+    } else {
+        str = new StringObj(data, len);
+    }
+    gc.track_sized(str, static_cast<uint32_t>(sizeof(StringObj)));
     new_val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(str);
     return new_val;
 }
@@ -180,13 +259,6 @@ inline Value Value::make_const_string(const std::string &val) {
 inline Value Value::make_function(std::string name) {
     Value val;
     auto *fn = new FunctionData(std::move(name));
-    GarbageCollector::instance().track(fn, GarbageCollector::TrackedType::Function);
-    val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(fn);
-    return val;
-}
-inline Value Value::make_function(std::string name, std::shared_ptr<nari::Function> func_ptr) {
-    Value val;
-    auto *fn = new FunctionData(std::move(name), std::move(func_ptr));
     GarbageCollector::instance().track(fn, GarbageCollector::TrackedType::Function);
     val._raw = NB_HEAP_TAG | reinterpret_cast<uint64_t>(fn);
     return val;
@@ -468,6 +540,26 @@ inline bool is_js_truthy(const Value &v) {
     return true;
 }
 inline std::string Value::to_string(bool in_container_context) const {
+    if (is_int()) {
+        char buf[32];
+        auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), get_int());
+        return ec == std::errc() ? std::string(buf, p) : std::to_string(get_int());
+    }
+    if (is_string()) {
+        const auto &s = get_string();
+        return in_container_context ? (std::string("\"") + s + "\"") : s;
+    }
+    if (is_bool()) {
+        return get_bool() ? "true" : "false";
+    }
+    if (is_none()) {
+        return "<null>";
+    }
+    if (is_float()) {
+        char buf[64];
+        auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), get_float());
+        return ec == std::errc() ? std::string(buf, p) : std::to_string(get_float());
+    }
     // `seen` tracks the ancestor container chain to prevent recursing until the C stack overflows.
     std::vector<const void *> seen;
     return to_string_impl(in_container_context, seen);
@@ -595,7 +687,15 @@ inline bool Value::values_equal(const Value &a, const Value &b) {
         return a.is_none() && b.is_none();
     }
     if (a.is_numeric() && b.is_numeric()) {
-        return std::fabs(a.as_number() - b.as_number()) < 1e-12;
+        const double x = a.as_number();
+        const double y = b.as_number();
+        if (std::isnan(x) || std::isnan(y)) {
+            return false;
+        }
+        if (std::isinf(x) || std::isinf(y)) {
+            return x == y;
+        }
+        return std::fabs(x - y) < 1e-12;
     }
     if (a.is_bool() || b.is_bool()) {
         return a.is_bool() && b.is_bool() && a.get_bool() == b.get_bool();
@@ -647,6 +747,13 @@ inline bool Value::compare_ordered(const Value &a, const Value &b, int &cmp) {
     if (a.is_numeric() && b.is_numeric()) {
         const double x = a.as_number();
         const double y = b.as_number();
+        if (std::isnan(x) || std::isnan(y)) {
+            return false;
+        }
+        if (std::isinf(x) || std::isinf(y)) {
+            cmp = x < y ? -1 : (x > y ? 1 : 0);
+            return true;
+        }
         cmp = std::fabs(x - y) < 1e-12 ? 0 : (x < y ? -1 : 1);
         return true;
     }

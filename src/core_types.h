@@ -45,7 +45,6 @@ using ByteArray = OwnedArray<uint8_t>;
     std::fflush(stderr);
     std::abort();
 }
-struct Task;
 struct HeapHeader;
 struct StringObj;
 struct ArrayObj;
@@ -61,7 +60,6 @@ struct ObjectShape;
 struct ClassLayout;
 
 namespace nari {
-struct Function;
 namespace bytecode {
 struct FunctionMeta;
 }
@@ -72,7 +70,8 @@ using HandlePtr = HandleData *;
 using ClassInstancePtr = ClassInstance *;
 // Non-atomic reference-counted cell, used for closure upvalues.
 //
-// Thread-local pool for small, short-lived runtime allocations.
+// Process-wide pool for small, short-lived runtime allocations (single-VM execution model,
+// matching HeaderPool in core_types.cpp so chunks are reused across VM threads instead of leaked).
 struct SmallBufferPool {
     static constexpr std::size_t kGranule = 16; // >= sizeof(void*), so a free block can hold its link
     static constexpr std::size_t kMaxBytes = 512;
@@ -82,6 +81,22 @@ struct SmallBufferPool {
     void *free_list[kClasses] = {};
     char *bump = nullptr;
     char *bump_end = nullptr;
+    void *chunk_list = nullptr;
+
+    ~SmallBufferPool() noexcept {
+        void *c = chunk_list;
+        chunk_list = nullptr;
+        for (auto &head : free_list) {
+            head = nullptr;
+        }
+        bump = nullptr;
+        bump_end = nullptr;
+        while (c) {
+            void *next = *reinterpret_cast<void **>(c);
+            ::operator delete(c);
+            c = next;
+        }
+    }
 
     // Precondition: 1 <= bytes <= kMaxBytes, giving classes 0..31.
     static std::size_t class_index(std::size_t bytes) noexcept {
@@ -98,21 +113,27 @@ struct SmallBufferPool {
         const std::size_t need = (ci + 1) * kGranule;
         if ((std::size_t)(bump_end - bump) < need) {
             // Abandon the tail of the current chunk (< 512 B of a 64 KiB chunk).
-            bump = static_cast<char *>(::operator new(kChunkBytes));
-            bump_end = bump + kChunkBytes;
+            char *chunk = static_cast<char *>(::operator new(kChunkBytes));
+            *reinterpret_cast<void **>(chunk) = chunk_list;
+            chunk_list = chunk;
+            bump = chunk + kGranule;
+            bump_end = chunk + kChunkBytes;
         }
         void *p = bump;
         bump += need;
         return p;
     }
     void deallocate(void *p, std::size_t bytes) noexcept {
+        if (!chunk_list) {
+            return;
+        }
         void *&head = free_list[class_index(bytes)];
         *reinterpret_cast<void **>(p) = head;
         head = p;
     }
 };
 inline SmallBufferPool &small_buffer_pool() noexcept {
-    static thread_local SmallBufferPool pool;
+    static SmallBufferPool pool;
     return pool;
 }
 
@@ -246,14 +267,75 @@ struct HeapHeader {
     ValueTag type_tag = ValueTag::String;
     bool gc_marked = false;
     bool gc_tracked = false;
+    // Set to 1 on inline-only ObjectObjs with no dict, extras, or lazy fields,
+    // allowing sweep() and JIT property reads to check all invariants in byte 3.
+    uint8_t gc_fast_obj = 0;
     uint32_t gc_est = 0;
     size_t gc_index = 0;
 };
 
+class HeaderPool {
+  public:
+    NARI_ALWAYS_INLINE void *try_pop_fast() noexcept {
+        if (NARI_LIKELY(free_cur != free_beg)) {
+#if defined(__GNUC__) || defined(__clang__)
+            if (NARI_LIKELY(free_cur - free_beg >= 4)) {
+                __builtin_prefetch(free_cur[-4], 1, 3);
+            }
+#endif
+            return *--free_cur;
+        }
+        return nullptr;
+    }
+
+    NARI_ALWAYS_INLINE void *allocate(std::size_t size) {
+        void *p = try_pop_fast();
+        if (NARI_LIKELY(p != nullptr)) {
+            return p;
+        }
+        return allocate_slow(size);
+    }
+
+    NARI_ALWAYS_INLINE void deallocate(void *ptr) noexcept {
+        if (NARI_UNLIKELY(!ptr)) {
+            return;
+        }
+        if (NARI_UNLIKELY(free_cur == free_cap)) {
+            grow_free_stack(1);
+        }
+        *free_cur++ = ptr;
+    }
+
+    void reserve_free(std::size_t extra) noexcept {
+        if (NARI_UNLIKELY(static_cast<std::size_t>(free_cap - free_cur) < extra)) {
+            grow_free_stack(extra);
+        }
+    }
+
+    NARI_ALWAYS_INLINE void **&free_cur_ref() noexcept {
+        return free_cur;
+    }
+
+  private:
+    void *allocate_slow(std::size_t size);
+    void grow_free_stack(std::size_t extra) noexcept;
+    void **free_beg = nullptr;
+    void **free_cur = nullptr;
+    void **free_cap = nullptr;
+    char *bump = nullptr;
+    char *bump_end = nullptr;
+    void *chunk_list = nullptr;
+};
+
 template <class Derived>
 struct PooledHeapObject {
-    static void *operator new(std::size_t sz);
-    static void operator delete(void *ptr) noexcept;
+    inline static HeaderPool pool;
+    NARI_ALWAYS_INLINE static void *operator new(std::size_t sz) {
+        return pool.allocate(sz);
+    }
+    NARI_ALWAYS_INLINE static void operator delete(void *ptr) noexcept {
+        pool.deallocate(ptr);
+    }
     // Keep placement-new usable (jit_layout.h probes layout with `new (buf) T{}`);
     // declaring the sized operators above would otherwise hide it.
     static void *operator new(std::size_t, void *p) noexcept {
@@ -298,6 +380,7 @@ struct Value {
     static Value make_float(double v);
     static Value make_bool(bool v);
     static Value make_string(std::string v);
+    static Value make_string_sv(const char *data, size_t len);
     static Value make_const_string(const std::string &v);
     static Value make_array();
     static Value make_array(std::vector<Value> elements);
@@ -308,7 +391,6 @@ struct Value {
     static Value make_object();
     static Value make_object(ObjectObj *entries);
     static Value make_function(std::string name);
-    static Value make_function(std::string name, std::shared_ptr<nari::Function> func_ptr);
     static HandlePtr make_handle_ptr();
     static Value make_handle(HandlePtr h);
     static Value from_class_instance(ClassInstancePtr p);
@@ -527,6 +609,27 @@ class OwnedArray {
         storage_end = replacement + old_size;
         storage_capacity = replacement + requested;
     }
+    // Fast path for initializing a fresh, empty array of trivially-copyable/destructible
+    // elements when the caller will immediately overwrite every slot [0..requested).
+    NARI_ALWAYS_INLINE T *allocate_exact_uninitialized(size_type requested) {
+        if (requested == 0) {
+            return storage_begin;
+        }
+        T *p = nullptr;
+        const std::size_t bytes = requested * sizeof(T);
+        if constexpr (kPooled) {
+            if (bytes <= SmallBufferPool::kMaxBytes) {
+                p = static_cast<T *>(small_buffer_pool().allocate(bytes));
+            }
+        }
+        if (!p) {
+            p = new T[requested];
+        }
+        storage_begin = p;
+        storage_end = p + requested;
+        storage_capacity = p + requested;
+        return p;
+    }
     void shrink_to_fit() {
         if (size() == capacity()) {
             return;
@@ -634,6 +737,9 @@ class OwnedArray {
         std::swap(storage_end, other.storage_end);
         std::swap(storage_capacity, other.storage_capacity);
     }
+    void reset_empty_without_free() noexcept {
+        reset_empty();
+    }
 
   private:
     // Only pool types that can live in raw storage and need no destructor pass;
@@ -715,6 +821,8 @@ static_assert(std::is_standard_layout<ByteArray>::value, "ByteArray layout is pa
 
 struct StringObj : HeapHeader, PooledHeapObject<StringObj> {
     std::string s;
+    const char *cached_data = nullptr;
+    size_t cached_len = 0;
     mutable Value getter_key_cache;
     mutable uint32_t field_id = UINT32_MAX;
     mutable uint32_t getter_field_id = UINT32_MAX;
@@ -723,10 +831,20 @@ struct StringObj : HeapHeader, PooledHeapObject<StringObj> {
     mutable uint32_t cached_slot = 0;
     bool immutable = false;
     bool js_getter_prefix = false;
-    StringObj() {
+    NARI_ALWAYS_INLINE void invalidate_field_cache() const noexcept {
+        field_id = UINT32_MAX;
+        getter_field_id = UINT32_MAX;
+        setter_field_id = UINT32_MAX;
+        cached_shape = nullptr;
+        cached_slot = 0;
+    }
+    StringObj() : cached_data(s.data()), cached_len(0) {
         type_tag = ValueTag::String;
     }
-    explicit StringObj(std::string v) : s(std::move(v)) {
+    explicit StringObj(std::string v) : s(std::move(v)), cached_data(s.data()), cached_len(s.size()) {
+        type_tag = ValueTag::String;
+    }
+    StringObj(const char *data, size_t len) : s(data, len), cached_data(s.data()), cached_len(len) {
         type_tag = ValueTag::String;
     }
     // StringObj is by far the most churned heap object (toString / split tokens / concat temps).
@@ -763,6 +881,10 @@ struct ObjectShape {
     std::vector<uint32_t> field_ids;
     mutable std::unordered_map<uint32_t, const ObjectShape *> transitions;
     uint64_t field_mask = 0;
+    // Lazily populated by JSON.stringify: index 0 is "\"k0\":", index i>0 is ",\"ki\":".
+    mutable std::vector<std::string> json_key_prefixes;
+    // Lazily populated by JSON.parse: 0 = unknown, 1 = all keys safe for raw memcmp, 2 = has special chars.
+    mutable uint8_t json_keys_clean = 0;
 
     static constexpr uint32_t NoSlot = UINT32_MAX;
 
@@ -801,29 +923,123 @@ ObjectShapeRegistry &object_shape_registry();
 
 void delete_object_dict(ObjectDict *p) noexcept;
 
-struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
+// Cold rare fields for ObjectObj (FFI managed structs and lazy Result methods).
+// Lazily allocated and slab-pooled so ordinary objects stay small (~96B vs ~192B)
+// and avoid constructing/destroying std::string, std::vector, and shared_ptr.
+struct ObjectExtras : PooledHeapObject<ObjectExtras> {
     using LazyFieldFactory = Value (*)(void *, const ObjectObj *, uint32_t);
     using LazyFieldInvoker = bool (*)(void *, const ObjectObj *, uint32_t, const Value *, size_t, Value &);
+
+    std::string native_struct_type;
+    std::vector<uint8_t> native_struct_storage;
+    void *lazy_field_context = nullptr;
+    LazyFieldFactory lazy_field_factory = nullptr;
+    LazyFieldInvoker lazy_field_invoker = nullptr;
+    Value lazy_payload;
+    CapturesList lazy_captures;
+};
+
+struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
+    using LazyFieldFactory = ObjectExtras::LazyFieldFactory;
+    using LazyFieldInvoker = ObjectExtras::LazyFieldInvoker;
     static constexpr size_t kDictModeThreshold = 64;
+    static constexpr size_t kInlineFieldCap = 6;
 
     const ObjectShape *shape = nullptr;
     // Mutable: lazy-field materialization is logically const -- it memoizes
     // factory results into fields[slot]. Never mutate observably from const methods.
+    // Layout places HeapHeader (0..15), shape (16..23), fields (24..47), and
+    // inline_fields_raw[0..1] (48..63) in cache line 0 so small-object reads
+    // (e.g. leaf tree nodes) touch only a single 64-byte cache line.
     mutable Array fields;
-    std::unique_ptr<ObjectDict, void (*)(ObjectDict *)> dict = { nullptr, delete_object_dict };
-    std::string native_struct_type;
-    std::vector<uint8_t> native_struct_storage;
-    uint32_t shape_version = 0;
-    mutable void *lazy_field_context = nullptr;
-    mutable LazyFieldFactory lazy_field_factory = nullptr;
-    mutable LazyFieldInvoker lazy_field_invoker = nullptr;
-    mutable Value lazy_payload;
-    mutable CapturesList lazy_captures;
+    alignas(Value) mutable unsigned char inline_fields_raw[sizeof(Value) * kInlineFieldCap];
     mutable uint64_t lazy_field_mask = 0;
+    ObjectDict *dict = nullptr;
+    mutable ObjectExtras *extras = nullptr;
+    uint32_t shape_version = 0;
     bool frozen = false;
     bool dict_mode = false;
+    bool inline_fields_active = false;
+    NARI_ALWAYS_INLINE Value *inline_fields_ptr() const noexcept {
+        return reinterpret_cast<Value *>(inline_fields_raw);
+    }
 
     ObjectObj();
+    explicit ObjectObj(const ObjectShape *s) noexcept : shape(s) {
+        type_tag = ValueTag::Object;
+    }
+    // Fast constructor for shape-cached object literals with <= kInlineFieldCap fields:
+    // binds `fields` directly to inline storage with zero branches.
+    ObjectObj(const ObjectShape *s, uint32_t inline_count) noexcept : shape(s), shape_version(inline_count), inline_fields_active(true) {
+        type_tag = ValueTag::Object;
+        gc_fast_obj = 1;
+        Value *base = inline_fields_ptr();
+        fields.storage_begin = base;
+        fields.storage_end = base + inline_count;
+        fields.storage_capacity = base + kInlineFieldCap;
+    }
+    ~ObjectObj() {
+        gc_fast_obj = 0;
+        if (inline_fields_active) {
+            fields.reset_empty_without_free();
+            inline_fields_active = false;
+        }
+        if (NARI_UNLIKELY(dict != nullptr)) {
+            delete_object_dict(dict);
+            dict = nullptr;
+        }
+        if (NARI_UNLIKELY(extras != nullptr)) {
+            delete extras;
+        }
+    }
+    NARI_ALWAYS_INLINE Value *init_fields_uninitialized(uint32_t count) {
+        if (inline_fields_active) {
+            fields.reset_empty_without_free();
+            inline_fields_active = false;
+        } else if (NARI_UNLIKELY(fields.capacity() > 0)) {
+            fields.clear();
+        }
+        if (NARI_LIKELY(count <= kInlineFieldCap)) {
+            Value *base = inline_fields_ptr();
+            fields.storage_begin = base;
+            fields.storage_end = base + count;
+            fields.storage_capacity = base + kInlineFieldCap;
+            inline_fields_active = true;
+            if (!dict && !extras && lazy_field_mask == 0) {
+                gc_fast_obj = 1;
+            } else {
+                GarbageCollector::instance().clear_fast_obj_flag(this);
+            }
+            return base;
+        }
+        GarbageCollector::instance().clear_fast_obj_flag(this);
+        return fields.allocate_exact_uninitialized(count);
+    }
+    void detach_inline_fields_for_grow(size_t new_cap) {
+        GarbageCollector::instance().clear_fast_obj_flag(this);
+        if (!inline_fields_active) {
+            if (new_cap > fields.capacity()) {
+                fields.reserve(new_cap);
+            }
+            return;
+        }
+        const size_t n = fields.size();
+        fields.reset_empty_without_free();
+        inline_fields_active = false;
+        fields.reserve(std::max(new_cap, n));
+        Value *base = inline_fields_ptr();
+        for (size_t i = 0; i < n; ++i) {
+            fields.storage_begin[i] = base[i];
+        }
+        fields.storage_end = fields.storage_begin + n;
+    }
+    ObjectExtras &ensure_extras() const {
+        GarbageCollector::instance().clear_fast_obj_flag(const_cast<ObjectObj *>(this));
+        if (!extras) {
+            extras = new ObjectExtras();
+        }
+        return *extras;
+    }
     // Header free-list pool (see PooledHeapObject in core_types.cpp).
     // Only the fixed-size header block is recycled
     std::vector<std::string> get_keys() const;
@@ -841,11 +1057,11 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     void set_field_by_id(uint32_t fid, Value val);
     bool has_field(const std::string &name) const noexcept;
     bool has_field_by_id(uint32_t fid) const noexcept;
-    const std::unordered_map<std::string, Value> &dict_fields() const noexcept;
+    const std::vector<Value> &dict_values() const noexcept;
     bool is_empty() const noexcept;
     size_t field_count() const noexcept;
     bool is_managed_native_struct() const noexcept {
-        return !native_struct_type.empty() && !native_struct_storage.empty();
+        return extras != nullptr && !extras->native_struct_type.empty() && !extras->native_struct_storage.empty();
     }
 };
 
@@ -871,7 +1087,6 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
 
     // cold
     std::string name;
-    std::shared_ptr<nari::Function> func_ptr;
     CapturesList captures;
     // JS-style callable objects need fields of their own. Keep the
     // table lazy so ordinary Nari functions retain their compact hot path.
@@ -888,9 +1103,6 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
         type_tag = ValueTag::Function;
     }
     explicit FunctionData(std::string n) : name(std::move(n)) {
-        type_tag = ValueTag::Function;
-    }
-    FunctionData(std::string n, std::shared_ptr<nari::Function> ptr) : name(std::move(n)), func_ptr(std::move(ptr)) {
         type_tag = ValueTag::Function;
     }
     ObjectObj *ensure_properties();
@@ -923,10 +1135,10 @@ using LayoutRegistry = std::unordered_map<std::string, ClassLayout>;
 
 LayoutRegistry &class_layout_registry();
 
-struct ClassInstance : HeapHeader {
+struct ClassInstance : HeapHeader, PooledHeapObject<ClassInstance> {
     std::string class_name;
     const ClassLayout *layout = nullptr;
-    std::vector<Value> field_values;
+    Array field_values;
 
     explicit ClassInstance(std::string cn);
     Value *get_field(const std::string &name) noexcept;
@@ -963,27 +1175,10 @@ struct HandleData : HeapHeader {
     State state = Running;
     Value result;
     Value error;
-    std::unique_ptr<Task> task;
     chrono::steady_clock::time_point start_time;
     chrono::steady_clock::time_point end_time;
 
     HandleData();
-};
-
-struct Flags {
-    bool break_flag = false;
-    bool continue_flag = false;
-    bool return_flag = false;
-    Value return_value;
-    bool tailcall_flag = false;
-    std::vector<Value> tailcall_args;
-    bool throw_flag = false;
-    Value throw_value;
-    bool shutdown_flag = false;
-
-    bool any_flag() const {
-        return break_flag || continue_flag || return_flag || throw_flag || shutdown_flag;
-    }
 };
 
 struct IntervalData {
@@ -991,28 +1186,6 @@ struct IntervalData {
     Value callback;
     int64_t interval_ms = 0;
     chrono::steady_clock::time_point next_fire;
-};
-
-struct Task {
-    enum State {
-        Running,
-        Yielded,
-        Completed,
-        Failed
-    };
-    State state = Running;
-    const nari::BlockStmt *body = nullptr;
-    size_t current_stmt = 0;
-    Value result;
-    Value error;
-    std::map<std::string, Value> locals;
-    std::unordered_set<std::string> const_locals;
-    std::vector<std::map<std::string, Value>> block_scopes;
-    std::vector<std::unordered_set<std::string>> block_const_scopes;
-    Flags flags;
-
-    explicit Task(const nari::BlockStmt *b) : body(b) {
-    }
 };
 
 #include "core_types_inline.h"

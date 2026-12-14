@@ -49,10 +49,16 @@ export let URL = {
                 let k = "";
                 let v = "";
                 if (eq < 0) {
-                    k = __url_decode(p, true).unwrap();
+                    let kd = __url_decode(p, true);
+                    if (kd.is_err()) { return kd; }
+                    k = kd.unwrap();
                 } else {
-                    k = __url_decode(p.substr(0, eq), true).unwrap();
-                    v = __url_decode(p.substr(eq + 1), true).unwrap();
+                    let kd = __url_decode(p.substr(0, eq), true);
+                    if (kd.is_err()) { return kd; }
+                    k = kd.unwrap();
+                    let vd = __url_decode(p.substr(eq + 1), true);
+                    if (vd.is_err()) { return vd; }
+                    v = vd.unwrap();
                 }
                 out[k] = v;
             }
@@ -76,10 +82,16 @@ export let URL = {
                 let k = "";
                 let v = "";
                 if (eq < 0) {
-                    k = __url_decode(p, true).unwrap();
+                    let kd = __url_decode(p, true);
+                    if (kd.is_err()) { return kd; }
+                    k = kd.unwrap();
                 } else {
-                    k = __url_decode(p.substr(0, eq), true).unwrap();
-                    v = __url_decode(p.substr(eq + 1), true).unwrap();
+                    let kd = __url_decode(p.substr(0, eq), true);
+                    if (kd.is_err()) { return kd; }
+                    k = kd.unwrap();
+                    let vd = __url_decode(p.substr(eq + 1), true);
+                    if (vd.is_err()) { return vd; }
+                    v = vd.unwrap();
                 }
                 let existing = out[k];
                 if (existing == null) {
@@ -181,10 +193,16 @@ export let URL = {
                 authority = authority.substr(at + 1);
                 let colon = userinfo.index_of(":");
                 if (colon >= 0) {
-                    username = __url_decode(userinfo.substr(0, colon), false).unwrap();
-                    password = __url_decode(userinfo.substr(colon + 1), false).unwrap();
+                    let ud = __url_decode(userinfo.substr(0, colon), false);
+                    if (ud.is_err()) { return ud; }
+                    username = ud.unwrap();
+                    let pd = __url_decode(userinfo.substr(colon + 1), false);
+                    if (pd.is_err()) { return pd; }
+                    password = pd.unwrap();
                 } else {
-                    username = __url_decode(userinfo, false).unwrap();
+                    let ud = __url_decode(userinfo, false);
+                    if (ud.is_err()) { return ud; }
+                    username = ud.unwrap();
                 }
             }
             // host[:port] - IPv6 bracketed addresses keep their ':' inside [].
@@ -211,6 +229,8 @@ export let URL = {
             pathname = rest;
         }
 
+        let params = URL.parse_query(search);
+        if (params.is_err != null && params.is_err()) { return params; }
         let self = {
             protocol: protocol,
             username: username,
@@ -220,7 +240,7 @@ export let URL = {
             pathname: pathname,
             search: search,
             hash: hash,
-            params: URL.parse_query(search)
+            params: params
         };
         self.to_string = func() { return URL.create(self); };
         self.with = func(patch) {

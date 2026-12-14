@@ -170,7 +170,6 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 case OpCode::OP_STORE_VAR:
                 case OpCode::OP_LOAD_CAPTURE:
                 case OpCode::OP_STORE_CAPTURE:
-                case OpCode::OP_FORMAT_VALUE:
                 case OpCode::OP_MAKE_ARRAY:
                 case OpCode::OP_MAKE_OBJECT:
                 case OpCode::OP_JUMP:
@@ -181,6 +180,18 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 case OpCode::OP_CLOSE_UPVALUES:
                     if (!need(pc, 2)) {
                         fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
+                        return false;
+                    }
+                    pc += 2;
+                    break;
+
+                // 2-byte string index or 0xFFFF sentinel
+                case OpCode::OP_FORMAT_VALUE:
+                    if (!need(pc, 2)) {
+                        fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
+                        return false;
+                    }
+                    if (rd16(pc) != 0xFFFF && !remap_string_operand(pc, "format spec")) {
                         return false;
                     }
                     pc += 2;
@@ -218,6 +229,7 @@ static bool merge_naric_into_chunk(nari::bytecode::Chunk *dest, nari::bytecode::
                 // 2-byte string index (remap)
                 case OpCode::OP_LOAD_GLOBAL:
                 case OpCode::OP_STORE_GLOBAL:
+                case OpCode::OP_MODULE_ENTRY:
                 case OpCode::OP_GET_PROPERTY:
                 case OpCode::OP_JS_GET_PROP_STATIC:
                 case OpCode::OP_SET_PROPERTY:
@@ -379,6 +391,10 @@ int main(int argc, char **argv) {
         std::string a = argv[i];
         const std::string tl_opt = "--trace-level=";
 
+        if (a == "--version" || a == "-version") {
+            printf("nari %s\n", NARI_VERSION_STR);
+            return SUCCESS;
+        }
         if (a.rfind("--help", 0) == 0 || a.rfind("-h", 0) == 0) {
             fprintf(stderr, "%s", usage);
             return SUCCESS;
@@ -438,7 +454,6 @@ int main(int argc, char **argv) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 #endif
-
 
     std::string src;
     std::error_code file_error;
@@ -560,8 +575,7 @@ int main(int argc, char **argv) {
                     return ERROR_READING_FILE;
                 }
                 auto bc_data = reinterpret_cast<const uint8_t *>(module_src.data());
-                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(
-                    nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size())
+                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size())
                 );
                 if (!mod_chunk) {
                     fprintf(stderr, "Failed to deserialize naric module: %s\n", module_path.c_str());

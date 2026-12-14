@@ -425,12 +425,11 @@ _No description._
 
 #### `parse(text)`
 
-parse a JSON string into a Nari value (object, array, string, number, bool, or null)
-throws SyntaxError on malformed input
+parse a JSON string into a `Result<any, string>` (`Ok(value)` on success, `Err(message)` on malformed input)
 
 #### `stringify(value, indent)`
 
-serialize a Nari value to a JSON string
+serialize a Nari value to a `Result<string, string>`
 optional second argument `indent` (integer) enables pretty-printing
 
 ---
@@ -452,12 +451,13 @@ import { Archive } from "std/archive";
 
 #### `list(path)`
 
-`Archive.list(path)` -> `[{ name, size, type, mtime }, ...]`
+`Archive.list(path)` -> `Result<[{ name, size, type, mtime }, ...], string>`
 
 `type`: `"file" | "dir" | "symlink" | "other"`
 
 #### `extract(archive_path, dest_dir, opts)`
 
+`Archive.extract(...)` -> `Result<number, string>`
 `opts`: `{ max_files?: int=10000, max_bytes?: int=1<<30, allow_links?: bool=false }`
 
 Rejects entries with absolute or escaping paths, and links (unless allow_links=true).
@@ -467,6 +467,7 @@ Hardlinks must target regular files extracted earlier from the same archive.
 
 #### `create(archive_path, files, opts)`
 
+`Archive.create(...)` -> `Result<number, string>`
 Format inferred from extension: .tar / .tar.gz / .tgz / .zip.
 
 `files`: array of either string (source path) or { src, dest }.
@@ -532,7 +533,7 @@ Construct a UTC timestamp from components. month is 1 through 12.
 
 #### `parse_iso(s)`
 
-Parse an ISO-8601 / RFC-3339 string. Throws `DateError` on failure.
+Parse an ISO-8601 / RFC-3339 string. Returns `Result<int, string>`.
 
 #### `format(ms, fmt, utc)`
 
@@ -564,7 +565,7 @@ import { Hex, Base64 } from "std/encoding";
 
 #### `decode(s)`
 
-`Hex.decode(hex)` -> byte string. Accepts upper/lowercase; throws on
+`Hex.decode(hex)` -> `Result<string, string>`. Accepts upper/lowercase; returns `Err` on
 odd length or non-hex characters.
 
 ### Base64
@@ -575,7 +576,7 @@ odd length or non-hex characters.
 
 #### `decode(s)`
 
-`Base64.decode(b64)` -> byte string. Skips ASCII whitespace; throws on
+`Base64.decode(b64)` -> `Result<string, string>`. Skips ASCII whitespace; returns `Err` on
 invalid characters.
 
 ---
@@ -600,8 +601,8 @@ import { Hash } from "std/hash";
 
 #### `sha256_file(path)`
 
-`Hash.sha256_file(path)` -> 64-char lowercase hex string of SHA-256
-of the file's bytes. Streams the file; safe for large archives.
+`Hash.sha256_file(path)` -> `Result<string, string>` (64-char lowercase hex string of SHA-256
+of the file's bytes). Streams the file; safe for large archives.
 
 ---
 
@@ -722,7 +723,7 @@ import { Regex } from "std/regex";
 
 #### `new(pattern, flags)`
 
-Regex.new(pattern, flags?) -> regex value. Throws RegexError on
+Regex.new(pattern, flags?) -> `Result<regex, string>`. Returns `Err` on
 malformed pattern. flags: any of "imsguvy" (g/u/v/y silently accepted).
 
 #### `escape(s)`
@@ -792,20 +793,20 @@ segments where slashes are meaningful.
 
 #### `decode(s)`
 
-Decode a percent-encoded string. Throws URLError on malformed input.
+Decode a percent-encoded string. Returns `Result<string, string>`.
 
 #### `decode_form(s)`
 
-Decode as application/x-www-form-urlencoded ("+" -> space).
+Decode as application/x-www-form-urlencoded ("+" -> space). Returns `Result<string, string>`.
 
 #### `parse_query(s)`
 
-Parse a query string ("a=1&b=2" or "?a=1&b=2") into an object.
+Parse a query string ("a=1&b=2" or "?a=1&b=2") into `Result<object, string>`.
 Repeated keys collapse to the LAST value. Use parse_query_all for arrays.
 
 #### `parse_query_all(s)`
 
-Like parse_query but preserves all values for repeated keys.
+Like parse_query but preserves all values for repeated keys (`Result<object, string>`).
 Single-value keys still map to a string; repeated keys map to an array.
 
 #### `format_query(obj)`
@@ -816,8 +817,8 @@ Null values are skipped. Output does NOT include a leading "?".
 
 #### `parse(s)`
 
-Parse a full URL string. Returns an instance object with fields and
-helper methods. Throws URLError if the scheme is missing.
+Parse a full URL string. Returns `Result<object, string>` (an instance object with fields and
+helper methods, or `Err` if the scheme is missing).
 
 #### `create(parts)`
 

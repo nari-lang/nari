@@ -50,9 +50,10 @@ export let Regex = {
         if (typeof(re) == "string") { re = __regex_new(re, "").unwrap(); }
         let parts = [];
         let rest = str;
+        let not_bol = false;
         let safety = 0;
         while (true) {
-            let m = re.exec(rest);
+            let m = re.exec(rest, not_bol);
             if (m == null) {
                 parts.push(rest);
                 return parts;
@@ -62,8 +63,10 @@ export let Regex = {
                 parts.push(rest);
                 return parts;
             }
+            let consumed_end = m.index + m.value.length();
+            not_bol = consumed_end > 0;
             parts.push(rest.substr(0, m.index));
-            rest = rest.substr(m.index + m.value.length());
+            rest = rest.substr(consumed_end);
             safety = safety + 1;
             if (safety > 100000) { return parts; }
         }
@@ -86,9 +89,10 @@ export let Regex = {
         if (typeof(re) == "string") { re = __regex_new(re, "").unwrap(); }
         let out = "";
         let rest = str;
+        let not_bol = false;
         let safety = 0;
         while (true) {
-            let m = re.exec(rest);
+            let m = re.exec(rest, not_bol);
             if (m == null) {
                 return out + rest;
             }
@@ -98,11 +102,13 @@ export let Regex = {
                 if (m.index < rest.length()) {
                     out = out + rest.char_at(m.index);
                     rest = rest.substr(m.index + 1);
+                    not_bol = true;
                 } else {
                     return out;
                 }
             } else {
                 rest = rest.substr(m.index + m.value.length());
+                not_bol = true;
             }
             safety = safety + 1;
             if (safety > 100000) { return out + rest; }

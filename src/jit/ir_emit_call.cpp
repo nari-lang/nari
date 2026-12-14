@@ -28,11 +28,6 @@ using namespace nari::bytecode;
 namespace nari {
 namespace jit {
 
-// Guarded direct call. Structure follows the NARI_ENABLE_DIRECT_CALL_JIT path
-// below, but replaces its ~19 dynamic guards with one closure-identity
-// compare and bakes the callee's locals/meta/captures as immediates. The
-// compiled entry is *loaded* rather than baked so a later speculative
-// recompile of the callee is picked up.
 void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, const DirectCallee &d) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
@@ -40,10 +35,7 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     auto &vm_reg = ctx.vm_reg;
     Label slow = cc.new_label();
     Label done = cc.new_label();
-    // Every temporary below is written and consumed within two instructions,
-    // so one virtual register per role is enough. Allocating a fresh vreg per
-    // use instead cost ~10 extra vregs at each of the thousands of direct-call
-    // sites, and asmjit's register allocation is superlinear in vreg count.
+    // Every temporary below is written and consumed within two instructions, so one virtual register per role is enough.
     arch::Gp dc_tmp = cc.new_gp64("dc_tmp");
     auto jump_if_owned = [&](const arch::Mem &field, const char *) {
         arch::load(cc, dc_tmp, field);
@@ -78,30 +70,32 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     arch::test_zero(cc, callee);
     arch::jcc(cc, arch::CC::kEQ, slow);
 
-    // (3) frame headroom and call depth
+    // frame headroom and call depth
     arch::Gp ff = cc.new_gp64("dc_ff");
     arch::Gp fcap = cc.new_gp64("dc_fcap");
     arch::load(cc, ff, arch::ptr(vm_reg, static_cast<int>(FramesFinishOff)));
     arch::load(cc, fcap, arch::ptr(vm_reg, static_cast<int>(VMFramesCapacityOff)));
     arch::sub2(cc, fcap, ff);
     arch::cmp_imm(cc, fcap, Imm(static_cast<int>(FrameSize)));
-    arch::jcc(cc, arch::CC::kFLT, slow);
+    arch::jcc(cc, arch::CC::kULT, slow);
     arch::Gp frame_begin = cc.new_gp64("dc_fbegin");
     arch::load(cc, frame_begin, arch::ptr(vm_reg, static_cast<int>(FramesStartOff)));
     arch::add_imm(cc, frame_begin, static_cast<int64_t>(MAX_CALL_DEPTH) * FrameSize);
     cc.cmp(ff, frame_begin);
     arch::jcc(cc, arch::CC::kUGE, slow);
 
-    // (4) the raw frame slot may be reused only if it owns no C++ objects
-    jump_if_owned(arch::ptr(ff, static_cast<int>(FrameCapturesOff)), "dc_fc_ptr");
-    jump_if_owned(arch::ptr(ff, static_cast<int>((FrameCapturesOff + 8))), "dc_fc_own");
-    jump_if_owned(arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff)), "dc_fi_ptr");
-    jump_if_owned(arch::ptr(ff, static_cast<int>((FrameInlineUpvalueOff + 8))), "dc_fi_own");
-    jump_if_owned(arch::ptr(ff, static_cast<int>(FrameOpenUpvalOff)), "dc_fu");
-    jump_if_owned(arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff)), "dc_fs_ptr");
-    jump_if_owned(arch::ptr(ff, static_cast<int>((FrameSingleCaptureCacheOff + 8))), "dc_fs_own");
+    // the raw frame slot may be reused only if it owns no C++ objects OR all 7 pointer/owner words together into a single branch.
+    arch::load(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameCapturesOff)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameCapturesOff + 8)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff + 8)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameOpenUpvalOff)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff)));
+    arch::or_mem(cc, dc_tmp, arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff + 8)));
+    arch::test_zero(cc, dc_tmp);
+    arch::jcc(cc, arch::CC::kNE, slow);
 
-    // (5) value-stack headroom. locals is an immediate, so this is one lea.
+    // value-stack headroom. locals is an immediate, so this is one lea.
     arch::Gp nf = cc.new_gp64("dc_nf");
     arch::lea(cc, nf, endp, (static_cast<int64_t>(d.locals) - static_cast<int64_t>(argc) - 1) * static_cast<int64_t>(ValSize));
     arch::Gp stack_cap = cc.new_gp64("dc_scap");
@@ -109,7 +103,7 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     cc.cmp(nf, stack_cap);
     arch::jcc(cc, arch::CC::kUGT, slow);
 
-    // (6) shift the arguments down over the callee slot
+    // shift the arguments down over the callee slot
     for (int i = 0; i < static_cast<int>(argc); i++) {
         const int src = (i - static_cast<int>(argc)) * static_cast<int>(ValSize);
         arch::Gp tmp = dc_tmp;
@@ -117,8 +111,7 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
         arch::store(cc, arch::ptr(endp, src - static_cast<int>(ValSize)), tmp);
     }
 
-    // (7) none-fill the non-parameter locals (count is a compile-time constant,
-    // so the helper's runtime init loop becomes a short unrolled run)
+    // none-fill the non-parameter locals (count is a compile time constant)
     arch::Gp none = cc.new_gp64("dc_none");
     cc.mov(none, Imm(static_cast<uint64_t>(Value::none().raw_bits())));
     for (uint32_t i = argc; i < d.locals; i++) {
@@ -126,7 +119,7 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     }
     arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMStackFinishOff)), nf);
 
-    // (8) publish the frame
+    // publish the frame
     arch::Gp sbi = cc.new_gp64("dc_sbi");
     arch::lea(cc, sbi, endp, static_cast<int64_t>((-static_cast<int64_t>((argc + 1)) * ValSize)));
     arch::sub_mem(cc, sbi, arch::ptr(vm_reg, static_cast<int>(VMStackStartOff)));
@@ -135,43 +128,37 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     cc.mov(meta, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(d.meta))));
     arch::Gp ip = cc.new_gp64("dc_ip");
     arch::load(cc, ip, arch::ptr(meta, static_cast<int>(NARI_JIT_OFF(bytecode::FunctionMeta, code.storage_begin))));
+    // we already verified the 7 owned-pointer words on `ff` are zero, so skip redundant zero-stores
     arch::store(cc, arch::ptr(ff, static_cast<int>(FrameFunctionOff)), meta);
     arch::store(cc, arch::ptr(ff, static_cast<int>(FrameIpOff)), ip);
     arch::store(cc, arch::ptr(ff, static_cast<int>(SlotBaseOff)), sbi);
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameCapturesOff)), Imm(0));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>((FrameCapturesOff + 8))), Imm(0));
     arch::store(cc, arch::ptr(ff, static_cast<int>(FrameClosureRootOff)), closure);
     arch::store(cc, arch::ptr(ff, static_cast<int>(FrameReceiverOff)), none);
     arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueIdxOff)), Imm(UINT16_MAX));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameInlineUpvalueOff)), Imm(0));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>((FrameInlineUpvalueOff + 8))), Imm(0));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameOpenUpvalOff)), Imm(0));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>(FrameSingleCaptureCacheOff)), Imm(0));
-    arch::store_imm(cc, arch::ptr(ff, static_cast<int>((FrameSingleCaptureCacheOff + 8))), Imm(0));
     arch::add_imm(cc, ff, static_cast<int>(FrameSize));
     arch::store(cc, arch::ptr(vm_reg, static_cast<int>(FramesFinishOff)), ff);
 
-    // (9) rebind the VM's borrowed capture pointers to the callee's, exactly as
-    // jit_call_value_impl does. These are immediates because the guard pinned
-    // the closure; the caller's are runtime values and must be saved.
-    arch::Gp sav_c = cc.new_gp64("dc_sav_c");
-    arch::Gp sav_0 = cc.new_gp64("dc_sav_0");
-    arch::Gp sav_1 = cc.new_gp64("dc_sav_1");
-    arch::Gp sav_2 = cc.new_gp64("dc_sav_2");
-    arch::load(cc, sav_c, arch::ptr(vm_reg, static_cast<int>(VMCapturesRawOff)));
-    arch::load(cc, sav_0, arch::ptr(vm_reg, static_cast<int>(VMCapture0RawOff)));
-    arch::load(cc, sav_1, arch::ptr(vm_reg, static_cast<int>(VMCapture1RawOff)));
-    arch::load(cc, sav_2, arch::ptr(vm_reg, static_cast<int>(VMCapture2RawOff)));
-    // Runtime loads, not immediates: the guard pinned the function, not the
-    // closure, so each instance brings its own capture cells.
-    auto copy_cap = [&](int64_t src_off, int dst_off) {
-        arch::load(cc, dc_tmp, arch::ptr(dc_fd, static_cast<int>(src_off)));
-        arch::store(cc, arch::ptr(vm_reg, dst_off), dc_tmp);
-    };
-    copy_cap(FDCapturesRawOff, static_cast<int>(VMCapturesRawOff));
-    copy_cap(FDCapture0RawOff, static_cast<int>(VMCapture0RawOff));
-    copy_cap(FDCapture1RawOff, static_cast<int>(VMCapture1RawOff));
-    copy_cap(FDCapture2RawOff, static_cast<int>(VMCapture2RawOff));
+    // rebind the VM's borrowed capture pointers only when the callee captures variables.
+    const bool has_captures = static_cast<const bytecode::FunctionMeta *>(d.meta)->capture_count > 0;
+    arch::Gp sav_c, sav_0, sav_1, sav_2;
+    if (has_captures) {
+        sav_c = cc.new_gp64("dc_sav_c");
+        sav_0 = cc.new_gp64("dc_sav_0");
+        sav_1 = cc.new_gp64("dc_sav_1");
+        sav_2 = cc.new_gp64("dc_sav_2");
+        arch::load(cc, sav_c, arch::ptr(vm_reg, static_cast<int>(VMCapturesRawOff)));
+        arch::load(cc, sav_0, arch::ptr(vm_reg, static_cast<int>(VMCapture0RawOff)));
+        arch::load(cc, sav_1, arch::ptr(vm_reg, static_cast<int>(VMCapture1RawOff)));
+        arch::load(cc, sav_2, arch::ptr(vm_reg, static_cast<int>(VMCapture2RawOff)));
+        auto copy_cap = [&](int64_t src_off, int dst_off) {
+            arch::load(cc, dc_tmp, arch::ptr(dc_fd, static_cast<int>(src_off)));
+            arch::store(cc, arch::ptr(vm_reg, dst_off), dc_tmp);
+        };
+        copy_cap(FDCapturesRawOff, static_cast<int>(VMCapturesRawOff));
+        copy_cap(FDCapture0RawOff, static_cast<int>(VMCapture0RawOff));
+        copy_cap(FDCapture1RawOff, static_cast<int>(VMCapture1RawOff));
+        copy_cap(FDCapture2RawOff, static_cast<int>(VMCapture2RawOff));
+    }
 
     fc.invalidate();
     InvokeNode *inv;
@@ -179,10 +166,12 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     cc.invoke(Out(inv), callee, FuncSignature::build<void, void *>());
     inv->set_arg(0, vm_arg_scratch);
 
-    arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapturesRawOff)), sav_c);
-    arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture0RawOff)), sav_0);
-    arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture1RawOff)), sav_1);
-    arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture2RawOff)), sav_2);
+    if (has_captures) {
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapturesRawOff)), sav_c);
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture0RawOff)), sav_0);
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture1RawOff)), sav_1);
+        arch::store(cc, arch::ptr(vm_reg, static_cast<int>(VMCapture2RawOff)), sav_2);
+    }
     arch::jmp(cc, done);
 
     cc.bind(slow);
@@ -582,7 +571,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
     arch::load(cc, fcap, arch::ptr(vm_reg, static_cast<int>(VMFramesCapacityOff)));
     arch::sub2(cc, fcap, ff);
     arch::cmp_imm(cc, fcap, Imm(static_cast<int>(FrameSize)));
-    arch::jcc(cc, arch::CC::kFLT, slow);
+    arch::jcc(cc, arch::CC::kULT, slow);
     arch::Gp frame_begin = cc.new_gp64("ir_cv_frame_begin");
     arch::load(cc, frame_begin, arch::ptr(vm_reg, static_cast<int>(FramesStartOff)));
     arch::add_imm(cc, frame_begin, static_cast<int64_t>(MAX_CALL_DEPTH) * FrameSize);

@@ -49,6 +49,15 @@
 #define BUILTIN_FFI_LIST(X)
 #endif
 
+#define BUILTIN_ARCHIVE_MODULE_LIST(X)                                                                                                     \
+    X("__archive_list", builtin_archive_list)                                                                                              \
+    X("__archive_extract", builtin_archive_extract)                                                                                        \
+    X("__archive_create", builtin_archive_create)                                                                                          \
+    X("__module_import_namespace", builtin_module_import_namespace)                                                                        \
+    X("__module_import_named", builtin_module_import_named)
+
+#define BUILTIN_REGEX_LIST(X) X("__regex_new", builtin_regex_new)
+
 #define BUILTIN_FUNCTIONS(X)                                                                                                               \
     X("__process_exec", builtin_process_exec)                                                                                              \
     X("eval", builtin_eval)                                                                                                                \
@@ -84,11 +93,13 @@
     X("__platform_arch", builtin_platform_arch)                                                                                            \
     X("__platform_os", builtin_platform_os)                                                                                                \
     X("__platform_endianness", builtin_platform_endianness)                                                                                \
+    X("__platform_jit", builtin_platform_jit)                                                                                              \
     X("__platform_hostname", builtin_platform_hostname)                                                                                    \
     X("__platform_getenv", builtin_platform_getenv)                                                                                        \
     X("__platform_environ", builtin_platform_environ)                                                                                      \
     X("__platform_cwd", builtin_platform_cwd)                                                                                              \
     X("__platform_isatty", builtin_platform_isatty)                                                                                        \
+    X("__stdlib_version", builtin_stdlib_version)                                                                                          \
     X("__process_exit", builtin_process_exit)                                                                                              \
     X("__process_argc", builtin_process_argc)                                                                                              \
     X("__process_argv", builtin_process_argv)                                                                                              \
@@ -135,17 +146,13 @@
     X("__hash_sha1", builtin_hash_sha1)                                                                                                    \
     X("__hash_sha256", builtin_hash_sha256)                                                                                                \
     X("__hash_sha256_file", builtin_hash_sha256_file)                                                                                      \
-    X("__archive_list", builtin_archive_list)                                                                                              \
-    X("__archive_extract", builtin_archive_extract)                                                                                        \
-    X("__archive_create", builtin_archive_create)                                                                                          \
-    X("__module_import_namespace", builtin_module_import_namespace)                                                                        \
-    X("__module_import_named", builtin_module_import_named)                                                                                \
+    BUILTIN_ARCHIVE_MODULE_LIST(X)                                                                                                         \
     X("from_char_code", builtin_from_char_code)                                                                                            \
     X("__hex_encode", builtin_hex_encode)                                                                                                  \
     X("__hex_decode", builtin_hex_decode)                                                                                                  \
     X("__base64_encode", builtin_base64_encode)                                                                                            \
     X("__base64_decode", builtin_base64_decode)                                                                                            \
-    X("__regex_new", builtin_regex_new)                                                                                                    \
+    BUILTIN_REGEX_LIST(X)                                                                                                                  \
     X("__time_now_ms", builtin_time_now_ms)                                                                                                \
     X("__time_components", builtin_time_components)                                                                                        \
     X("__time_from_components", builtin_time_from_components)                                                                              \

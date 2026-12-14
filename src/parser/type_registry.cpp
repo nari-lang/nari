@@ -59,6 +59,7 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
     std::vector<nari::FunctionPtr> result;
     for (const auto &variant : decl.variants) {
         auto fn = std::make_unique<nari::Function>(variant.name);
+        fn->filename = decl.filename;
         fn->line = decl.line;
         fn->col = decl.col;
         fn->is_enum_ctor = true;
@@ -117,6 +118,27 @@ bool is_registered_type(const std::string &name) {
 
 bool is_registered_enum(const std::string &name) {
     return enum_registry.find(name) != enum_registry.end();
+}
+
+bool is_registered_unit_variant(const std::string &name) {
+    if (name == "None") {
+        return true;
+    }
+    for (const auto &[enum_name, decl] : enum_registry) {
+        if (!decl) {
+            continue;
+        }
+        for (const auto &v : decl->variants) {
+            if (v.name == name && v.is_unit()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+const std::map<std::string, const nari::EnumDecl *> &get_all_registered_enums() {
+    return enum_registry;
 }
 
 bool is_registered_class(const std::string &name) {

@@ -12,7 +12,8 @@
 namespace nari {
 namespace jit {
 
-JitSession::JitSession() : method(std::make_unique<AsmJITMethodCompiler>()), trace_stats_enabled(std::getenv("NARI_TRACE_STATS") != nullptr) {
+JitSession::JitSession()
+    : method(std::make_unique<AsmJITMethodCompiler>()), trace_stats_enabled(std::getenv("NARI_TRACE_STATS") != nullptr) {
     if (!std::getenv("NARI_DISABLE_TRACE_JIT")) {
         this->trace = std::make_unique<TraceJITCompilerAsmJit>();
     }
@@ -71,7 +72,7 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
             rec.aborted = true;
             // A failed trace should not leave the function interpreting forever.
             if (!method_compiled(func_idx)) {
-                compile_method(*vm.chunk, func_idx);
+                compile_method(*vm.chunk, func_idx, &vm);
             }
         }
         return false;
@@ -83,6 +84,9 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
     const CompiledTrace *compiled = find_trace(func_idx, anchor_pc);
     if (compiled && compiled->valid) {
         assert(!vm.frames.empty() && "trace JIT entered with empty call frames");
+        if (vm.stack.size() + 64 > vm.stack.capacity()) {
+            vm.stack.reserve(std::max(vm.stack.size() + 64, vm.stack.capacity() * 2));
+        }
         jit_tls_prepare(vm);
         vm.trace_last_iters = 0;
         compiled->fn(&vm); // compiled trace sets the bytecode IP
@@ -92,9 +96,10 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
         stats.first += vm.trace_last_iters;
         ++stats.second;
         if (this->trace_stats_enabled && (stats.second & (stats.second - 1)) == 0) {
-            std::fprintf(stderr, "[trace-stats] func=%u anchor=%zu entries=%u total_iters=%llu avg=%llu\n", func_idx,
-                         anchor_pc, stats.second, static_cast<unsigned long long>(stats.first),
-                         static_cast<unsigned long long>(stats.first / stats.second));
+            std::fprintf(
+                stderr, "[trace-stats] func=%u anchor=%zu entries=%u total_iters=%llu avg=%llu\n", func_idx, anchor_pc, stats.second,
+                static_cast<unsigned long long>(stats.first), static_cast<unsigned long long>(stats.first / stats.second)
+            );
         }
         return true;
     }
@@ -125,8 +130,12 @@ CompiledTrace JitSession::compile_trace(const TraceRecording &rec, const bytecod
     return this->trace ? this->trace->compile(rec, chunk, func_idx) : CompiledTrace{};
 }
 
+bool jit_available() {
+    return !std::getenv("NARI_DISABLE_JIT") && stl_layouts_ok();
+}
+
 std::unique_ptr<JitSession> create_session() {
-    if (std::getenv("NARI_DISABLE_JIT") || !stl_layouts_ok()) {
+    if (!jit_available()) {
         return nullptr;
     }
     return std::make_unique<JitSession>();

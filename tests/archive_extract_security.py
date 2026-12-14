@@ -129,7 +129,16 @@ def main():
         assert extract(interpreter, root, archive, dest)
         assert (dest / "nested" / "proof.txt").read_text() == "zip data"
 
-    print("archive extraction security: 9 cases passed")
+        # A zero-length file entry extracts as an empty file. 
+        # libarchive reports its data block with a null buffer and size 0, which must not be passed to fwrite.
+        archive = root / "empty.tar"
+        dest = root / "empty-file"
+        with tarfile.open(archive, "w") as tar:
+            add_file(tar, "empty.txt", b"")
+        assert extract(interpreter, root, archive, dest)
+        assert (dest / "empty.txt").read_bytes() == b""
+
+    print("archive extraction security: 10 cases passed")
 
 
 if __name__ == "__main__":

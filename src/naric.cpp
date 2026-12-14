@@ -22,6 +22,7 @@ static void print_usage(const char *prog) {
     fprintf(stderr, "  -o <file>  Output file (default: <input>.naric)\n");
     fprintf(stderr, "  --dump  Print bytecode disassembly instead of writing file\n");
     fprintf(stderr, "  --no-stdlib  Don't include the standard library\n");
+    fprintf(stderr, "  --version  Show version\n");
     fprintf(stderr, "  -h, --help  Show this help\n");
 }
 
@@ -35,7 +36,10 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
-        if (arg == "-h" || arg == "--help") {
+        if (arg == "--version" || arg == "-version") {
+            printf("naric %s\n", NARI_VERSION_STR);
+            return 0;
+        } else if (arg == "-h" || arg == "--help") {
             print_usage(argv[0]);
             return 0;
         } else if (arg == "--dump") {

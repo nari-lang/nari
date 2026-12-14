@@ -1,5 +1,6 @@
 #include "common.h"
 
+#include <atomic>
 #include <climits>
 #include <cmath>
 
@@ -7,14 +8,19 @@ namespace chrono = std::chrono;
 
 // eval(source): parse and execute Nari source at runtime, returning the value
 // of the expression (or of an explicit return) in the source.
+#ifdef NARI_BYTECODE_ONLY
+Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("eval is unavailable in bytecode-only builds", call);
+}
+#else
 Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc != 1 || !argvals[0].is_string()) {
         return runtime_fatal("eval expects a single string argument", call);
     }
     const std::string src = argvals[0].get_string();
 
-    static size_t eval_counter = 0;
-    const std::string wrapper_name = "__eval_fn_" + std::to_string(eval_counter++);
+    static std::atomic<size_t> eval_counter{ 0 };
+    const std::string wrapper_name = "__eval_fn_" + std::to_string(eval_counter.fetch_add(1, std::memory_order_relaxed));
     const std::string eval_toplevel = "__top_level__@<eval>";
     const std::string saved_filename = (call && !call->filename.empty()) ? call->filename : "<eval>";
 
@@ -72,17 +78,9 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
     // Compile into the running chunk and execute. Any `__top_level__@` bodies from
     // imports in the eval'd source run first, in source order. No entry (declarations
     // only) yields null.
-    Value result = external_eval_source(funcs, has_entry ? wrapper_name : std::string());
-
-    // Retain the parsed AST for the rest of the process: class declarations reached
-    // through the parser registry point into these nodes.
-    for (auto &f : funcs) {
-        if (f) {
-            functions[f->name] = std::move(f);
-        }
-    }
-    return result;
+    return external_eval_source(funcs, has_entry ? wrapper_name : std::string());
 }
+#endif
 
 Value ScriptRuntime::builtin_print(Value *argvals, size_t argc, const nari::CallExpr *) {
     std::string line;
@@ -175,11 +173,11 @@ Value ScriptRuntime::builtin_write_stderr(Value *argvals, size_t argc, const nar
 // this essentially aborts with an error value
 Value ScriptRuntime::builtin_panic(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc >= 1) {
-        flags.throw_value = argvals[0];
+        pending_throw_value = argvals[0];
     } else {
-        flags.throw_value = Value::none();
+        pending_throw_value = Value::none();
     }
-    flags.throw_flag = true;
+    pending_throw_flag = true;
     return Value::none();
 }
 
@@ -200,7 +198,7 @@ Value ScriptRuntime::builtin_nari_catch(Value *argvals, size_t argc, const nari:
         // the latched flag into has_error at the builtin boundary.
         return Value::none();
     }
-    if (flags.throw_flag) {
+    if (pending_throw_flag) {
         Value error = take_pending_throw();
         return make_err(error);
     }
@@ -283,7 +281,7 @@ void ScriptRuntime::fire_due_intervals() {
         if (callback.is_function()) {
             call_function_value(callback, {});
         }
-        if (flags.throw_flag || Runtime::g_shutdown_requested.load() || Runtime::g_runtime_error_occurred.load()) {
+        if (pending_throw_flag || Runtime::g_shutdown_requested.load() || Runtime::g_runtime_error_occurred.load()) {
             return;
         }
         it = active_intervals.find(id);
@@ -344,9 +342,9 @@ Value ScriptRuntime::builtin_math_sqrt(Value *argvals, size_t argc, const nari::
 }
 
 Value ScriptRuntime::builtin_math_rand(Value *argvals, size_t argc, const nari::CallExpr *) {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-    static std::uniform_real_distribution<> dis(0.0, 1.0);
+    thread_local std::random_device rd;
+    thread_local std::mt19937 gen(rd());
+    thread_local std::uniform_real_distribution<> dis(0.0, 1.0);
     return Value::make_float(dis(gen));
 };
 

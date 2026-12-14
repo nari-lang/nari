@@ -58,23 +58,26 @@ void nari_gdb_function_entry(const char *name) {
 #if defined(__GNUC__) || defined(__clang__)
     // Keep the GDB accessors in the executable even when ThinLTO sees no C++
     // call sites. GDB invokes them by name after stopping at this marker.
-    asm volatile(
-        "" : : "m"(reached), "r"(name), "r"(&nari_gdb_event_name), "r"(&nari_gdb_event_source), "r"(&nari_gdb_dump_bytecode) : "memory"
-    );
+    asm volatile(""
+                 :
+                 : "m"(reached), "r"(name), "r"(&nari_gdb_event_name), "r"(&nari_gdb_event_source), "r"(&nari_gdb_dump_bytecode)
+                 : "memory");
 #endif
 }
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((used, visibility("default")))
 #endif
-const char *nari_gdb_event_name() {
+const char *
+nari_gdb_event_name() {
     return current_event.name.c_str();
 }
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((used, visibility("default")))
 #endif
-const char *nari_gdb_event_source() {
+const char *
+nari_gdb_event_source() {
     return current_event.source_file.c_str();
 }
 

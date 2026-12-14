@@ -46,14 +46,20 @@ Value ScriptRuntime::builtin_http_fetch(Value *argvals, size_t argc, const nari:
         const ObjectObj *opts = argvals[1].get_obj_ptr();
         auto limit = [&](const char *name, int64_t maximum, int64_t &value) {
             const Value *option = opts->get_field(name);
-            if (!option || option->is_none()) { return true; }
+            if (!option || option->is_none()) {
+                return true;
+            }
             if (option->is_int()) {
                 value = option->get_int();
                 return value >= 0 && value <= maximum;
             }
-            if (!option->is_float()) { return false; }
+            if (!option->is_float()) {
+                return false;
+            }
             double number = option->get_float();
-            if (!std::isfinite(number) || number < 0 || number >= 0x1p63 || number > maximum || std::floor(number) != number) { return false; }
+            if (!std::isfinite(number) || number < 0 || number >= 0x1p63 || number > maximum || std::floor(number) != number) {
+                return false;
+            }
             value = static_cast<int64_t>(number);
             return true;
         };
@@ -63,7 +69,9 @@ Value ScriptRuntime::builtin_http_fetch(Value *argvals, size_t argc, const nari:
         }
         http_op->timeout_ms = static_cast<long>(timeout);
         if (const Value *follow = opts->get_field("follow_redirects"); follow && !follow->is_none()) {
-            if (!follow->is_bool()) { return runtime_fatal("TypeError: follow_redirects must be a boolean", call); }
+            if (!follow->is_bool()) {
+                return runtime_fatal("TypeError: follow_redirects must be a boolean", call);
+            }
             http_op->follow_redirects = follow->get_bool();
         }
     }

@@ -20,9 +20,9 @@ namespace {
 // words that are never call/index targets: affects `(`, `[`, and unary-op spacing
 bool is_keyword(const std::string &s) {
     static const std::unordered_set<std::string> kws = {
-        "if",    "else",    "while",  "for",  "foreach", "in",     "return", "switch",   "case",  "default", "match",
-        "let",   "global",  "const",  "func", "import",  "export", "from",   "as",       "type",  "union",   "enum",
-        "class", "extends", "static", "new",  "spawn",   "break",  "continue", "yield",
+        "if",    "else", "while",  "for",     "foreach", "in",     "return", "switch", "case",     "default",
+        "match", "let",  "global", "const",   "func",    "import", "export", "from",   "as",       "type",
+        "union", "enum", "class",  "extends", "static",  "new",    "spawn",  "break",  "continue", "yield",
     };
     return kws.count(s) > 0;
 }
@@ -189,10 +189,10 @@ struct Formatter {
     std::string out;
 
     int brace_depth = 0;
-    int paren_depth = 0; // ( and [
-    int ternary_q = 0;   // unmatched ternary '?'
-    int angle_depth = 0; // heuristic generic-argument <> nesting
-    int case_boost = 0;  // extra indent level after a `case:`/`default:` label
+    int paren_depth = 0;                            // ( and [
+    std::vector<std::pair<int, int>> ternary_stack; // {brace_depth, paren_depth} of unmatched '?'
+    int angle_depth = 0;                            // heuristic generic-argument <> nesting
+    int case_boost = 0;                             // extra indent level after a `case:`/`default:` label
     std::vector<int> case_boost_stack;
 
     bool at_line_start = true;
@@ -301,7 +301,7 @@ struct Formatter {
         }
         // colons: ternary gets space on both sides, annotation/object only after
         if (cur.kind == K::TK_COLON) {
-            return ternary_q > 0;
+            return !ternary_stack.empty() && ternary_stack.back() == std::make_pair(brace_depth, paren_depth);
         }
         if (prev.kind == K::TK_COLON) {
             return true;
@@ -351,6 +351,9 @@ struct Formatter {
 
             // closing brackets dedent their own line
             if (cur.kind == TokenKind::TK_RBRACE) {
+                while (!ternary_stack.empty() && ternary_stack.back().first >= brace_depth) {
+                    ternary_stack.pop_back();
+                }
                 brace_depth = std::max(0, brace_depth - 1);
                 if (!case_boost_stack.empty()) {
                     case_boost = case_boost_stack.back();
@@ -358,6 +361,9 @@ struct Formatter {
                 }
             }
             if (cur.kind == TokenKind::TK_RPAREN || cur.kind == TokenKind::TK_RBRACKET) {
+                while (!ternary_stack.empty() && ternary_stack.back().second >= paren_depth) {
+                    ternary_stack.pop_back();
+                }
                 paren_depth = std::max(0, paren_depth - 1);
             }
 
@@ -402,11 +408,11 @@ struct Formatter {
                     ++paren_depth;
                     break;
                 case TokenKind::TK_QUESTION:
-                    ++ternary_q;
+                    ternary_stack.emplace_back(brace_depth, paren_depth);
                     break;
                 case TokenKind::TK_COLON:
-                    if (ternary_q > 0) {
-                        --ternary_q;
+                    if (!ternary_stack.empty() && ternary_stack.back() == std::make_pair(brace_depth, paren_depth)) {
+                        ternary_stack.pop_back();
                     }
                     // `case`/`default` labels boost the following lines by one
                     // indent level, but only when the label ends the line.

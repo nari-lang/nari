@@ -5,7 +5,11 @@
 #include <cerrno>
 #include <limits>
 #ifdef _WIN32
+#ifdef _MSC_VER
 #include <corecrt_io.h>
+#else
+#include <io.h>
+#endif
 #else
 #include <sys/types.h>
 #include <unistd.h>
@@ -144,7 +148,7 @@ int open_cancellable(const std::string &path, int flags, const std::atomic<bool>
             continue;
         }
         // A FIFO writer waits for its reader without blocking inside open().
-        struct stat info{};
+        struct stat info {};
         if (saved == ENXIO && (flags & O_WRONLY) && ::stat(path.c_str(), &info) == 0 && S_ISFIFO(info.st_mode)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;

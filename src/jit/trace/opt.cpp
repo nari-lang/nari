@@ -34,21 +34,17 @@ std::vector<AsmLiveVar> asm_collect_live_vars(const std::vector<TraceStep> &step
     for (const auto &s : steps) {
         if ((s.kind == TraceStep::Kind::LoadIntVar || s.kind == TraceStep::Kind::StoreIntVar) && seen.find(s.slot) == seen.end()) {
             seen[s.slot] = TraceType::Int;
-        } else if (
-            (s.kind == TraceStep::Kind::LoadFloatVar || s.kind == TraceStep::Kind::StoreFloatVar) && seen.find(s.slot) == seen.end()
-        ) {
+        } else if ((s.kind == TraceStep::Kind::LoadFloatVar || s.kind == TraceStep::Kind::StoreFloatVar) &&
+                   seen.find(s.slot) == seen.end()) {
             seen[s.slot] = TraceType::Float;
-        } else if (
-            (s.kind == TraceStep::Kind::LoadObjVar || s.kind == TraceStep::Kind::ObjAddConstInPlace ||
-             s.kind == TraceStep::Kind::ObjAddPropInPlace) &&
-            seen.find(s.slot) == seen.end()
-        ) {
+        } else if ((s.kind == TraceStep::Kind::LoadObjVar || s.kind == TraceStep::Kind::ObjAddConstInPlace ||
+                    s.kind == TraceStep::Kind::ObjAddPropInPlace) &&
+                   seen.find(s.slot) == seen.end()) {
             seen[s.slot] = TraceType::Obj;
         } else if (s.kind == TraceStep::Kind::LoadArrayVar && seen.find(s.slot) == seen.end()) {
             seen[s.slot] = TraceType::Array;
-        } else if (
-            (s.kind == TraceStep::Kind::ClosureInc || s.kind == TraceStep::Kind::ClosureAddConst) && seen.find(s.closure_slot) == seen.end()
-        ) {
+        } else if ((s.kind == TraceStep::Kind::ClosureInc || s.kind == TraceStep::Kind::ClosureAddConst) &&
+                   seen.find(s.closure_slot) == seen.end()) {
             seen[s.closure_slot] = TraceType::Function;
         }
     }
@@ -77,6 +73,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 5].prop_val_type == TraceType::Int) {
             TraceStep fused{ TraceStep::Kind::ObjAddConstInPlace };
             fused.slot = steps[i + 0].slot;
+            fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;
             fused.prop_val_type = TraceType::Int;
             if (steps[i + 3].kind == TraceStep::Kind::LoadOneConst) {
@@ -101,6 +98,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 4].prop_val_type == TraceType::Int && steps[i + 6].prop_val_type == TraceType::Int) {
             TraceStep fused{ TraceStep::Kind::ObjAddPropInPlace };
             fused.slot = steps[i + 0].slot;
+            fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;
             fused.rhs_prop_slot_index = steps[i + 4].prop_slot_index;
             fused.prop_val_type = TraceType::Int;

@@ -25,7 +25,7 @@ namespace ir {
 // report-only GVN / global-CSE opportunity detector.
 //
 // Purely analysis!!
-// Builds a dominator tree, natural-loop detection, available-expressions dataflow, 
+// Builds a dominator tree, natural-loop detection, available-expressions dataflow,
 // then counts value-producing instructions that are fully redundant across block boundaries.
 // Dominators classify loop membership only.
 // Memory loads carry a dependency set so a store or call kills exactly the loads it may invalidate.
@@ -44,27 +44,13 @@ enum GvnClass {
     GC_IARITH,         // integer arith / bitops
     GC_CMP,            // comparisons
     GC_DYN,            // DynAdd/DynSub/DynMul (verify purity)   (EXPENSIVE-ish)
-    GC_BOX,            // Box/Unbox/GuardInt48/Not
+    GC_BOX,            // Not/JsTruthy/IsNone
     GC_OTHER,          // not a redundancy candidate
     GC_N
 };
 static const char *gc_name(int c) {
-    static const char *name[GC_N] = { 
-        "divmod",
-        "fdiv",
-        "lglobal",
-        "lprop",
-        "lindex",
-        "lslot",
-        "lcap",
-        "strcat",
-        "farith",
-        "iarith",
-        "cmp",
-        "dyn",
-        "box",
-        "other"
-    };
+    static const char *name[GC_N] = { "divmod", "fdiv",   "lglobal", "lprop", "lindex", "lslot", "lcap",
+                                      "strcat", "farith", "iarith",  "cmp",   "dyn",    "box",   "other" };
     return (c >= 0 && c < GC_N) ? name[c] : "?";
 }
 static bool gc_expensive(int c) {
@@ -72,7 +58,6 @@ static bool gc_expensive(int c) {
 }
 static int classify(Op op) {
     switch (op) {
-        case Op::Div:
         case Op::IMod:
         case Op::DynDiv:
         case Op::DynMod:
@@ -135,9 +120,6 @@ static int classify(Op op) {
         case Op::DynSub:
         case Op::DynMul:
             return GC_DYN;
-        case Op::Box:
-        case Op::Unbox:
-        case Op::GuardInt48:
         case Op::Not:
         case Op::JsTruthy:
         case Op::IsNone:
@@ -715,9 +697,9 @@ void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
 // machinery of gvn_report, but instead of counting redundancy, it decides, per
 // alias-free proven int-array slot, the OUTERMOST natural loop across which the
 // slot's backing pointer is invariant and that has a dedicated preheader.
-ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int_arr_slots) {
+ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int_arr_slots, const IntArraySlots &guarded_slots) {
     ArrayHeaderHoist plan;
-    if (int_arr_slots.empty()) {
+    if (int_arr_slots.empty() && guarded_slots.empty()) {
         return plan;
     }
     const size_t NB = f.blocks.size();
@@ -725,16 +707,25 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
         return plan;
     }
 
+    auto unwrap_dup = [&](ValueId v) -> ValueId {
+        for (int depth = 0; depth < 8 && v >= 0 && static_cast<size_t>(v) < f.insts.size(); depth++) {
+            const Inst &in = f.inst(v);
+            if (in.op != Op::Dup || in.operands.size() != 1) {
+                break;
+            }
+            v = in.operands[0];
+        }
+        return v;
+    };
+
     // drop any proven slot that is copied to another slot.
-    // analyze_int_array_slots treats `t = s` (StoreSlot @t = LoadSlot @s) and
-    // CopySlot(src=s) as benign for s, so a proven slot may still have a second
-    // live handle that could resize its backing while our cache is live.
+    // analyze_int_array_slots treats `t = s` (StoreSlot @t = LoadSlot @s) and CopySlot(src=s) as benign for s
     std::unordered_set<uint32_t> aliased;
     for (const Block &b : f.blocks) {
         for (ValueId v : b.insts) {
             const Inst &in = f.inst(v);
             if (in.op == Op::StoreSlot && !in.operands.empty()) {
-                const Inst &rhs = f.inst(in.operands[0]);
+                const Inst &rhs = f.inst(unwrap_dup(in.operands[0]));
                 if (rhs.op == Op::LoadSlot && rhs.imm_u32 != in.imm_u32) {
                     aliased.insert(rhs.imm_u32);
                 }
@@ -748,6 +739,11 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
     }
     std::unordered_set<uint32_t> safe_slots;
     for (uint32_t s : int_arr_slots) {
+        if (!aliased.count(s)) {
+            safe_slots.insert(s);
+        }
+    }
+    for (uint32_t s : guarded_slots) {
         if (!aliased.count(s)) {
             safe_slots.insert(s);
         }
@@ -894,14 +890,8 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
                 in.imm_u32 == s) {
                 return true;
             }
-            if (in.op == Op::StoreIndex && !in.operands.empty()) {
-                const Inst &obj = f.inst(in.operands[0]);
-                if (obj.op == Op::LoadSlot && obj.imm_u32 == s) {
-                    return true;
-                }
-            }
             if (in.op == Op::CallMethod && !in.operands.empty()) {
-                const Inst &recv = f.inst(in.operands[0]);
+                const Inst &recv = f.inst(unwrap_dup(in.operands[0]));
                 if (recv.op == Op::LoadSlot && recv.imm_u32 == s) {
                     return true;
                 }
@@ -915,8 +905,8 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
         for (ValueId v : b.insts) {
             const Inst &in = f.inst(v);
             if (in.op == Op::LoadIndex && !in.operands.empty()) {
-                const Inst &obj = f.inst(in.operands[0]);
-                if (obj.op == Op::LoadSlot && obj.imm_u32 == s && in.type == Ty::Int48) {
+                const Inst &obj = f.inst(unwrap_dup(in.operands[0]));
+                if (obj.op == Op::LoadSlot && obj.imm_u32 == s) {
                     return true;
                 }
             }
@@ -924,11 +914,22 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
         return false;
     };
 
-    // For each safe slot pick the OUTERMOST loop (largest body) that both contains
+    auto block_has_call = [&](const Block &b) -> bool {
+        for (ValueId v : b.insts) {
+            const Inst &in = f.inst(v);
+            if (in.op == Op::Call || in.op == Op::CallMethod || in.op == Op::CallSpread || in.op == Op::NewInstance) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // For each safe slot, pick the OUTERMOST loop (largest body) that both contains
     // at least one qualifying LoadIndex of slot, is resize/rebind-free for slot in
     // every body block, and has a unique loop-external predecessor of its
     // header (the preheader) which is itself resize/rebind-free for slot.
     for (uint32_t slot : safe_slots) {
+        const bool is_guarded = int_arr_slots.count(slot) == 0;
         BlockId best_hdr = InvalidBlock;
         BlockId best_pre = InvalidBlock;
         long best_size = -1;
@@ -943,7 +944,7 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
                     continue;
                 }
                 bsize++;
-                if (block_resizes(f.blocks[bb], slot)) {
+                if (block_resizes(f.blocks[bb], slot) || (is_guarded && block_has_call(f.blocks[bb]))) {
                     resizes = true;
                     break;
                 }
@@ -975,7 +976,12 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
             if (!unique_pre || pre == InvalidBlock) {
                 continue;
             }
-            if (block_resizes(f.blocks[pre], slot)) {
+            if (is_guarded) {
+                if (f.blocks[pre].terminator == InvalidValue || f.inst(f.blocks[pre].terminator).op != Op::Jump ||
+                    f.inst(f.blocks[pre].terminator).target0 != h) {
+                    continue;
+                }
+            } else if (block_resizes(f.blocks[pre], slot)) {
                 continue;
             }
 
@@ -998,6 +1004,40 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
         plan.slots.insert(slot);
     }
     return plan;
+}
+
+bool cleanup_branches(Func &f) {
+    bool any = false;
+    for (int iter = 0; iter < 8; iter++) {
+        bool changed = false;
+        for (Block &b : f.blocks) {
+            changed |= simplify_block(f, b);
+        }
+        changed |= eliminate_dead_stores(f);
+        bool preds_changed = false;
+        for (Block &b : f.blocks) {
+            preds_changed |= fold_branch(f, b);
+        }
+        if (preds_changed) {
+            rebuild_preds(f);
+            changed = true;
+        }
+        if (thread_jumps(f)) {
+            rebuild_preds(f);
+            changed = true;
+        }
+        if (merge_blocks(f)) {
+            changed = true;
+        }
+        if (remove_unreachable_blocks(f)) {
+            changed = true;
+        }
+        any |= changed;
+        if (!changed) {
+            break;
+        }
+    }
+    return any;
 }
 
 bool optimize(Func &f) {
@@ -1303,6 +1343,11 @@ IntArraySlots int_array_candidates(const Func &f) {
     for (uint32_t s = 0; s < f.num_params && s < f.num_slots; s++) {
         disqualified[s] = true;
     }
+    for (uint32_t s = 0; s < f.captured_local_slots.size() && s < f.num_slots; s++) {
+        if (f.captured_local_slots[s]) {
+            disqualified[s] = true;
+        }
+    }
 
     auto is_int_ty = [](Ty t) { return t == Ty::Int48; };
 
@@ -1310,6 +1355,13 @@ IntArraySlots int_array_candidates(const Func &f) {
     for (const Block &b : f.blocks) {
         for (ValueId v : b.insts) {
             const Inst &in = f.inst(v);
+            if (in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot ||
+                in.op == Op::CopySlot || in.op == Op::StrAppendSlot) {
+                if (in.imm_u32 < f.num_slots) {
+                    disqualified[in.imm_u32] = true;
+                }
+                continue;
+            }
             if (in.op != Op::StoreSlot) {
                 continue;
             }
@@ -1385,6 +1437,16 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
     auto is_loadslot_of_candidate = [&](ValueId op, uint32_t *out_slot) -> bool {
         if (op == InvalidValue) {
             return false;
+        }
+        for (int depth = 0; depth < 8; depth++) {
+            const Inst &dup = f.inst(op);
+            if (dup.op != Op::Dup || dup.operands.size() != 1) {
+                break;
+            }
+            op = dup.operands[0];
+            if (op == InvalidValue) {
+                return false;
+            }
         }
         const Inst &src = f.inst(op);
         if (src.op != Op::LoadSlot) {
@@ -1508,6 +1570,22 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
                 }
             }
         }
+        for (ValueId pv : b.phis) {
+            for (ValueId op : f.inst(pv).operands) {
+                uint32_t s = 0;
+                if (is_loadslot_of_candidate(op, &s)) {
+                    disqualified[s] = true;
+                }
+            }
+        }
+        if (b.terminator != InvalidValue) {
+            for (ValueId op : f.inst(b.terminator).operands) {
+                uint32_t s = 0;
+                if (is_loadslot_of_candidate(op, &s)) {
+                    disqualified[s] = true;
+                }
+            }
+        }
     }
 
     for (uint32_t s = 0; s < f.num_slots; s++) {
@@ -1529,18 +1607,25 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
 }
 
 void infer_types(
-    Func &f, std::vector<Ty> &slot_ty, const GlobalTypeMap *global_types, const IntArraySlots *int_array_slots, bool int48_params
+    Func &func, std::vector<Ty> &slot_ty, const GlobalTypeMap *global_types, const IntArraySlots *int_array_slots, bool int48_params,
+    const IntArraySlots *readonly_int_array_slots
 ) {
     // Optimistic init: non-param slots start Bottom (refined upward by their
     // stores); params are dynamically typed at entry, so Unknown. Non-const value
     // types start Bottom; constants are fixed.
     // params seeded Int48 (entry guards enforce it).
     const Ty param_seed_ty = int48_params ? Ty::Int48 : Ty::Unknown;
-    slot_ty.assign(f.num_slots, Ty::Bottom);
-    for (uint32_t s = 0; s < f.num_params && s < f.num_slots; s++) {
+
+    slot_ty.assign(func.num_slots, Ty::Bottom);
+    for (uint32_t s = 0; s < func.num_params && s < func.num_slots; s++) {
         slot_ty[s] = param_seed_ty;
     }
-    for (Inst &in : f.insts) {
+    for (uint32_t s = 0; s < func.captured_local_slots.size() && s < func.num_slots; s++) {
+        if (func.captured_local_slots[s]) {
+            slot_ty[s] = Ty::Unknown;
+        }
+    }
+    for (Inst &in : func.insts) {
         switch (in.op) {
             case Op::IConst:
                 in.type = Ty::Int48;
@@ -1566,7 +1651,7 @@ void infer_types(
         changed = false;
 
         // value types from operands / slot types
-        for (Inst &in : f.insts) {
+        for (Inst &in : func.insts) {
             Ty nt = in.type;
             switch (in.op) {
                 case Op::LoadSlot:
@@ -1605,32 +1690,41 @@ void infer_types(
                     // Integer-only elements imply an integer result only when
                     // control flow also proves the read stays in bounds.
                     nt = Ty::Unknown;
-                    if (in.proven_inbounds && int_array_slots && in.operands.size() >= 2 &&
-                        f.inst(in.operands[1]).type == Ty::Int48) {
-                        const Inst &obj = f.inst(in.operands[0]);
-                        if (obj.op == Op::LoadSlot && int_array_slots->count(obj.imm_u32)) {
+                    if (in.proven_inbounds && (int_array_slots || readonly_int_array_slots) && in.operands.size() >= 2 &&
+                        func.inst(in.operands[1]).type == Ty::Int48) {
+                        const Inst &obj = func.inst(in.operands[0]);
+                        if (obj.op == Op::LoadSlot && ((int_array_slots && int_array_slots->count(obj.imm_u32)) ||
+                                                       (readonly_int_array_slots && readonly_int_array_slots->count(obj.imm_u32)))) {
                             nt = Ty::Int48;
                         }
                     }
                     break;
                 }
                 case Op::StoreIndex:
-                    nt = f.inst(in.operands[2]).type;
+                    nt = func.inst(in.operands[2]).type;
                     break;
                 case Op::StoreProperty:
-                    nt = f.inst(in.operands[1]).type;
+                    nt = func.inst(in.operands[1]).type;
                     break;
                 case Op::Dup:
-                    nt = f.inst(in.operands[0]).type;
+                    nt = func.inst(in.operands[0]).type;
                     break;
                 case Op::Not:
                 case Op::JsTruthy:
                 case Op::IsNone:
                     nt = Ty::Bool;
                     break;
-                case Op::INeg:
-                    nt = f.inst(in.operands[0]).type;
+                case Op::INeg: {
+                    const Inst &src = func.inst(in.operands[0]);
+                    if (src.op == Op::IConst && src.imm_int != Value::INT48_MIN) {
+                        nt = Ty::Int48;
+                    } else if (src.type == Ty::Float || src.type == Ty::Bool || src.type == Ty::None || src.type == Ty::Heap) {
+                        nt = Ty::Float;
+                    } else {
+                        nt = Ty::Number;
+                    }
                     break;
+                }
                 case Op::INot:
                 case Op::IAnd:
                 case Op::IOr:
@@ -1646,8 +1740,7 @@ void infer_types(
                 case Op::DynMul:
                 case Op::DynMod:
                 case Op::DynDiv:
-                    nt = in.proven_int48 ? Ty::Int48
-                                         : arith_type(in.op, f.inst(in.operands[0]).type, f.inst(in.operands[1]).type);
+                    nt = in.proven_int48 ? Ty::Int48 : arith_type(in.op, func.inst(in.operands[0]).type, func.inst(in.operands[1]).type);
                     break;
                 case Op::DynCmpLt:
                 case Op::DynCmpLe:
@@ -1668,7 +1761,7 @@ void infer_types(
                     Ty acc = Ty::Bottom;
                     for (ValueId op : in.operands) {
                         if (op != InvalidValue) {
-                            acc = join(acc, f.inst(op).type);
+                            acc = join(acc, func.inst(op).type);
                         }
                     }
                     nt = acc;
@@ -1683,18 +1776,19 @@ void infer_types(
             }
         }
 
-        // 2) slot types = join of all values stored to them (params stay at
-        // their entry seed: Unknown, or Int48 in speculative mode).
-        // Iterate LIVE block instructions only: a store in an unreachable block (e.g.
-        // one removed by dead-block elimination, whose Inst may linger orphaned in the
-        // pool) never executes, so its value cannot determine the slot's runtime type.
-        std::vector<Ty> ns(f.num_slots, Ty::Bottom);
-        for (uint32_t s = 0; s < f.num_params && s < f.num_slots; s++) {
+        // 2) slot types = join of all values stored to them
+        std::vector<Ty> ns(func.num_slots, Ty::Bottom);
+        for (uint32_t s = 0; s < func.num_params && s < func.num_slots; s++) {
             ns[s] = param_seed_ty;
         }
-        for (const Block &b : f.blocks) {
+        for (uint32_t s = 0; s < func.captured_local_slots.size() && s < func.num_slots; s++) {
+            if (func.captured_local_slots[s]) {
+                ns[s] = Ty::Unknown;
+            }
+        }
+        for (const Block &b : func.blocks) {
             for (ValueId v : b.insts) {
-                const Inst &in = f.inst(v);
+                const Inst &in = func.inst(v);
                 // fused slot-store ops (StoreImmSlot/StoreBImmSlot/ StoreNSlot/StoreCSlot/CopySlot)
                 // contribute the same slot-type information as the split IConst/BConst/.../StoreSlot form they replaced
                 if (in.imm_u32 >= ns.size()) {
@@ -1702,7 +1796,7 @@ void infer_types(
                 }
                 switch (in.op) {
                     case Op::StoreSlot:
-                        ns[in.imm_u32] = join(ns[in.imm_u32], f.inst(in.operands[0]).type);
+                        ns[in.imm_u32] = join(ns[in.imm_u32], func.inst(in.operands[0]).type);
                         break;
                     case Op::StoreImmSlot:
                         ns[in.imm_u32] = join(ns[in.imm_u32], Ty::Int48);
@@ -1716,6 +1810,9 @@ void infer_types(
                     case Op::StoreCSlot:
                         // LoadConst had type Unknown in the original inference
                         // (constants can be any of int/float/string/none/func), preserve that type for parity.
+                        ns[in.imm_u32] = join(ns[in.imm_u32], Ty::Unknown);
+                        break;
+                    case Op::StrAppendSlot:
                         ns[in.imm_u32] = join(ns[in.imm_u32], Ty::Unknown);
                         break;
                     case Op::CopySlot: {
@@ -1734,7 +1831,7 @@ void infer_types(
                 }
             }
         }
-        for (uint32_t s = 0; s < f.num_slots; s++) {
+        for (uint32_t s = 0; s < func.num_slots; s++) {
             if (ns[s] != slot_ty[s]) {
                 slot_ty[s] = ns[s];
                 changed = true;
@@ -1744,14 +1841,14 @@ void infer_types(
 
     // Any value/slot still Bottom is unreachable/uncomputed -> treat as Unknown so the lowering uses the safe dynamic
     // path.
-    for (Inst &in : f.insts) {
+    for (Inst &in : func.insts) {
         if (in.type == Ty::Bottom) {
             in.type = Ty::Unknown;
         }
     }
-    for (Ty &t : slot_ty) {
-        if (t == Ty::Bottom) {
-            t = Ty::Unknown;
+    for (Ty &ty : slot_ty) {
+        if (ty == Ty::Bottom) {
+            ty = Ty::Unknown;
         }
     }
 }
@@ -1962,12 +2059,42 @@ bool fold_redundant_not(Func &f) {
     return true;
 }
 
-// Mark StrConcat instructions whose left operand is a freshly-allocated,
-// single-use temporary so codegen can append into the left's existing StringObj
-// buffer instead of copying the prefix and allocating (see jit_str_concat_inplace).
-bool mark_inplace_concat(Func &f) {
-    // Global use-count over every operand slot of every live inst (same pattern as fold_branch_not).
-    // A producer used exactly once is uniquely referenced.
+// Rewrite DynAdd to StrConcat whenever either operand is statically guaranteed to be a string.
+bool specialize_string_add(Func &f) {
+    auto is_known_string = [&](ValueId v) -> bool {
+        for (int depth = 0; depth < 8 && v != InvalidValue && static_cast<size_t>(v) < f.insts.size(); ++depth) {
+            const Inst &in = f.inst(v);
+            if (in.op == Op::Dup && in.operands.size() == 1) {
+                v = in.operands[0];
+                continue;
+            }
+            if (in.op == Op::StrConcat || in.op == Op::FormatValue) {
+                return true;
+            }
+            if (in.op == Op::LoadConst && f.meta && in.imm_u32 < f.meta->constants.size()) {
+                return f.meta->constants[in.imm_u32].type == nari::bytecode::Constant::Type::STRING;
+            }
+            return false;
+        }
+        return false;
+    };
+
+    bool changed = false;
+    for (const Block &b : f.blocks) {
+        for (ValueId v : b.insts) {
+            Inst &in = f.inst(v);
+            if (in.op == Op::DynAdd && in.operands.size() == 2 && (is_known_string(in.operands[0]) || is_known_string(in.operands[1]))) {
+                in.op = Op::StrConcat;
+                in.imm_u32 = 0;
+                in.type = Ty::Unknown;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+static std::unordered_map<ValueId, int> count_value_uses(const Func &f) {
     std::unordered_map<ValueId, int> uses;
     auto bump = [&](ValueId v) {
         if (v != InvalidValue) {
@@ -1991,6 +2118,15 @@ bool mark_inplace_concat(Func &f) {
             }
         }
     }
+    return uses;
+}
+
+// Mark StrConcat instructions whose left operand is a freshly-allocated, single-use temporary
+// so codegen can append into the left's existing StringObj buffer, instead of copying the prefix and allocating
+bool mark_inplace_concat(Func &f) {
+    // global use-count over every operand slot of every live inst (same as fold_branch_not).
+    // A producer used exactly once is uniquely referenced.
+    std::unordered_map<ValueId, int> uses = count_value_uses(f);
     bool changed = false;
     for (Inst &in : f.insts) {
         if (in.op != Op::StrConcat || in.operands.empty()) {
@@ -2009,7 +2145,224 @@ bool mark_inplace_concat(Func &f) {
             continue;
         }
         in.imm_u32 = 1;
+        if (f.inst(lhs).imm_u32 == 0) {
+            f.inst(lhs).imm_u32 = 2; // chain head: pre-reserve buffer for downstream appends
+        }
         changed = true;
+    }
+    return changed;
+}
+
+bool fuse_concat_chains(Func &f) {
+    constexpr size_t kMaxParts = 16;
+    std::unordered_map<ValueId, int> uses = count_value_uses(f);
+
+    auto is_pure_between = [](Op op) -> bool {
+        switch (op) {
+            case Op::IConst:
+            case Op::FConst:
+            case Op::BConst:
+            case Op::NConst:
+            case Op::LoadConst:
+            case Op::LoadSlot:
+            case Op::LoadGlobal:
+            case Op::LoadProperty:
+            case Op::LoadIndex:
+            case Op::IAdd:
+            case Op::ISub:
+            case Op::IMul:
+            case Op::IMod:
+            case Op::INeg:
+            case Op::IAnd:
+            case Op::IOr:
+            case Op::IXor:
+            case Op::INot:
+            case Op::IShl:
+            case Op::IShr:
+            case Op::FAdd:
+            case Op::FSub:
+            case Op::FMul:
+            case Op::FDiv:
+            case Op::DynAdd:
+            case Op::DynSub:
+            case Op::DynMul:
+            case Op::DynMod:
+            case Op::DynDiv:
+            case Op::Dup:
+            case Op::FormatValue:
+            case Op::StrConcat:
+                return true;
+            default:
+                return false;
+        }
+    };
+
+    bool any_changed = false;
+    for (Block &b : f.blocks) {
+        if (b.insts.size() < 2) {
+            continue;
+        }
+        std::unordered_map<ValueId, size_t> pos_in_block;
+        pos_in_block.reserve(b.insts.size());
+        for (size_t i = 0; i < b.insts.size(); ++i) {
+            pos_in_block[b.insts[i]] = i;
+        }
+
+        // Identify maximal chains ending at a StrConcat that is not itself consumed
+        // as the single-use LHS of another in-block StrConcat.
+        std::unordered_set<ValueId> is_chained_lhs;
+        for (ValueId v : b.insts) {
+            const Inst &in = f.inst(v);
+            if (in.op == Op::StrConcat && in.operands.size() == 2) {
+                ValueId lhs = in.operands[0];
+                auto pit = pos_in_block.find(lhs);
+                auto uit = uses.find(lhs);
+                if (pit != pos_in_block.end() && f.inst(lhs).op == Op::StrConcat && uit != uses.end() && uit->second == 1) {
+                    is_chained_lhs.insert(lhs);
+                }
+            }
+        }
+        if (is_chained_lhs.empty()) {
+            continue;
+        }
+
+        std::unordered_set<ValueId> dropped;
+        bool block_changed = false;
+        for (ValueId tail : b.insts) {
+            const Inst &tail_in = f.inst(tail);
+            if (tail_in.op != Op::StrConcat || tail_in.operands.size() != 2 || is_chained_lhs.count(tail)) {
+                continue;
+            }
+            // Walk backwards through single-use in-block StrConcat LHS links.
+            std::vector<ValueId> chain; // ordered tail -> head
+            chain.push_back(tail);
+            while (chain.size() + 1 < kMaxParts) {
+                ValueId cur = chain.back();
+                ValueId lhs = f.inst(cur).operands[0];
+                auto pit = pos_in_block.find(lhs);
+                auto uit = uses.find(lhs);
+                if (pit == pos_in_block.end() || f.inst(lhs).op != Op::StrConcat || f.inst(lhs).operands.size() != 2 || uit == uses.end() ||
+                    uit->second != 1) {
+                    break;
+                }
+                const size_t lhs_pos = pit->second;
+                const size_t cur_pos = pos_in_block[cur];
+                bool ok = true;
+                for (size_t k = lhs_pos + 1; k < cur_pos; ++k) {
+                    if (!is_pure_between(f.inst(b.insts[k]).op)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) {
+                    break;
+                }
+                chain.push_back(lhs);
+            }
+            if (chain.size() < 2) {
+                continue;
+            }
+            // Build flat operand list: head.lhs, head.rhs, ..., tail.rhs
+            std::vector<ValueId> flat_ops;
+            flat_ops.reserve(chain.size() + 1);
+            ValueId head = chain.back();
+            flat_ops.push_back(f.inst(head).operands[0]);
+            for (size_t i = chain.size(); i-- > 0;) {
+                flat_ops.push_back(f.inst(chain[i]).operands[1]);
+                if (i > 0) {
+                    dropped.insert(chain[i]);
+                }
+            }
+            Inst &t = f.inst(tail);
+            t.op = Op::StrConcatN;
+            t.imm_u32 = static_cast<uint32_t>(flat_ops.size());
+            t.operands = std::move(flat_ops);
+            block_changed = true;
+        }
+        if (block_changed) {
+            std::vector<ValueId> body;
+            body.reserve(b.insts.size() - dropped.size());
+            for (ValueId v : b.insts) {
+                if (!dropped.count(v)) {
+                    body.push_back(v);
+                }
+            }
+            b.insts = std::move(body);
+            any_changed = true;
+        }
+    }
+    return any_changed;
+}
+
+bool fuse_substr_to_number(Func &f, uint32_t substr_name_idx, uint32_t to_number_name_idx) {
+    if (substr_name_idx == UINT32_MAX || to_number_name_idx == UINT32_MAX) {
+        return false;
+    }
+    std::unordered_map<ValueId, int> uses = count_value_uses(f);
+    bool changed = false;
+    for (Block &b : f.blocks) {
+        if (b.insts.size() < 3) {
+            continue;
+        }
+        std::unordered_set<ValueId> drop;
+        bool block_changed = false;
+        for (size_t i = 0; i < b.insts.size(); ++i) {
+            ValueId call_id = b.insts[i];
+            const Inst &call = f.inst(call_id);
+            if (call.op != Op::Call || call.imm_u32 != 1 || call.operands.size() != 2) {
+                continue;
+            }
+            ValueId callee_id = call.operands[0];
+            ValueId arg_id = call.operands[1];
+            if (callee_id == InvalidValue || arg_id == InvalidValue) {
+                continue;
+            }
+            const Inst &callee = f.inst(callee_id);
+            const Inst &arg = f.inst(arg_id);
+            if (callee.op != Op::LoadGlobal || callee.imm_u32 != to_number_name_idx) {
+                continue;
+            }
+            if (arg.op != Op::CallMethod || arg.imm_u32 != substr_name_idx || arg.imm_int != 1 || arg.operands.size() != 2) {
+                continue;
+            }
+            if (uses[callee_id] != 1 || uses[arg_id] != 1) {
+                continue;
+            }
+            // Verify callee_id and arg_id are in this block and arg_id is immediately
+            // before call_id (so stack layout stays identical when we drop callee_id & arg_id).
+            if (i < 1 || b.insts[i - 1] != arg_id) {
+                continue;
+            }
+            bool callee_in_block = false;
+            for (size_t j = 0; j < i - 1; ++j) {
+                if (b.insts[j] == callee_id) {
+                    callee_in_block = true;
+                    break;
+                }
+            }
+            if (!callee_in_block) {
+                continue;
+            }
+            drop.insert(callee_id);
+            drop.insert(arg_id);
+            Inst &fused = f.inst(call_id);
+            fused.op = Op::SubstrToNumber;
+            fused.imm_u32 = 0;
+            fused.imm_int = 0;
+            fused.operands = arg.operands;
+            block_changed = true;
+        }
+        if (block_changed) {
+            std::vector<ValueId> body;
+            body.reserve(b.insts.size() - drop.size());
+            for (ValueId v : b.insts) {
+                if (!drop.count(v)) {
+                    body.push_back(v);
+                }
+            }
+            b.insts = std::move(body);
+            changed = true;
+        }
     }
     return changed;
 }
@@ -2065,29 +2418,7 @@ bool fuse_tostring_concat(Func &f, uint32_t tostring_name_idx) {
     }
     // Global single-use count over every operand slot.
     // A call result used exactly once is uniquely referenced, so eliding it is invisible to the rest of the function.
-    std::unordered_map<ValueId, int> uses;
-    auto bump = [&](ValueId v) {
-        if (v != InvalidValue) {
-            uses[v]++;
-        }
-    };
-    for (const Block &b : f.blocks) {
-        for (ValueId p : b.phis) {
-            for (ValueId op : f.inst(p).operands) {
-                bump(op);
-            }
-        }
-        for (ValueId i : b.insts) {
-            for (ValueId op : f.inst(i).operands) {
-                bump(op);
-            }
-        }
-        if (b.terminator != InvalidValue) {
-            for (ValueId op : f.inst(b.terminator).operands) {
-                bump(op);
-            }
-        }
-    }
+    std::unordered_map<ValueId, int> uses = count_value_uses(f);
 
     // A Call qualifies if: argc==1, callee (operand[0]) is a LoadGlobal of the
     // frozen "to_string" name used only by this call, and the call's result is used exactly once.

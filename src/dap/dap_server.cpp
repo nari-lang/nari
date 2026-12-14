@@ -11,6 +11,7 @@
 #include "json_dom.h"
 #include "protocol_io.h"
 
+#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -36,7 +37,8 @@ using json = JsonValue;
 namespace nari {
 namespace dap {
 
-static bytecode::VM *g_current_vm = nullptr;
+static std::atomic<bytecode::VM *> g_current_vm{ nullptr };
+static std::mutex g_server_state_mtx;
 
 namespace {
 
@@ -334,11 +336,15 @@ static void handle_launch(Server &server, int seq, const json &args) {
 
     // Stop listener: a DAP `stopped` event for each VM pause.
     dc.set_stop_listener([&server](const dbg::StopSnapshot &snap) {
-        // Rebuild frame id table so stackTrace sees current frames.
-        server.current_frame_ids.clear();
-        server.scope_refs.clear();
-        for (size_t i = 0; i < snap.frames.size(); i++) {
-            server.current_frame_ids.push_back(static_cast<int>(i) + 1);
+        {
+            std::lock_guard<std::mutex> lock(g_server_state_mtx);
+            // Rebuild frame id table so stackTrace sees current frames.
+            server.current_frame_ids.clear();
+            server.scope_refs.clear();
+            server.next_var_ref = 1000;
+            for (size_t i = 0; i < snap.frames.size(); i++) {
+                server.current_frame_ids.push_back(static_cast<int>(i) + 1);
+            }
         }
         json body;
         body["threadId"] = 1;
@@ -405,16 +411,20 @@ static void handle_set_breakpoints(Server &server, int seq, const json &args) {
         }
     }
 
-    // setBreakpoints can race `launch`, so the line index may be empty.
+    // setBreakpoints can arrive before or after `launch`, resolve against g_line_index when available.
+    std::vector<int> resolved_lines;
+    resolved_lines.reserve(requested_lines.size());
     json verified = json::array();
     for (int wanted : requested_lines) {
+        int resolved = g_line_index.resolve(path, wanted);
+        resolved_lines.push_back(resolved);
         json bp;
         bp["verified"] = true;
-        bp["line"] = wanted;
+        bp["line"] = resolved;
         verified.push_back(bp);
     }
 
-    dbg::DebugController::instance().set_breakpoints(path, requested_lines);
+    dbg::DebugController::instance().set_breakpoints(path, resolved_lines);
 
     json body;
     body["breakpoints"] = verified;
@@ -479,17 +489,20 @@ static void handle_scopes(Server &server, int seq, const json &args) {
     int frame_id = args.value("frameId", 1);
     int frame_index = frame_id - 1;
     json scopes = json::array();
-    if (frame_index >= 0 && frame_index < static_cast<int>(server.current_frame_ids.size())) {
-        // Allocate a fresh variablesReference for the "locals" scope of this frame.
-        Server::ScopeRef ref_data;
-        ref_data.kind = Server::ScopeRef::Kind::FrameLocals;
-        ref_data.frame_index = frame_index;
-        int ref = allocate_var_ref(server, std::move(ref_data));
-        json scope;
-        scope["name"] = "Locals";
-        scope["variablesReference"] = ref;
-        scope["expensive"] = false;
-        scopes.push_back(scope);
+    {
+        std::lock_guard<std::mutex> lock(g_server_state_mtx);
+        if (frame_index >= 0 && frame_index < static_cast<int>(server.current_frame_ids.size())) {
+            // Allocate a fresh variablesReference for the "locals" scope of this frame.
+            Server::ScopeRef ref_data;
+            ref_data.kind = Server::ScopeRef::Kind::FrameLocals;
+            ref_data.frame_index = frame_index;
+            int ref = allocate_var_ref(server, std::move(ref_data));
+            json scope;
+            scope["name"] = "Locals";
+            scope["variablesReference"] = ref;
+            scope["expensive"] = false;
+            scopes.push_back(scope);
+        }
     }
     json body;
     body["scopes"] = scopes;
@@ -626,17 +639,18 @@ static int frame_index_for_id(int frame_id, size_t frame_count) {
 }
 
 static bool lookup_frame_value(const dbg::FrameSnapshot &frame, const std::string &name, Value &out) {
-    if (frame.meta && g_current_vm != nullptr) {
+    bytecode::VM *vm = g_current_vm.load();
+    if (frame.meta && vm != nullptr) {
         const auto &names = frame.meta->var_names;
         for (size_t i = 0; i < names.size(); ++i) {
             if (names[i] != name) {
                 continue;
             }
             size_t stack_idx = frame.stack_slot_base + i;
-            if (stack_idx >= g_current_vm->stack.size()) {
+            if (stack_idx >= vm->stack.size()) {
                 return false;
             }
-            out = g_current_vm->stack[stack_idx];
+            out = vm->stack[stack_idx];
             return true;
         }
     } else {
@@ -912,6 +926,7 @@ static bool evaluate_debug_expression(Server &server, const json &args, Value &o
 }
 
 static void handle_evaluate(Server &server, int seq, const json &args) {
+    std::lock_guard<std::mutex> lock(g_server_state_mtx);
     Value value;
     std::string error;
     if (!evaluate_debug_expression(server, args, value, error)) {
@@ -930,13 +945,15 @@ static void handle_evaluate(Server &server, int seq, const json &args) {
 // It's only valid to call this while the VM is paused (stopped_ == true),
 // DAP clients follow that protocol but this also guards against it
 static void handle_variables(Server &server, int seq, const json &args) {
+    std::lock_guard<std::mutex> lock(g_server_state_mtx);
     int ref = args.value("variablesReference", 0);
     int idx = ref - 1000;
-    if (idx < 0 || idx >= static_cast<int>(server.scope_refs.size()) || g_current_vm == nullptr) {
+    bytecode::VM *vm = g_current_vm.load();
+    if (!dbg::DebugController::instance().is_stopped() || idx < 0 || idx >= static_cast<int>(server.scope_refs.size()) || vm == nullptr) {
         send_response(seq, "variables", true, json::object({ { "variables", json::array() } }));
         return;
     }
-    const auto &scope = server.scope_refs[idx];
+    const auto scope = server.scope_refs[idx];
     json vars = json::array();
     if (scope.kind == Server::ScopeRef::Kind::FrameLocals) {
         auto snap = dbg::DebugController::instance().last_snapshot();
@@ -949,10 +966,10 @@ static void handle_variables(Server &server, int seq, const json &args) {
             const auto &names = frame.meta->var_names;
             for (size_t i = 0; i < names.size(); i++) {
                 size_t stack_idx = frame.stack_slot_base + i;
-                if (stack_idx >= g_current_vm->stack.size()) {
+                if (stack_idx >= vm->stack.size()) {
                     break;
                 }
-                append_variable(vars, server, names[i], g_current_vm->stack[stack_idx]);
+                append_variable(vars, server, names[i], vm->stack[stack_idx]);
             }
         } else {
             for (const auto &[name, value] : frame.locals) {

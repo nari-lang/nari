@@ -53,6 +53,12 @@ void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     // so push_back here cannot throw.
     p->gc_index = tracked_objects.size();
     tracked_objects.push_back(p);
+    uint8_t fl = 0;
+    if (p->gc_fast_obj) {
+        const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
+        fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
+    }
+    tracked_flags.push_back(fl);
     p->gc_tracked = true;
     tracked_count = tracked_objects.size();
 
@@ -79,9 +85,11 @@ void GarbageCollector::untrack(HeapHeader *p) {
     HeapHeader *last = tracked_objects.back();
     if (index + 1 != tracked_objects.size()) {
         tracked_objects[index] = last;
+        tracked_flags[index] = tracked_flags.back();
         last->gc_index = index;
     }
     tracked_objects.pop_back();
+    tracked_flags.pop_back();
     p->gc_tracked = false;
     size_t est = p->gc_est;
     estimated_memory_usage = (estimated_memory_usage >= est) ? estimated_memory_usage - est : 0;
@@ -94,6 +102,9 @@ void GarbageCollector::mark_ptr(HeapHeader *p) {
         return;
     }
     p->gc_marked = true;
+    if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
+        tracked_flags[p->gc_index] |= kGcFlagMarked;
+    }
 }
 
 bool GarbageCollector::is_marked(HeapHeader *p) const {
@@ -101,8 +112,9 @@ bool GarbageCollector::is_marked(HeapHeader *p) const {
 }
 
 void GarbageCollector::clear_marks() {
-    for (HeapHeader *p : tracked_objects) {
-        p->gc_marked = false;
+    for (size_t i = 0; i < tracked_objects.size(); i++) {
+        tracked_objects[i]->gc_marked = false;
+        tracked_flags[i] &= static_cast<uint8_t>(~kGcFlagMarked);
     }
 }
 
@@ -113,6 +125,9 @@ void GarbageCollector::mark_value(const Value &root) {
             HeapHeader *p = v.heap_ptr();
             if (p && !p->gc_marked) {
                 p->gc_marked = true;
+                if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
+                    tracked_flags[p->gc_index] |= kGcFlagMarked;
+                }
                 mark_stack.push_back(v.raw_bits());
             }
         }
@@ -134,10 +149,19 @@ void GarbageCollector::mark_value(const Value &root) {
                     for (const Value &field : properties->fields) {
                         push(field);
                     }
-                    push(properties->lazy_payload);
+                    if (properties->extras) {
+                        push(properties->extras->lazy_payload);
+                        if (properties->extras->lazy_captures) {
+                            for (const auto &cell : *properties->extras->lazy_captures) {
+                                if (cell) {
+                                    push(*cell);
+                                }
+                            }
+                        }
+                    }
                     if (properties->dict_mode) {
-                        for (const auto &entry : properties->dict_fields()) {
-                            push(entry.second);
+                        for (const Value &v : properties->dict_values()) {
+                            push(v);
                         }
                     }
                 }
@@ -148,11 +172,20 @@ void GarbageCollector::mark_value(const Value &root) {
                 for (const Value &f : obj->fields) {
                     push(f);
                 }
-                push(obj->lazy_payload);
+                if (obj->extras) {
+                    push(obj->extras->lazy_payload);
+                    if (obj->extras->lazy_captures) {
+                        for (const auto &cell : *obj->extras->lazy_captures) {
+                            if (cell) {
+                                push(*cell);
+                            }
+                        }
+                    }
+                }
                 // dict-mode storage
                 if (obj->dict_mode) {
-                    for (const auto &entry : obj->dict_fields()) {
-                        push(entry.second);
+                    for (const Value &v : obj->dict_values()) {
+                        push(v);
                     }
                 }
                 break;
@@ -161,20 +194,6 @@ void GarbageCollector::mark_value(const Value &root) {
                 auto *h = static_cast<HandleData *>(p);
                 push(h->result);
                 push(h->error);
-                if (h->task) {
-                    for (const auto &[k, tv] : h->task->locals) {
-                        push(tv);
-                    }
-                    for (const auto &scope : h->task->block_scopes) {
-                        for (const auto &[k, sv] : scope) {
-                            push(sv);
-                        }
-                    }
-                    push(h->task->result);
-                    push(h->task->error);
-                    push(h->task->flags.return_value);
-                    push(h->task->flags.throw_value);
-                }
                 break;
             }
             case ValueTag::ClassInstance:
@@ -191,35 +210,23 @@ void GarbageCollector::mark_value(const Value &root) {
                         }
                     }
                 }
-                if (fd->func_ptr && fd->func_ptr->closure_env_ptr) {
-                    const auto &closure_env = *(const std::shared_ptr<std::map<std::string, Value>> *)fd->func_ptr->closure_env_ptr;
-                    if (closure_env && marked_closure_environments.insert(closure_env.get()).second) {
-                        for (const auto &[name, value] : *closure_env) {
-                            push(value);
-                        }
-                    }
-                }
-                if (fd->func_ptr && fd->func_ptr->closure_owner_env_ptr) {
-                    using ClosureOwnerMap = std::map<std::string, std::shared_ptr<std::map<std::string, Value>>>;
-                    const auto &owners = *(const std::shared_ptr<ClosureOwnerMap> *)fd->func_ptr->closure_owner_env_ptr;
-                    if (owners) {
-                        for (const auto &[name, environment] : *owners) {
-                            if (environment && marked_closure_environments.insert(environment.get()).second) {
-                                for (const auto &[owner_name, value] : *environment) {
-                                    push(value);
-                                }
-                            }
-                        }
-                    }
-                }
                 if (fd->properties) {
                     for (const Value &field : fd->properties->fields) {
                         push(field);
                     }
-                    push(fd->properties->lazy_payload);
+                    if (fd->properties->extras) {
+                        push(fd->properties->extras->lazy_payload);
+                        if (fd->properties->extras->lazy_captures) {
+                            for (const auto &cell : *fd->properties->extras->lazy_captures) {
+                                if (cell) {
+                                    push(*cell);
+                                }
+                            }
+                        }
+                    }
                     if (fd->properties->dict_mode) {
-                        for (const auto &entry : fd->properties->dict_fields()) {
-                            push(entry.second);
+                        for (const Value &v : fd->properties->dict_values()) {
+                            push(v);
                         }
                     }
                 }
@@ -238,7 +245,7 @@ void GarbageCollector::mark_value(const Value &root) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-#define NARI_PREFETCH(addr) __builtin_prefetch(addr, 1, 1)
+#define NARI_PREFETCH(addr) __builtin_prefetch(addr, 0, 1)
 #elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM))
 #define NARI_PREFETCH(addr) __prefetch(addr)
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -263,115 +270,91 @@ size_t GarbageCollector::sweep() {
                 return static_cast<size_t>(v);
             }
         }
-        return 64;
+        return 16;
     }();
-    const auto pf = [this](size_t i) {
-        if (i < tracked_objects.size()) {
-            NARI_PREFETCH(tracked_objects[i]);
-        }
-    };
-
-    // Partition in place so large collections do not allocate a second pointer array.
+    // Single-pass forward sweep using the compact parallel `tracked_flags` array:
+    // dead inline-only ObjectObjs are reclaimed without dereferencing their heap
+    // cache lines at all, avoiding L3/DRAM misses on bulk short-lived objects.
+    HeapHeader **const objs = tracked_objects.data();
+    uint8_t *const fls = tracked_flags.data();
+    const size_t total = tracked_objects.size();
     size_t live_count = 0;
-    size_t garbage_begin = tracked_objects.size();
-    while (live_count < garbage_begin) {
-        pf(live_count + kGcPrefetch);
-        if (garbage_begin >= kGcPrefetch) {
-            pf(garbage_begin - kGcPrefetch);
+    size_t freed_est = 0;
+    ObjectObj::pool.reserve_free(total);
+    void **obj_free_cur = ObjectObj::pool.free_cur_ref();
+    for (size_t i = 0; i < total; i++) {
+        const uint8_t fl = fls[i];
+        if (NARI_LIKELY((fl & (kGcFlagMarked | kGcFlagFastObj)) == kGcFlagFastObj)) {
+            freed_est += sizeof(ObjectObj) + static_cast<size_t>(fl >> 2) * sizeof(Value);
+            *obj_free_cur++ = objs[i];
+            continue;
         }
-        if (tracked_objects[live_count]->gc_marked) {
+        HeapHeader *g = objs[i];
+        if (fl & kGcFlagMarked) {
+            g->gc_index = live_count;
+            g->gc_marked = false;
+            objs[live_count] = g;
+            fls[live_count] = fl & static_cast<uint8_t>(~kGcFlagMarked);
             live_count++;
             continue;
         }
-        do {
-            garbage_begin--;
-        } while (live_count < garbage_begin && !tracked_objects[garbage_begin]->gc_marked);
-        if (live_count == garbage_begin) {
-            break;
+        freed_est += g->gc_est;
+        if (NARI_LIKELY(g->gc_fast_obj)) {
+            *obj_free_cur++ = g;
+            continue;
         }
-        std::swap(tracked_objects[live_count], tracked_objects[garbage_begin]);
-        live_count++;
-    }
-
-    for (size_t i = 0; i < live_count; i++) {
-        pf(i + kGcPrefetch);
-        HeapHeader *p = tracked_objects[i];
-        p->gc_index = i;
-        p->gc_marked = false;
-    }
-    const size_t garbage_count = tracked_objects.size() - live_count;
-    tracked_count = live_count;
-
-    // clear container contents (breaks cycles)
-    for (size_t i = live_count; i < tracked_objects.size(); i++) {
-        pf(i + kGcPrefetch);
-        HeapHeader *g = tracked_objects[i];
-        g->gc_tracked = false;
-        const size_t est = g->gc_est;
-        estimated_memory_usage = (estimated_memory_usage >= est) ? estimated_memory_usage - est : 0;
         switch (g->type_tag) {
-            case ValueTag::Array:
-                static_cast<ArrayObj *>(g)->v.clear();
-                static_cast<ArrayObj *>(g)->properties.reset();
-                break;
-            case ValueTag::Object:
-                static_cast<ObjectObj *>(g)->clear_fields();
-                static_cast<ObjectObj *>(g)->lazy_payload = Value::none();
-                static_cast<ObjectObj *>(g)->lazy_captures.reset();
-                break;
-            case ValueTag::Handle: {
-                auto *h = static_cast<HandleData *>(g);
-                h->result = Value::none();
-                h->error = Value::none();
-                h->task.reset();
+            case ValueTag::Object: {
+                auto *obj = static_cast<ObjectObj *>(g);
+                if (NARI_LIKELY(obj->inline_fields_active && !obj->extras && !obj->dict)) {
+                    *obj_free_cur++ = obj;
+                } else {
+                    ObjectObj::pool.free_cur_ref() = obj_free_cur;
+                    delete obj;
+                    obj_free_cur = ObjectObj::pool.free_cur_ref();
+                }
                 break;
             }
-            case ValueTag::ClassInstance:
-                static_cast<ClassInstance *>(g)->field_values.clear();
+            case ValueTag::String: {
+                auto *sobj = static_cast<StringObj *>(g);
+                if (NARI_LIKELY(memory_limit == 0 && recycled_strings.size() < 32768 && sobj->s.capacity() <= 256)) {
+                    sobj->getter_key_cache = Value::none();
+                    if (NARI_UNLIKELY(sobj->field_id != UINT32_MAX || sobj->cached_shape != nullptr)) {
+                        sobj->invalidate_field_cache();
+                    }
+                    sobj->immutable = false;
+                    sobj->js_getter_prefix = false;
+                    sobj->gc_marked = false;
+                    sobj->gc_tracked = false;
+                    recycled_strings.push_back(sobj);
+                } else {
+                    delete sobj;
+                }
                 break;
+            }
+            case ValueTag::Array: {
+                auto *aobj = static_cast<ArrayObj *>(g);
+                if (NARI_LIKELY(
+                        memory_limit == 0 && recycled_arrays.size() < 16384 && !aobj->properties && aobj->v.capacity() > 0 &&
+                        aobj->v.capacity() <= 32
+                    )) {
+                    aobj->v.clear();
+                    aobj->gc_marked = false;
+                    aobj->gc_tracked = false;
+                    recycled_arrays.push_back(aobj);
+                } else {
+                    delete aobj;
+                }
+                break;
+            }
             case ValueTag::Function:
-                static_cast<FunctionData *>(g)->captures.reset();
-                static_cast<FunctionData *>(g)->properties.reset();
-                break;
-            case ValueTag::Delegate: {
-                auto *d = static_cast<DelegateData *>(g);
-                d->target = Value::none();
-                d->handler = Value::none();
-                break;
-            }
-            case ValueTag::Bytes:
-                static_cast<BytesObj *>(g)->v.clear();
-                break;
-            default:
-                break; // string and others: no children
-        }
-    }
-
-    // Delete from the back so each removed registry entry can be popped immediately.
-    while (tracked_objects.size() > live_count) {
-        if (tracked_objects.size() > live_count + kGcPrefetch) {
-            NARI_PREFETCH(tracked_objects[tracked_objects.size() - 1 - kGcPrefetch]);
-        }
-        HeapHeader *g = tracked_objects.back();
-        tracked_objects.pop_back();
-        switch (g->type_tag) {
-            case ValueTag::Array:
-                delete static_cast<ArrayObj *>(g);
-                break;
-            case ValueTag::Object:
-                delete static_cast<ObjectObj *>(g);
-                break;
-            case ValueTag::Handle:
-                delete static_cast<HandleData *>(g);
+                delete static_cast<FunctionData *>(g);
                 break;
             case ValueTag::ClassInstance:
                 delete static_cast<ClassInstance *>(g);
                 break;
-            case ValueTag::Function:
-                delete static_cast<FunctionData *>(g);
-                break;
-            case ValueTag::String:
-                delete static_cast<StringObj *>(g);
+            case ValueTag::Handle:
+                delete static_cast<HandleData *>(g);
                 break;
             case ValueTag::Delegate:
                 delete static_cast<DelegateData *>(g);
@@ -386,6 +369,12 @@ size_t GarbageCollector::sweep() {
                 break;
         }
     }
+    ObjectObj::pool.free_cur_ref() = obj_free_cur;
+    const size_t garbage_count = total - live_count;
+    tracked_count = live_count;
+    estimated_memory_usage = (estimated_memory_usage >= freed_est) ? estimated_memory_usage - freed_est : 0;
+    tracked_objects.resize(live_count);
+    tracked_flags.resize(live_count);
 
     return garbage_count;
 }
@@ -396,7 +385,6 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
         return 0;
     }
     this->total_collections++;
-    this->marked_closure_environments.clear();
     for (const Value *root : roots) {
         if (root) {
             mark_value(*root);

@@ -119,6 +119,7 @@ class Parser {
     nari::ClassDeclPtr parse_class_decl();
 
     FunctionPtr parse_function();
+    bool parse_parameter_list(std::vector<nari::Param> &out, const char *open_msg, const char *close_msg);
     BlockPtr parse_block();
     void prune_dead_code(nari::BlockStmt *blk);
     void optimize_block(nari::BlockStmt *blk);

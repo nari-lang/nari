@@ -304,9 +304,6 @@ void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_fil
         if (fn->name.rfind("__module_export_", 0) == 0) {
             continue;
         }
-        if (fn->function_expr != nullptr) {
-            continue; // lambdas may omit annotations intentionally
-        }
 
         for (const auto &p : fn->params) {
             if (p.name.empty() || p.name[0] == '_') {
@@ -1109,7 +1106,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                         } else {
                             det = vd->is_global ? "global variable" : "variable";
                         }
-                        SymInfo si{ vd->name, det, CK_Variable, s->line, decl_col };
+                        SymInfo si{ vd->name, det, CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
                         si.inferred_type = itype;
                         if (vd->initializerExpr && vd->initializerExpr->kind == nari::ExprKind::Member) {
@@ -1168,7 +1165,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                     if (!nm.empty()) {
                         int decl_col = resolve_identifier_col(source_lines, nm, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
-                        SymInfo si{ nm, "variable", CK_Variable, s->line, decl_col };
+                        SymInfo si{ nm, "variable", CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
                         out.push_back(std::move(si));
                     }
@@ -1180,7 +1177,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                         int decl_col =
                             resolve_identifier_col(source_lines, local, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
-                        SymInfo si{ local, "variable", CK_Variable, s->line, decl_col };
+                        SymInfo si{ local, "variable", CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
                         out.push_back(std::move(si));
                     }
@@ -1192,7 +1189,15 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
             if (!fe->var.empty()) {
                 int decl_col = resolve_identifier_col(source_lines, fe->var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
-                SymInfo si{ fe->var, "variable", CK_Variable, s->line, decl_col };
+                SymInfo si{ fe->var, "variable", CK_Variable, s->line, decl_col, source_file };
+                si.scope_fn_line = scope_fn_line;
+                out.push_back(std::move(si));
+            }
+            if (!fe->val_var.empty()) {
+                int decl_col =
+                    resolve_identifier_col(source_lines, fe->val_var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
+
+                SymInfo si{ fe->val_var, "variable", CK_Variable, s->line, decl_col, source_file };
                 si.scope_fn_line = scope_fn_line;
                 out.push_back(std::move(si));
             }
@@ -1225,9 +1230,36 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
 
         } else if (s->stmt_kind == nari::StmtKind::For) {
             const auto *fs = static_cast<const nari::ForStmt *>(s);
+            if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
+                const auto *vd = static_cast<const nari::VarDeclStmt *>(fs->init.get());
+                if (!vd->name.empty()) {
+                    int decl_col = resolve_identifier_col(
+                        source_lines, vd->name, vd->line, vd->col, (vd->col > 1) ? static_cast<size_t>(vd->col - 1) : 0u
+                    );
+                    SymInfo si{ vd->name, "variable", CK_Variable, vd->line, decl_col, source_file };
+                    si.scope_fn_line = scope_fn_line;
+                    out.push_back(std::move(si));
+                }
+            }
             if (fs->body && fs->body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(static_cast<const nari::BlockStmt *>(fs->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
                            object_literals, classes, source_file);
+            }
+        } else if (s->stmt_kind == nari::StmtKind::Switch) {
+            const auto *ss = static_cast<const nari::SwitchStmt *>(s);
+            for (const auto &c : ss->cases) {
+                if (c.body && c.body->stmt_kind == nari::StmtKind::Block) {
+                    walk_stmts(
+                        static_cast<const nari::BlockStmt *>(c.body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
+                        object_literals, classes, source_file
+                    );
+                }
+            }
+            if (ss->default_body && ss->default_body->stmt_kind == nari::StmtKind::Block) {
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(ss->default_body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
+                    object_literals, classes, source_file
+                );
             }
         }
     }
@@ -1389,12 +1421,11 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
         if (!tdecl || Parser::is_registered_class(name)) {
             continue; // classes handled below
         }
-        if (Parser::is_registered_enum(name)) {
-            out.push_back({ name, "enum " + name, CK_Enum, tdecl->line, tdecl->col });
-        } else if (tdecl->is_alias()) {
-            out.push_back({ name, "type " + name + " = " + tdecl->alias_target->to_string(), CK_Struct, tdecl->line, tdecl->col });
+        if (tdecl->is_alias()) {
+            out.push_back({ name, "type " + name + " = " + tdecl->alias_target->to_string(), CK_Struct, tdecl->line, tdecl->col,
+                            tdecl->filename });
         } else {
-            std::string detail = "type " + name;
+            std::string detail = (tdecl->kind == nari::TypeDeclKind::Union ? "union " : "type ") + name;
             if (!tdecl->generic_params.empty()) {
                 detail += "<";
                 for (size_t i = 0; i < tdecl->generic_params.size(); ++i) {
@@ -1405,8 +1436,16 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
                 }
                 detail += ">";
             }
-            out.push_back({ name, detail, CK_Struct, tdecl->line, tdecl->col });
+            out.push_back({ name, detail, CK_Struct, tdecl->line, tdecl->col, tdecl->filename });
         }
+    }
+
+    // Enums from the parser registry
+    for (const auto &[name, edecl] : Parser::get_all_registered_enums()) {
+        if (!edecl) {
+            continue;
+        }
+        out.push_back({ name, "enum " + name, CK_Enum, edecl->line, edecl->col, edecl->filename });
     }
 
     if (object_literals) {
@@ -1595,7 +1634,7 @@ std::string extract_doc_comment(const std::string &text, int sym_line_1based) {
     // Collect line-start offsets up to sym_line_1based lines
     std::vector<size_t> starts;
     starts.push_back(0);
-    for (size_t i = 0; i < text.size() && static_cast<int>(starts.size() < sym_line_1based); ++i) {
+    for (size_t i = 0; i < text.size() && static_cast<int>(starts.size()) < sym_line_1based; ++i) {
         if (text[i] == '\n') {
             starts.push_back(i + 1);
         }
@@ -1761,4 +1800,45 @@ std::string path_to_uri(const std::filesystem::path &p) {
         s = '/' + s;
     }
     return "file://" + s;
+}
+
+std::string uri_to_path(const std::string &uri) {
+    std::string s = uri;
+    if (s.rfind("file://", 0) == 0) {
+        s = s.substr(7);
+    }
+    // Percent-decode %XX sequences
+    std::string decoded;
+    decoded.reserve(s.size());
+    auto hex_val = [](char c) -> int {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            int hi = hex_val(s[i + 1]);
+            int lo = hex_val(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                decoded.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        decoded.push_back(s[i]);
+    }
+#ifdef _WIN32
+    // Convert /C:/foo/bar -> C:/foo/bar on Windows
+    if (decoded.size() >= 3 && decoded[0] == '/' && std::isalpha(static_cast<unsigned char>(decoded[1])) && decoded[2] == ':') {
+        decoded.erase(0, 1);
+    }
+#endif
+    return decoded;
 }

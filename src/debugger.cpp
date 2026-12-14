@@ -68,18 +68,7 @@ bool DebugController::has_breakpoint(const std::string &path, int line) const {
 StopSnapshot DebugController::snapshot_frames(const bytecode::VM &vm, StopReason reason) const {
     StopSnapshot snap;
     snap.reason = reason;
-    snap.frames.reserve(synthetic_frames.size() + vm.frames.size());
-
-    for (auto it = synthetic_frames.rbegin(); it != synthetic_frames.rend(); ++it) {
-        FrameSnapshot fs;
-        fs.name = it->name;
-        fs.source_file = it->source_file;
-        fs.line = it->line;
-        if (it->has_this) {
-            fs.locals.emplace_back("this", it->this_value);
-        }
-        snap.frames.push_back(std::move(fs));
-    }
+    snap.frames.reserve(vm.frames.size());
 
     const auto &frames = vm.frames;
     // iterate newest-to-oldest so index 0 is the current frame
@@ -101,39 +90,6 @@ StopSnapshot DebugController::snapshot_frames(const bytecode::VM &vm, StopReason
         snap.frames.push_back(std::move(fs));
     }
     return snap;
-}
-
-void DebugController::push_synthetic_frame(
-    std::string name, std::string source_file, int line, size_t runtime_call_stack_index, Value this_value
-) {
-    std::lock_guard<std::mutex> lock(this->mtx);
-    SyntheticFrame frame;
-    frame.name = std::move(name);
-    frame.source_file = canonicalise_path(source_file);
-    frame.line = line;
-    frame.runtime_call_stack_index = runtime_call_stack_index;
-    frame.has_this = !this_value.is_none();
-    frame.this_value = std::move(this_value);
-    synthetic_frames.push_back(std::move(frame));
-}
-
-void DebugController::update_synthetic_frame_line(int line) {
-    std::lock_guard<std::mutex> lock(this->mtx);
-    if (!synthetic_frames.empty()) {
-        synthetic_frames.back().line = line;
-    }
-}
-
-void DebugController::pop_synthetic_frame() {
-    std::lock_guard<std::mutex> lock(this->mtx);
-    if (!synthetic_frames.empty()) {
-        synthetic_frames.pop_back();
-    }
-}
-
-size_t DebugController::synthetic_frame_depth() const {
-    std::lock_guard<std::mutex> lock(this->mtx);
-    return synthetic_frames.size();
 }
 
 bool DebugController::should_stop(const bytecode::VM &vm, size_t pc, size_t frame_depth, int cur_line, const std::string &cur_file) {

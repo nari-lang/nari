@@ -718,7 +718,7 @@ std::vector<Path> list_directory(const Path &path, std::error_code &ec) {
     if (!validate_path(path.native(), ec)) {
         return entries;
     }
-    // Explicit increment(ec): unlike operator++() used by range-for, 
+    // Explicit increment(ec): unlike operator++() used by range-for,
     // the std::error_code overload is specified non-throwing.
     std::error_code iter_ec;
     stdfs::directory_iterator it(to_std_path(path), iter_ec);

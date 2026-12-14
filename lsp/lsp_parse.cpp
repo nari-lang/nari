@@ -181,6 +181,24 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     continue;
                 }
 
+                // Doc comment line: // ...
+                if (lv.size() >= 2 && lv[0] == '/' && lv[1] == '/') {
+                    std::string_view cbody = lv.substr(2);
+                    if (!cbody.empty() && cbody[0] == ' ') {
+                        cbody.remove_prefix(1);
+                    }
+                    // Ignore pure separator lines (e.g. // ===... or // ---...)
+                    if (!cbody.empty() && cbody.find_first_not_of("=- \t") == std::string_view::npos) {
+                        pending_comment.clear();
+                        continue;
+                    }
+                    if (!pending_comment.empty()) {
+                        pending_comment += "\n";
+                    }
+                    pending_comment.append(cbody.data(), cbody.size());
+                    continue;
+                }
+
                 if (lv.substr(0, 5) == "func ") {
                     // Extract: func NAME(...) -> RET {}
                     size_t name_start = 5;
@@ -480,10 +498,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
         Parser::reset_parse_session();
 
         // strip file:// to get a filesystem path for error messages
-        std::string filename = uri;
-        if (filename.rfind("file://", 0) == 0) {
-            filename = filename.substr(7);
-        }
+        std::string filename = uri_to_path(uri);
 
         Parser::set_source_filename(filename);
         lsp_log("parse_document: parsing " + filename);

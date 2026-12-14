@@ -28,20 +28,13 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
 #define NARI_JIT_SYM(fn) add(reinterpret_cast<const void *>(&fn), #fn)
 
         NARI_JIT_SYM(jit_load_const);
-        NARI_JIT_SYM(jit_push_int);
-        NARI_JIT_SYM(jit_push_float);
         NARI_JIT_SYM(jit_push_bool);
         NARI_JIT_SYM(jit_load_var);
         NARI_JIT_SYM(jit_store_var);
         NARI_JIT_SYM(jit_load_global);
         NARI_JIT_SYM(jit_store_global);
         NARI_JIT_SYM(jit_pop);
-        NARI_JIT_SYM(jit_dup);
         NARI_JIT_SYM(jit_load_none);
-        NARI_JIT_SYM(jit_load_true);
-        NARI_JIT_SYM(jit_load_false);
-        NARI_JIT_SYM(jit_load_zero);
-        NARI_JIT_SYM(jit_load_one);
         NARI_JIT_SYM(jit_add);
         NARI_JIT_SYM(jit_sub);
         NARI_JIT_SYM(jit_mul);
@@ -75,12 +68,10 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
         NARI_JIT_SYM(jit_string_char_code_at);
         NARI_JIT_SYM(jit_js_length);
         NARI_JIT_SYM(jit_call_spread);
-        NARI_JIT_SYM(jit_return);
         NARI_JIT_SYM(jit_make_array);
         NARI_JIT_SYM(jit_array_push);
         NARI_JIT_SYM(jit_array_spread);
         NARI_JIT_SYM(jit_iter_array);
-        NARI_JIT_SYM(jit_make_object);
         NARI_JIT_SYM(jit_make_object_site);
         NARI_JIT_SYM(jit_make_closure);
         NARI_JIT_SYM(jit_reserve);
@@ -92,17 +83,12 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
         NARI_JIT_SYM(jit_load_capture);
         NARI_JIT_SYM(jit_store_capture);
 
-        // NOTE: jit_spawn/jit_pow/jit_throw/jit_new_instance/jit_load_this
-        //  are declared in jit_helpers.h but have no definition since the JIT never emits calls to them
         NARI_JIT_SYM(jit_call_method);
         NARI_JIT_SYM(jit_method_length);
         NARI_JIT_SYM(jit_method_char_code_at);
         NARI_JIT_SYM(jit_method_starts_with);
         NARI_JIT_SYM(jit_method_substr);
-        NARI_JIT_SYM(jit_check_type);
         NARI_JIT_SYM(jit_poll_shutdown);
-        NARI_JIT_SYM(jit_slot_store_raw);
-        NARI_JIT_SYM(jit_slot_copy);
 #undef NARI_JIT_SYM
         add(reinterpret_cast<const void *>(&nari_fast_sin), "nari_fast_sin");
         add(reinterpret_cast<const void *>(&nari_fast_cos), "nari_fast_cos");

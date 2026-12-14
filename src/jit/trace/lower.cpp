@@ -1,7 +1,6 @@
 #ifndef DISABLE_JIT
-#include "trace/compiler.h"
-#include "asmjit_jit.h"
 #include "abi.h"
+#include "asmjit_jit.h"
 #include "asmjit_jit_async.h"
 #include "bytecode.h"
 #include "core_types.h"
@@ -9,6 +8,7 @@
 #include "jit_layout.h"
 #include "jit_tls.h"
 #include "stl_layout.h"
+#include "trace/compiler.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -133,7 +133,6 @@ static const int64_t tagInt = static_cast<int64_t>(0xFFFC);   // upper16 for Int
 static const int64_t tagFloat = static_cast<int64_t>(0x0000); // floats: upper16 < 0xFFFB
 static const int64_t tagBool = static_cast<int64_t>(0xFFFE);
 static const int64_t kIpOff = FrameIpOff;
-
 
 // VM::trace_last_iters, a compiled trace writes its loop iteration count here before returning.
 static const int64_t kVmTraceItersOff = VMTraceItersOff;
@@ -329,6 +328,16 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
 
         // frames_end = *(i64*)(vm + FramesFinishOff)
         arch::load(cc, frames_end, arch::ptr(vm_ptr, static_cast<int32_t>(FramesFinishOff)));
+    }
+
+    // Ensure vm->stack has headroom for side-exit push_args (up to 32 Values).
+    {
+        arch::Gp stack_fin = cc.new_gp64();
+        arch::Gp stack_cap = cc.new_gp64();
+        arch::load(cc, stack_fin, arch::ptr(vm_ptr, static_cast<int>(VMStackFinishOff)));
+        arch::load(cc, stack_cap, arch::ptr(vm_ptr, static_cast<int>(VMStackCapacityOff)));
+        arch::add_imm(cc, stack_fin, static_cast<int32_t>(32 * ValSize));
+        arch::cmp_jcc(cc, stack_fin, stack_cap, arch::CC::kUGT, lbl_guardfail);
     }
 
     // slot_base_val = *(i64*)(frames_end - FrameSize + SlotBaseOff)
@@ -635,7 +644,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         return slot_addr;
     };
 
-    auto load_slot_as_int = [&](arch::Gp slot_addr) -> arch::Gp {
+    // With `on_non_int`, the value must carry the exact Int tag: a Float (or
+    // Bool/None/heap) value side-exits instead of being truncated to int64.
+    auto load_slot_as_int = [&](arch::Gp slot_addr, const Label *on_non_int = nullptr) -> arch::Gp {
         arch::Gp r = cc.new_gp64();
         arch::load(cc, r, arch::ptr(slot_addr, 0));
         Label lbl_is_int = cc.new_label();
@@ -645,6 +656,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         arch::shr(cc, tag16, 48);
         arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(tagInt)));
         arch::jcc(cc, arch::CC::kEQ, lbl_is_int);
+        if (on_non_int) {
+            arch::jmp(cc, *on_non_int);
+        }
         {
             arch::Vec fv = arch::new_vec_f64(cc);
             arch::load_f64(cc, fv, arch::ptr(slot_addr, 0));
@@ -795,8 +809,23 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     };
     std::vector<SideExit> side_exits;
     auto append_deopt_arg = [&](SideExit &se, const AsmVEntry &value) {
-        if (value.is_lazy_cmp ||
-            (value.type != TraceType::Int && value.type != TraceType::Bool && value.type != TraceType::Float)) {
+        if (value.is_lazy_cmp) {
+            return false;
+        }
+        if (value.type == TraceType::Array || value.type == TraceType::Obj) {
+            if (!value.has_array_slot) {
+                return false;
+            }
+            auto raw_it = addr_reg.find(value.array_slot);
+            if (raw_it == addr_reg.end()) {
+                return false;
+            }
+            arch::Gp raw_v = cc.new_gp64();
+            arch::load(cc, raw_v, arch::ptr(raw_it->second, 0));
+            se.push_args.push_back({ raw_v, value.type, /*has_raw_ptr_tag=*/true });
+            return true;
+        }
+        if (value.type != TraceType::Int && value.type != TraceType::Bool && value.type != TraceType::Float) {
             return false;
         }
         PushArg arg{};
@@ -1467,7 +1496,10 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     compilation_ok = false;
                     goto done;
                 }
-                vpush_gp_aux(it->second, fit->second, TraceType::Obj);
+                AsmVEntry e(it->second, fit->second, TraceType::Obj);
+                e.array_slot = step.slot;
+                e.has_array_slot = true;
+                vstack.push_back(e);
                 break;
             }
 
@@ -1540,6 +1572,12 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     SideExit se;
                     se.label = lbl_side;
                     se.ip_val = code_base + step.resume_pc.value();
+                    for (const AsmVEntry &entry : vstack) {
+                        if (!append_deopt_arg(se, entry)) {
+                            compilation_ok = false;
+                            goto done;
+                        }
+                    }
                     se.push_args.push_back({ arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true });
                     se.push_args.push_back({ idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
                     side_exits.push_back(std::move(se));
@@ -1550,7 +1588,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 cc.mov(slot_addr, arr_entry.gp);
                 arch::add2(cc, slot_addr, byte_off);
 
-                arch::Gp r = load_slot_as_int(slot_addr);
+                arch::Gp r = load_slot_as_int(slot_addr, &lbl_side);
                 vpush_gp(r, TraceType::Int);
                 break;
             }
@@ -1603,6 +1641,12 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     SideExit se;
                     se.label = lbl_side;
                     se.ip_val = code_base + step.resume_pc.value();
+                    for (const AsmVEntry &entry : vstack) {
+                        if (!append_deopt_arg(se, entry)) {
+                            compilation_ok = false;
+                            goto done;
+                        }
+                    }
                     se.push_args.push_back({ arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true });
                     se.push_args.push_back({ idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
                     se.push_args.push_back({ val_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
@@ -1627,43 +1671,54 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             }
 
             case Kind::ObjGetProp: {
-                if (vstack.empty()) {
+                if (vstack.empty() || !step.resume_pc.has_value()) {
                     compilation_ok = false;
                     goto done;
                 }
+                // Exact runtime tag guard: the recorded type must still hold,
+                // as changing a field's value type does not change its shape.
+                // On mismatch, side-exit and let the interpreter re-execute
+                // OP_GET_PROPERTY with the object on its stack.
+                Label lbl_side = cc.new_label();
+                {
+                    SideExit se;
+                    se.label = lbl_side;
+                    se.ip_val = code_base + step.resume_pc.value();
+                    for (size_t vi = 0; vi + 1 < vstack.size(); ++vi) {
+                        if (!append_deopt_arg(se, vstack[vi])) {
+                            compilation_ok = false;
+                            goto done;
+                        }
+                    }
+                    if (!append_deopt_arg(se, vstack.back())) {
+                        compilation_ok = false;
+                        goto done;
+                    }
+                    side_exits.push_back(std::move(se));
+                }
                 AsmVEntry obj_entry = vpop(); // obj; gp holds the guarded ObjectObj*
 
-                arch::Gp slot_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
+                const uint16_t obj_slot = obj_entry.has_array_slot ? obj_entry.array_slot : step.slot;
+                arch::Gp slot_addr = get_obj_slot_addr(obj_entry, obj_slot, step.prop_slot_index);
                 if (step.prop_val_type == TraceType::Int) {
                     arch::Gp r = cc.new_gp64();
                     arch::load(cc, r, arch::ptr(slot_addr, 0));
-                    // the slot may contain a float if a previous iteration overflowed int48.
-                    // Check the NaN-box tag: if tagInt -> sign_extend_48; else -> convert from double.
-                    Label lbl_is_int = cc.new_label();
-                    Label lbl_get_done = cc.new_label();
-                    {
-                        arch::Gp tag16 = cc.new_gp64();
-                        cc.mov(tag16, r);
-                        arch::shr(cc, tag16, 48);
-                        arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(tagInt)));
-                        arch::jcc(cc, arch::CC::kEQ, lbl_is_int);
-                    }
-                    // Float path: value was stored as raw double by overflow handler
-                    {
-                        arch::Vec fv = arch::new_vec_f64(cc);
-                        arch::load_f64(cc, fv, arch::ptr(slot_addr, 0));
-#if NARI_JIT_ARM64
-                        cc.fcvtzs(r, fv);
-#else
-                        cc.cvttsd2si(r, fv);
-#endif
-                    }
-                    arch::jmp(cc, lbl_get_done);
-                    cc.bind(lbl_is_int);
+                    arch::Gp tag16 = cc.new_gp64();
+                    cc.mov(tag16, r);
+                    arch::shr(cc, tag16, 48);
+                    arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(tagInt)));
+                    arch::jcc(cc, arch::CC::kNE, lbl_side);
                     arch::sign_extend_48(cc, r);
-                    cc.bind(lbl_get_done);
                     vpush_gp(r, TraceType::Int);
                 } else if (step.prop_val_type == TraceType::Float) {
+                    arch::Gp raw = cc.new_gp64();
+                    arch::load(cc, raw, arch::ptr(slot_addr, 0));
+                    arch::Gp tag16 = cc.new_gp64();
+                    cc.mov(tag16, raw);
+                    arch::shr(cc, tag16, 48);
+                    // Floats are exactly the values below the first special tag.
+                    arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(kTagHeapTrace)));
+                    arch::jcc(cc, arch::CC::kUGE, lbl_side);
                     arch::Vec r = arch::new_vec_f64(cc);
                     arch::load_f64(cc, r, slot_addr, 0);
                     vpush_xmm(r, TraceType::Float);
@@ -1683,7 +1738,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 AsmVEntry val_entry = vpop(); // val (TOS)
                 AsmVEntry obj_entry = vpop(); // obj (TOS - 1); gp holds guarded ObjectObj*
 
-                arch::Gp slot_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
+                const uint16_t obj_slot = obj_entry.has_array_slot ? obj_entry.array_slot : step.slot;
+                arch::Gp slot_addr = get_obj_slot_addr(obj_entry, obj_slot, step.prop_slot_index);
                 if (step.prop_val_type == TraceType::Int) {
                     // Check int48 overflow before NaN-boxing
                     Label lbl_no_ovf = cc.new_label();
@@ -1742,13 +1798,36 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             case Kind::ObjAddConstInPlace: {
                 auto it = var_ireg.find(step.slot);
                 auto fit = obj_fields_start_reg.find(step.slot);
-                if (it == var_ireg.end() || fit == obj_fields_start_reg.end()) {
+                if (it == var_ireg.end() || fit == obj_fields_start_reg.end() || !step.resume_pc.has_value()) {
                     compilation_ok = false;
                     goto done;
                 }
+                // Exact tag guard before any store: resume at OP_GET_PROPERTY
+                // with the object (and any values below it) on the stack.
+                Label lbl_side = cc.new_label();
+                {
+                    auto raw_it = addr_reg.find(step.slot);
+                    if (raw_it == addr_reg.end()) {
+                        compilation_ok = false;
+                        goto done;
+                    }
+                    SideExit se;
+                    se.label = lbl_side;
+                    se.ip_val = code_base + step.resume_pc.value();
+                    for (const AsmVEntry &entry : vstack) {
+                        if (!append_deopt_arg(se, entry)) {
+                            compilation_ok = false;
+                            goto done;
+                        }
+                    }
+                    arch::Gp obj_raw = cc.new_gp64();
+                    arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
+                    se.push_args.push_back({ obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true });
+                    side_exits.push_back(std::move(se));
+                }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
                 arch::Gp slot_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
-                arch::Gp val = load_slot_as_int(slot_addr);
+                arch::Gp val = load_slot_as_int(slot_addr, &lbl_side);
                 if (step.int_val == static_cast<int64_t>(static_cast<int32_t>(step.int_val))) {
                     arch::add_imm(cc, val, static_cast<int32_t>(step.int_val));
                 } else {
@@ -1763,15 +1842,36 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             case Kind::ObjAddPropInPlace: {
                 auto it = var_ireg.find(step.slot);
                 auto fit = obj_fields_start_reg.find(step.slot);
-                if (it == var_ireg.end() || fit == obj_fields_start_reg.end()) {
+                if (it == var_ireg.end() || fit == obj_fields_start_reg.end() || !step.resume_pc.has_value()) {
                     compilation_ok = false;
                     goto done;
+                }
+                Label lbl_side = cc.new_label();
+                {
+                    auto raw_it = addr_reg.find(step.slot);
+                    if (raw_it == addr_reg.end()) {
+                        compilation_ok = false;
+                        goto done;
+                    }
+                    SideExit se;
+                    se.label = lbl_side;
+                    se.ip_val = code_base + step.resume_pc.value();
+                    for (const AsmVEntry &entry : vstack) {
+                        if (!append_deopt_arg(se, entry)) {
+                            compilation_ok = false;
+                            goto done;
+                        }
+                    }
+                    arch::Gp obj_raw = cc.new_gp64();
+                    arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
+                    se.push_args.push_back({ obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true });
+                    side_exits.push_back(std::move(se));
                 }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
                 arch::Gp lhs_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
                 arch::Gp rhs_addr = get_obj_slot_addr(obj_entry, step.slot, step.rhs_prop_slot_index);
-                arch::Gp lhs = load_slot_as_int(lhs_addr);
-                arch::Gp rhs = load_slot_as_int(rhs_addr);
+                arch::Gp lhs = load_slot_as_int(lhs_addr, &lbl_side);
+                arch::Gp rhs = load_slot_as_int(rhs_addr, &lbl_side);
                 arch::add2(cc, lhs, rhs);
                 store_int_or_float_on_overflow(lhs_addr, lhs);
                 break;

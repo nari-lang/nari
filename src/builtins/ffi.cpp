@@ -66,46 +66,9 @@ Value ScriptRuntime::builtin_ffi_membersof(Value *argvals, size_t argc, const na
         return Value::none();
     }
 
-    // nari type -> ffi type
     auto map_type_to_ffi = [](const std::string &nari_type) -> std::string {
-        if (nari_type == "f32" || nari_type == "float") {
-            return "float";
-        }
-        if (nari_type == "f64" || nari_type == "double") {
-            return "double";
-        }
-        if (nari_type == "i8") {
-            return "i8";
-        }
-        if (nari_type == "u8") {
-            return "u8";
-        }
-        if (nari_type == "i16") {
-            return "i16";
-        }
-        if (nari_type == "u16") {
-            return "u16";
-        }
-        if (nari_type == "i32" || nari_type == "int") {
-            return "int";
-        }
-        if (nari_type == "i64" || nari_type == "long") {
-            return "long";
-        }
-        if (nari_type == "u32" || nari_type == "uint") {
-            return "uint";
-        }
-        if (nari_type == "u64" || nari_type == "ulong") {
-            return "ulong";
-        }
-        if (nari_type == "bool" || nari_type == "boolean") {
-            return "bool";
-        }
-        if (nari_type == "string" || nari_type == "pointer") {
-            return "pointer";
-        }
-
-        return nari_type;
+        nari::FFIType ft = nari::ffi_type_from_name(nari_type, nari::FFIType::Struct);
+        return ft == nari::FFIType::Struct ? nari_type : std::string(nari::ffi_type_canonical_name(ft));
     };
 
     std::vector<Value> fields_array;
@@ -354,33 +317,7 @@ Value ScriptRuntime::builtin_ffi_call(Value *argvals, size_t argc, const nari::C
                 return nari::FFIType::Pointer;
             }
 
-            if (type_str == "void") {
-                return nari::FFIType::Void;
-            } else if (type_str == "i8" || type_str == "int8" || type_str == "char") {
-                return nari::FFIType::Int8;
-            } else if (type_str == "u8" || type_str == "uint8" || type_str == "uchar" || type_str == "byte") {
-                return nari::FFIType::UInt8;
-            } else if (type_str == "i16" || type_str == "int16" || type_str == "short") {
-                return nari::FFIType::Int16;
-            } else if (type_str == "u16" || type_str == "uint16" || type_str == "ushort" || type_str == "word") {
-                return nari::FFIType::UInt16;
-            } else if (type_str == "int" || type_str == "i32" || type_str == "int32") {
-                return nari::FFIType::Int32;
-            } else if (type_str == "long" || type_str == "i64" || type_str == "int64") {
-                return nari::FFIType::Int64;
-            } else if (type_str == "uint" || type_str == "u32") {
-                return nari::FFIType::UInt32;
-            } else if (type_str == "ulong" || type_str == "u64") {
-                return nari::FFIType::UInt64;
-            } else if (type_str == "float") {
-                return nari::FFIType::Float;
-            } else if (type_str == "double") {
-                return nari::FFIType::Double;
-            } else if (type_str == "bool") {
-                return nari::FFIType::Bool;
-            } else if (type_str == "string" || type_str == "pointer") {
-                return nari::FFIType::Pointer;
-            }
+            return nari::ffi_type_from_name(type_str, nari::FFIType::Void);
         } else if (type_val.is_object()) {
             const ObjectObj *type_oobj = type_val.get_obj_ptr();
 
@@ -400,33 +337,7 @@ Value ScriptRuntime::builtin_ffi_call(Value *argvals, size_t argc, const nari::C
 
                                 std::string field_name = field_oobj->get_field("name")->get_string();
                                 std::string type_str = field_oobj->get_field("type")->get_string();
-                                nari::FFIType field_type = nari::FFIType::Void;
-
-                                if (type_str == "i8" || type_str == "int8" || type_str == "char") {
-                                    field_type = nari::FFIType::Int8;
-                                } else if (type_str == "u8" || type_str == "uint8" || type_str == "uchar" || type_str == "byte") {
-                                    field_type = nari::FFIType::UInt8;
-                                } else if (type_str == "i16" || type_str == "int16" || type_str == "short") {
-                                    field_type = nari::FFIType::Int16;
-                                } else if (type_str == "u16" || type_str == "uint16" || type_str == "ushort" || type_str == "word") {
-                                    field_type = nari::FFIType::UInt16;
-                                } else if (type_str == "int" || type_str == "i32" || type_str == "int32") {
-                                    field_type = nari::FFIType::Int32;
-                                } else if (type_str == "long" || type_str == "i64" || type_str == "int64") {
-                                    field_type = nari::FFIType::Int64;
-                                } else if (type_str == "uint" || type_str == "u32") {
-                                    field_type = nari::FFIType::UInt32;
-                                } else if (type_str == "ulong" || type_str == "u64") {
-                                    field_type = nari::FFIType::UInt64;
-                                } else if (type_str == "float") {
-                                    field_type = nari::FFIType::Float;
-                                } else if (type_str == "double") {
-                                    field_type = nari::FFIType::Double;
-                                } else if (type_str == "bool") {
-                                    field_type = nari::FFIType::Bool;
-                                } else if (type_str == "string" || type_str == "pointer") {
-                                    field_type = nari::FFIType::Pointer;
-                                }
+                                nari::FFIType field_type = nari::ffi_type_from_name(type_str, nari::FFIType::Void);
 
                                 size_t field_count = 1;
                                 if (field_oobj->has_field("count")) {
@@ -716,8 +627,9 @@ Value ScriptRuntime::builtin_ffi_managed_struct(Value *argvals, size_t argc, con
 
     Value owner = Value::make_object();
     ObjectObj *obj = owner.get_obj_ptr();
-    obj->native_struct_type = type_name;
-    obj->native_struct_storage.assign(struct_size, 0);
+    ObjectExtras &ex = obj->ensure_extras();
+    ex.native_struct_type = type_name;
+    ex.native_struct_storage.assign(struct_size, 0);
     return owner;
 }
 
@@ -729,12 +641,12 @@ Value ScriptRuntime::builtin_ffi_read_struct(Value *argvals, size_t argc, const 
             fprintf(stderr, "ERROR: __ffi_read_struct() object is not a managed FFI struct\n");
             return Value::none();
         }
-        size_t expected_size = nari::get_struct_size(owner->native_struct_type);
-        if (expected_size == 0 || expected_size != owner->native_struct_storage.size()) {
+        size_t expected_size = nari::get_struct_size(owner->extras->native_struct_type);
+        if (expected_size == 0 || expected_size != owner->extras->native_struct_storage.size()) {
             fprintf(stderr, "ERROR: __ffi_read_struct() managed struct type or size is invalid\n");
             return Value::none();
         }
-        return nari::read_struct_from_memory(nari::managed_struct_pointer(argvals[0]), owner->native_struct_type);
+        return nari::read_struct_from_memory(nari::managed_struct_pointer(argvals[0]), owner->extras->native_struct_type);
     }
     if (argc < 2 || !argvals[0].is_int() || !argvals[1].is_string()) {
         fprintf(stderr, "ERROR: __ffi_read_struct() requires (owner) or (pointer_int, type_name_string)\n");
@@ -761,13 +673,13 @@ Value ScriptRuntime::builtin_ffi_write_struct(Value *argvals, size_t argc, const
             fprintf(stderr, "ERROR: __ffi_write_struct() first object is not a managed FFI struct\n");
             return Value::none();
         }
-        size_t expected_size = nari::get_struct_size(owner->native_struct_type);
-        if (expected_size == 0 || expected_size != owner->native_struct_storage.size()) {
+        size_t expected_size = nari::get_struct_size(owner->extras->native_struct_type);
+        if (expected_size == 0 || expected_size != owner->extras->native_struct_storage.size()) {
             fprintf(stderr, "ERROR: __ffi_write_struct() managed struct type or size is invalid\n");
             return Value::none();
         }
         return Value::make_bool(
-            nari::write_struct_to_memory(nari::managed_struct_pointer(argvals[0]), owner->native_struct_type, argvals[1])
+            nari::write_struct_to_memory(nari::managed_struct_pointer(argvals[0]), owner->extras->native_struct_type, argvals[1])
         );
     }
     if (argc < 3 || !argvals[0].is_int() || !argvals[1].is_string() || !argvals[2].is_object()) {

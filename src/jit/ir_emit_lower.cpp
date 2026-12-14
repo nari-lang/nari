@@ -298,13 +298,13 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             break;
         }
         case ir::Op::LoadProperty:
-            call_u32(ctx, reinterpret_cast<const void *>(jit_get_property), in.imm_u32);
+            emit_ir_js_get_prop_static(ctx, in.imm_u32, reinterpret_cast<const void *>(jit_get_property));
             break;
         case ir::Op::JsGetPropStatic:
             emit_ir_js_get_prop_static(ctx, in.imm_u32);
             break;
         case ir::Op::StoreProperty:
-            call_u32(ctx, reinterpret_cast<const void *>(jit_set_property), in.imm_u32);
+            emit_ir_store_property(ctx, in.imm_u32);
             break;
         case ir::Op::JsSetPropStatic:
             call_u32(ctx, reinterpret_cast<const void *>(jit_js_set_prop_static), in.imm_u32);
@@ -334,14 +334,30 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             call_i64(ctx, reinterpret_cast<const void *>(jit_make_closure), static_cast<int64_t>(reinterpret_cast<uintptr_t>(site)));
             break;
         }
-        case ir::Op::StrConcat:
-            // imm_u32==1: mark_inplace_concat proved the lhs is a single-use
-            // StrConcat result (fresh, uniquely-owned mutable string), so we
-            // append into its buffer instead of copy+alloc.
-            call0(ctx, reinterpret_cast<const void *>(in.imm_u32 ? jit_str_concat_inplace : jit_str_concat));
+        case ir::Op::StrConcatN:
+            call_u32(ctx, reinterpret_cast<const void *>(jit_str_concat_n), in.imm_u32);
             break;
+        case ir::Op::SubstrToNumber:
+            call0(ctx, reinterpret_cast<const void *>(jit_substr_to_number));
+            break;
+        case ir::Op::LoadThis:
+            emit_ir_load_this(ctx);
+            break;
+        case ir::Op::NewInstance:
+            call_u32_u32(ctx, reinterpret_cast<const void *>(jit_new_instance), in.imm_u32, static_cast<uint32_t>(in.imm_int));
+            break;
+        case ir::Op::StrConcat: {
+            // imm_u32==1: append into single-use mutable lhs buffer.
+            // imm_u32==2: head of a multi-link concat chain; pre-reserve buffer.
+            const void *helper = in.imm_u32 == 1   ? reinterpret_cast<const void *>(jit_str_concat_inplace)
+                                 : in.imm_u32 == 2 ? reinterpret_cast<const void *>(jit_str_concat_chain_head)
+                                                   : reinterpret_cast<const void *>(jit_str_concat);
+            call0(ctx, helper);
+            break;
+        }
         case ir::Op::StrAppendSlot:
             call_u32(ctx, reinterpret_cast<const void *>(jit_str_append_slot), in.imm_u32);
+            ctx.slot_cache.invalidate(in.imm_u32);
             break;
         case ir::Op::FormatValue:
             call_u32(ctx, reinterpret_cast<const void *>(jit_format_value), in.imm_u32);
@@ -358,6 +374,10 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
                 }
                 if (callee.op == ir::Op::LoadGlobal && callee.imm_u32 == js_to_number_name_idx_) {
                     call0(ctx, reinterpret_cast<const void *>(jit_call_js_to_number));
+                    break;
+                }
+                if (callee.op == ir::Op::LoadGlobal && callee.imm_u32 == to_number_name_idx_) {
+                    call0(ctx, reinterpret_cast<const void *>(jit_call_to_number));
                     break;
                 }
             }
@@ -401,10 +421,23 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             }
             break;
         case ir::Op::DynMod:
-        case ir::Op::IMod:
+        case ir::Op::IMod: {
+            int64_t const_rhs = 0;
+            if (in.operands.size() == 2) {
+                const ir::Inst &rhs_in = irFuncs.inst(in.operands[1]);
+                if (rhs_in.op == ir::Op::IConst && rhs_in.imm_int >= 2 && rhs_in.imm_int <= INT32_MAX) {
+                    const_rhs = rhs_in.imm_int;
+                } else if (rhs_in.op == ir::Op::LoadGlobal) {
+                    auto it = this->global_const_ints.find(rhs_in.imm_u32);
+                    if (it != this->global_const_ints.end() && it->second >= 2 && it->second <= INT32_MAX) {
+                        const_rhs = it->second;
+                    }
+                }
+            }
             // Inline int fast-path with a runtime tag guard; slow path -> jit_mod.
-            emit_int_mod(ctx, lhs_int(ctx, in), rhs_int(ctx, in));
+            emit_int_mod(ctx, lhs_int(ctx, in), rhs_int(ctx, in), const_rhs);
             break;
+        }
         case ir::Op::Pow:
             call0(ctx, reinterpret_cast<const void *>(jit_pow));
             break;
@@ -544,9 +577,17 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
                 arch::load(cc, arg, arch::ptr(endp, offset));
                 arch::store(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), arg);
             }
-            const uint64_t none = Value::none().raw_bits();
+            const uint64_t omitted_bits = (irFuncs.meta && irFuncs.meta->js_undefined_params && compile_vm_)
+                                              ? compile_vm_->js_undefined_value.raw_bits()
+                                              : Value::none().raw_bits();
             for (uint32_t i = argc; i < irFuncs.num_params; i++) {
-                arch::store_imm(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), Imm(static_cast<int64_t>(none)));
+                arch::store_imm(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), Imm(static_cast<int64_t>(omitted_bits)));
+            }
+            // Non-parameter locals must restart as none, matching the
+            // interpreter's OP_SELF_TAIL_CALL (bytecode_vm_exec.cpp).
+            const uint64_t none_bits = Value::none().raw_bits();
+            for (uint32_t i = irFuncs.num_params; i < irFuncs.num_slots; i++) {
+                arch::store_imm(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), Imm(static_cast<int64_t>(none_bits)));
             }
             arch::lea(cc, endp, slot_base, static_cast<int64_t>(irFuncs.num_slots) * ValSize);
             fc.set(endp);
@@ -587,6 +628,13 @@ void AsmJITMethodCompiler::lower_fused_float_cmp_branch(IrEmitContext &ctx, cons
     auto &blabels = ctx.blabels;
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
+    auto &irFuncs = ctx.irFuncs;
+    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
+         !irFuncs.blocks[term.target0].short_bounded_loop) ||
+        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
+         !irFuncs.blocks[term.target1].short_bounded_loop)) {
+        poll_shutdown(ctx);
+    }
     // terminator branches out of this block.
     // Both successors re-enter via `cc.bind(blabels[..])`
     arch::Gp endp = fc.get();
@@ -612,6 +660,12 @@ void AsmJITMethodCompiler::lower_fused_int_cmp_branch(IrEmitContext &ctx, const 
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &irFuncs = ctx.irFuncs;
+    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
+         !irFuncs.blocks[term.target0].short_bounded_loop) ||
+        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
+         !irFuncs.blocks[term.target1].short_bounded_loop)) {
+        poll_shutdown(ctx);
+    }
     // Operands whose IR type is already Int48 carry tagInt by construction, so
     // their runtime tag check is dead code -- and if BOTH are proven the whole
     // generic fallback block (a duplicate of cmp+term) is unreachable too.

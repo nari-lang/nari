@@ -70,7 +70,7 @@ void jit_js_set_prop_static(VM *vm, uint32_t name_idx) {
     }
 
     Value args[] = { obj, vm->chunk->get_const_string(name_idx), vm->stack[val_idx] };
-    const Value &helper = vm->get_global("__js_set_prop_static");
+    Value helper = vm->get_global("__js_set_prop_static");
     Value result = vm->call_function_value_span(helper, args, 3);
     vm->stack[obj_idx] = std::move(result);
     vm->stack.resize(obj_idx + 1);
@@ -112,7 +112,7 @@ void jit_js_postinc(VM *vm, uint32_t name_idx) {
     }
 
     Value args[] = { obj, vm->chunk->get_const_string(name_idx) };
-    const Value &helper = vm->get_global("__js_postinc");
+    Value helper = vm->get_global("__js_postinc");
     Value result = vm->call_function_value_span(helper, args, 2);
     vm->stack[obj_idx] = std::move(result);
 }
@@ -153,7 +153,7 @@ void jit_js_get_prop_static(VM *vm, uint32_t name_idx) {
             const Value *getter = object->get_field_by_id(getter_field_id);
             if (getter && getter->is_function()) {
                 Value args[] = { obj, vm->chunk->get_const_string(name_idx) };
-                const Value &helper = vm->get_global("__js_get_prop_static");
+                Value helper = vm->get_global("__js_get_prop_static");
                 vm->stack[obj_idx] = vm->call_function_value_span(helper, args, 2);
                 return;
             }
@@ -188,13 +188,13 @@ void jit_js_get_prop_static(VM *vm, uint32_t name_idx) {
         }
 
         Value args[] = { obj, vm->chunk->get_const_string(name_idx), Value::make_bool(true) };
-        const Value &helper = vm->get_global("__js_get_prop_static");
+        Value helper = vm->get_global("__js_get_prop_static");
         vm->stack[obj_idx] = vm->call_function_value_span(helper, args, 3);
         return;
     }
 
     Value args[] = { obj, vm->chunk->get_const_string(name_idx) };
-    const Value &helper = vm->get_global("__js_get_prop_static");
+    Value helper = vm->get_global("__js_get_prop_static");
     vm->stack[obj_idx] = vm->call_function_value_span(helper, args, 2);
 }
 

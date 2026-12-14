@@ -3,8 +3,8 @@
   Parser class methods split verbatim from parser.cpp.
 */
 
-#include "parser/parser.h"
 #include "file_io.h"
+#include "parser/parser.h"
 #include "stdio_utils.h"
 
 namespace Parser {
@@ -353,10 +353,8 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 return true;
             }
 
-            error_and_exit(
-                "Top-level export currently supports 'export func ...', 'export let/global/const ...', "
-                "or 'export { ... }'"
-            );
+            error_and_exit("Top-level export currently supports 'export func ...', 'export let/global/const ...', "
+                           "or 'export { ... }'");
             return false;
         }
 

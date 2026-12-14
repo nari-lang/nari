@@ -201,14 +201,21 @@ void write_lsp_message(const std::string &body) {
         write_lsp_message(notif.dump());
     }
 
-int main(int, char **) {
-    nari::protocol::use_binary_stdio();
-    // Disable stdio sync for maximum throughput on the LSP pipe
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
-    init_logger();
+    int main(int argc, char **argv) {
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--version" || arg == "-version") {
+                std::printf("nari-lsp %s\n", NARI_VERSION_STR);
+                return 0;
+            }
+        }
+        nari::protocol::use_binary_stdio();
+        // Disable stdio sync for maximum throughput on the LSP pipe
+        std::ios::sync_with_stdio(false);
+        std::cin.tie(nullptr);
+        init_logger();
 
-    NariLspServer server;
-    server.run();
-    return 0;
-}
+        NariLspServer server;
+        server.run();
+        return 0;
+    }

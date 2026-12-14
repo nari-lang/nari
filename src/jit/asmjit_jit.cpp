@@ -144,6 +144,14 @@ void AsmJITMethodCompiler::reset_for_chunk(const nari::bytecode::Chunk &chunk) {
     tostring_fuse_name_idx_ = ir::analyze_frozen_builtin(chunk, "to_string");
     typeof_name_idx_ = ir::analyze_frozen_builtin(chunk, "typeof");
     js_to_number_name_idx_ = ir::analyze_frozen_builtin(chunk, "__js_to_number");
+    to_number_name_idx_ = ir::analyze_frozen_builtin(chunk, "to_number");
+    substr_method_name_idx_ = UINT32_MAX;
+    for (uint32_t i = 0; i < chunk.strings.size(); ++i) {
+        if (chunk.strings[i] == "substr") {
+            substr_method_name_idx_ = i;
+            break;
+        }
+    }
 
     // Resolve the transpiler-runtime builtins that emit_ir_call_value can inline,
     // so each call site only emits the body for the builtin it actually names.
@@ -337,29 +345,24 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     // Requires value types from the previous infer_types() to check that init values
     // and push args are Int48.
     ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irFuncs);
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec);
-    for (int it = 0; it < 8; it++) {
-        ir::IntArraySlots next = ir::analyze_int_array_slots(irFuncs, push_method_name_idx_, length_method_name_idx_);
-        if (next.size() == int_arr_slots.size()) {
-            int_arr_slots = std::move(next);
-            break;
-        }
-        int_arr_slots = std::move(next);
-        ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec);
-    }
     ir::mark_fixed_array_bounded_reads(irFuncs, int_arr_slots, length_method_name_idx_);
     ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_);
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec);
+    ir::IntArraySlots readonly_int_arr_slots =
+        ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
+    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
     for (int it = 0; it < 8; it++) {
         ir::IntArraySlots next = ir::analyze_int_array_slots(irFuncs, push_method_name_idx_, length_method_name_idx_);
-        if (next == int_arr_slots) {
+        ir::IntArraySlots next_ro =
+            ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
+        if (next == int_arr_slots && next_ro == readonly_int_arr_slots) {
             break;
         }
         int_arr_slots = std::move(next);
-        ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec);
+        readonly_int_arr_slots = std::move(next_ro);
+        ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
     }
     ir::mark_bounded_binary_accumulators(irFuncs, filled_array_slots, push_method_name_idx_);
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec);
+    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
     ir::specialize_types(irFuncs);
     if (!ir::verify_checked_arithmetic(irFuncs)) {
         report(chunk, chunk_idx, "checked arithmetic IR invalid");
@@ -367,11 +370,21 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     }
     ir::fold_redundant_not(irFuncs);
     ir::fold_branch_not(irFuncs);
+    if (ir::thread_phi_branches(irFuncs)) {
+        ir::cleanup_branches(irFuncs);
+    }
+    for (int u = 0; u < 2 && ir::unroll_tiny_loops(irFuncs); ++u) {
+        ir::cleanup_branches(irFuncs);
+    }
+    // Turn DynAdd with a statically-known string operand into StrConcat so
+    // to_string elision and in-place concat chaining apply to `+` as well.
+    ir::specialize_string_add(irFuncs);
     // Elide temporary to_string(x) results consumed only by string interpolation.
     ir::fuse_tostring_concat(irFuncs, tostring_fuse_name_idx_);
-    // Mark single-use left-associative StrConcat chains for in-place append
-    // lowering (avoids O(n^2) prefix copies + per-link StringObj allocs). Runs
-    // last, on the final IR, so global use-counts are stable.
+    // Collapse pure multi-link StrConcat chains into a single StrConcatN call,
+    // then mark any remaining 2-link chains for in-place append lowering.
+    ir::fuse_concat_chains(irFuncs);
+    ir::fuse_substr_to_number(irFuncs, substr_method_name_idx_, to_number_name_idx_);
     ir::mark_inplace_concat(irFuncs);
     if (spec_candidate) {
         // These operations are unaffected by parameter type specialization and
@@ -379,12 +392,14 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         // optimizing the same IR only to reject it during lowering.
         for (const ir::Inst &in : irFuncs.insts) {
             switch (in.op) {
-                case ir::Op::LoadConst:
                 case ir::Op::StoreGlobal:
                 case ir::Op::StoreCSlot:
-                case ir::Op::MakeObject:
                 case ir::Op::MakeClosure:
                 case ir::Op::StrConcat:
+                case ir::Op::StrConcatN:
+                case ir::Op::SubstrToNumber:
+                case ir::Op::LoadThis:
+                case ir::Op::NewInstance:
                 case ir::Op::FormatValue:
                 case ir::Op::IterArray:
                 case ir::Op::LoadProperty:
@@ -407,6 +422,41 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
             }
             if (!*spec_candidate) {
                 break;
+            }
+            // If any parameter is used as an object/array/method receiver or compared
+            // to a string literal, speculating all parameters are Int48 will always fail.
+            if (irFuncs.num_params > 0 && !in.operands.empty()) {
+                auto is_param_load = [&](ir::ValueId vid) -> bool {
+                    if (vid < 0 || static_cast<size_t>(vid) >= irFuncs.insts.size()) {
+                        return false;
+                    }
+                    const ir::Inst &src = irFuncs.inst(vid);
+                    return src.op == ir::Op::LoadSlot && src.imm_u32 < irFuncs.num_params;
+                };
+                if ((in.op == ir::Op::LoadIndex || in.op == ir::Op::StoreIndex || in.op == ir::Op::CallMethod ||
+                     in.op == ir::Op::LoadProperty || in.op == ir::Op::StoreProperty || in.op == ir::Op::IterArray) &&
+                    is_param_load(in.operands[0])) {
+                    *spec_candidate = false;
+                    break;
+                }
+                if ((in.op == ir::Op::DynCmpEq || in.op == ir::Op::DynCmpNe || in.op == ir::Op::DynStrictCmpEq ||
+                     in.op == ir::Op::DynStrictCmpNe) &&
+                    in.operands.size() == 2) {
+                    const auto &fmeta = chunk.functions[chunk_idx];
+                    auto is_str_const = [&](ir::ValueId vid) -> bool {
+                        if (vid < 0 || static_cast<size_t>(vid) >= irFuncs.insts.size()) {
+                            return false;
+                        }
+                        const ir::Inst &src = irFuncs.inst(vid);
+                        return src.op == ir::Op::LoadConst && src.imm_u32 < fmeta.constants.size() &&
+                               fmeta.constants[src.imm_u32].type == nari::bytecode::Constant::Type::STRING;
+                    };
+                    if ((is_param_load(in.operands[0]) && is_str_const(in.operands[1])) ||
+                        (is_param_load(in.operands[1]) && is_str_const(in.operands[0]))) {
+                        *spec_candidate = false;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -436,7 +486,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         cc.add_diagnostic_options(asmjit::DiagnosticOptions::kValidateAssembler | asmjit::DiagnosticOptions::kValidateIntermediate);
     }
     FuncNode *func_node = cc.add_func(FuncSignature::build<void, void *>());
-    // Density of operations that lower to a helper invoke. 
+    // Density of operations that lower to a helper invoke.
     // Pinning `vm` to a callee-saved register below pays off once per call but costs one register
     // from the allocation pool for the whole function, so it is only worth it
     // where calls are frequent compared to the amount of code competing for registers.
@@ -666,7 +716,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     // general-tier pointer in as the spec tier's guard-failure fallback target.
     const bool will_spec = spec_candidate != nullptr && *spec_candidate && getenv("NARI_DISABLE_SPEC_JIT") == nullptr &&
                            chunk.functions[chunk_idx].param_count > 0 && chunk.functions[chunk_idx].param_count <= 8;
-    
+
     if (async_jit_enabled() && spec_fallback == nullptr && !will_spec) {
         auto job = std::make_unique<CompileJob>();
         job->chunk_idx = chunk_idx;

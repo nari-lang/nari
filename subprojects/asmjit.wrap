@@ -4,6 +4,8 @@ url = https://github.com/asmjit/asmjit.git
 revision = 0bd5787b54b575ed94bf32ac452153b34385c514
 depth = 1
 method = cmake
+# Enable the memfd JIT allocation path on Android/Bionic (upstream virtmem.cpp only enables it for __linux__).
+diff_files = asmjit-android-memfd.patch
 
 [provide]
 dependency_names = asmjit

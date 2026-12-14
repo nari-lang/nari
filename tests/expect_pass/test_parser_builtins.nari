@@ -1,0 +1,67 @@
+// lexer exponents/dot, expression statements, parse_int radix, string_at, URL Err propagation, Random 32-bit range.
+import { assert } from "../lib/assert.nari";
+import { URL } from "std/url";
+import { Random } from "std/random";
+
+// (5) scientific notation and member access on an integer literal
+assert(1e5 == 100000, "1e5");
+assert(1e-5 == 0.00001, "1e-5");
+assert(1.5e3 == 1500, "1.5e3");
+assert(2E2 == 200, "2E2");
+assert(123.to_string() == "123", "123.to_string()");
+assert((123).to_string() == "123", "(123).to_string()");
+
+// (6) expression statements starting with ( [ /regex/ and unary ops
+let arr = [3, 1, 2];
+[3, 1, 2];
+(arr);
+let neg = 5;
+-neg;
+!true;
+let re = /ab+c/;
+assert(re.test("xxabbcxx"), "regex literal statement target");
+/ab+c/;
+
+func get_obj() { return { field: 0 }; }
+get_obj().field = 42;
+assert(get_obj().field == 0, "get_obj returns fresh object");
+let holder = { nested: { field: 1 } };
+func get_holder() { return holder; }
+get_holder().nested.field = 99;
+assert(holder.nested.field == 99, "get_obj().field = assignment");
+get_holder().nested.field += 1;
+assert(holder.nested.field == 100, "get_obj().field += assignment");
+(holder.nested).field = 7;
+assert(holder.nested.field == 7, "(expr).field = assignment");
+
+// (7) parse_int radix + string_at with a large index
+assert(parse_int("ff", 16) == 255, "parse_int hex radix");
+assert(parse_int("0xff", 16) == 255, "parse_int hex radix prefix");
+assert(parse_int("101", 2) == 5, "parse_int binary radix");
+assert(parse_int("777", 8) == 511, "parse_int octal radix");
+assert(parse_int("z", 36) == 35, "parse_int base36");
+assert(parse_int("42") == 42, "parse_int default decimal");
+assert(parse_int("1e3") == 1, "parse_int decimal prefix unchanged");
+assert("hello".at(0) == "h", "string at 0");
+assert("hello".at(-1) == "o", "string at -1");
+assert("hello".at(5000000000) == "", "string at huge index");
+
+// (9) URL.parse returns Err on malformed percent-encoding, never panics
+assert(URL.parse("https://us%ZZer@example.com/").is_err(), "URL.parse bad userinfo percent is Err");
+assert(URL.parse("https://example.com/?a=%ZZ").is_err(), "URL.parse bad query percent is Err");
+assert(URL.parse_query("a=%ZZ").is_err(), "parse_query bad percent is Err");
+assert(URL.parse("https://example.com/?a=1").is_ok(), "URL.parse valid query is Ok");
+
+// (9) Random uses the full 32-bit xorshift range
+let r = Random.create(12345);
+let saw_large = false;
+let i = 0;
+while (i < 200) {
+    let v = r.next();
+    assert(v >= 0 && v < 4294967296, "Random next in 32-bit range");
+    if (v >= 2147483648) { saw_large = true; }
+    i = i + 1;
+}
+assert(saw_large, "Random should produce values >= 2^31 with 32-bit mask");
+
+print("phase8 parser/builtins ok");

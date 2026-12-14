@@ -81,8 +81,6 @@ const char *op_name(Op op) {
             return "fmul";
         case Op::FDiv:
             return "fdiv";
-        case Op::Div:
-            return "div";
         case Op::DynAdd:
             return "dyn.add";
         case Op::DynSub:
@@ -141,12 +139,6 @@ const char *op_name(Op op) {
             return "js.truthy";
         case Op::IsNone:
             return "is.none";
-        case Op::Box:
-            return "box";
-        case Op::Unbox:
-            return "unbox";
-        case Op::GuardInt48:
-            return "guard.i48";
         case Op::LoadSlot:
             return "load.slot";
         case Op::StoreSlot:
@@ -185,6 +177,14 @@ const char *op_name(Op op) {
             return "make.closure";
         case Op::StrConcat:
             return "str.concat";
+        case Op::StrConcatN:
+            return "str.concat.n";
+        case Op::SubstrToNumber:
+            return "substr.to_number";
+        case Op::LoadThis:
+            return "load.this";
+        case Op::NewInstance:
+            return "new.instance";
         case Op::StrAppendSlot:
             return "str.append.slot";
         case Op::FormatValue:
@@ -282,12 +282,10 @@ std::string dump(const Func &f) {
         } else if (in.op == Op::CopySlot) {
             snprintf(line, sizeof(line), " @%lld -> @%u", static_cast<long long>(in.imm_int), in.imm_u32);
             out += line;
-        } else if (
-            in.op == Op::LoadSlot || in.op == Op::StoreSlot || in.op == Op::LoadGlobal || in.op == Op::StoreGlobal ||
-            in.op == Op::LoadCapture || in.op == Op::StoreCapture || in.op == Op::LoadConst || in.op == Op::MakeArray ||
-            in.op == Op::MakeObject || in.op == Op::MakeClosure || in.op == Op::StrAppendSlot || in.op == Op::FormatValue ||
-            in.op == Op::LoadProperty || in.op == Op::JsGetPropStatic || in.op == Op::JsPostinc || in.op == Op::StoreProperty
-        ) {
+        } else if (in.op == Op::LoadSlot || in.op == Op::StoreSlot || in.op == Op::LoadGlobal || in.op == Op::StoreGlobal ||
+                   in.op == Op::LoadCapture || in.op == Op::StoreCapture || in.op == Op::LoadConst || in.op == Op::MakeArray ||
+                   in.op == Op::MakeObject || in.op == Op::MakeClosure || in.op == Op::StrAppendSlot || in.op == Op::FormatValue ||
+                   in.op == Op::LoadProperty || in.op == Op::JsGetPropStatic || in.op == Op::JsPostinc || in.op == Op::StoreProperty) {
             snprintf(line, sizeof(line), " @%u", in.imm_u32);
             out += line;
         } else if (in.op == Op::Call) {

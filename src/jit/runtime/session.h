@@ -24,10 +24,17 @@ class JitSession final {
     // Returns true when a compiled trace handled the back edge and set VM::ip.
     bool on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_pc, bool was_recording);
     bool has_profitable_trace(uint32_t func_idx) const;
-    MethodJITBase::CompiledFunc method_entry(uint32_t idx) const { return this->method ? this->method->compiled_at(idx) : nullptr; }
-    bool method_compiled(uint32_t idx) const { return method_entry(idx) != nullptr; }
-    MethodJITBase::CompiledFunc compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr,
-                                               bool captures_ok = false);
+    MethodJITBase::CompiledFunc method_entry(uint32_t idx) const {
+        return this->method ? this->method->compiled_at(idx) : nullptr;
+    }
+    bool method_compiled(uint32_t idx) const {
+        return method_entry(idx) != nullptr;
+    }
+    MethodJITBase::CompiledFunc
+    compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr, bool captures_ok = false);
+    bytecode::LeafMethodFn compile_leaf_method(const bytecode::Chunk &chunk, uint32_t idx, const ClassLayout *layout) {
+        return this->method ? this->method->compile_leaf_method_for_layout(chunk, idx, layout) : nullptr;
+    }
 
   private:
     const CompiledTrace *find_trace(uint32_t func_idx, size_t anchor_pc) const;
@@ -39,6 +46,9 @@ class JitSession final {
     std::unordered_map<uint64_t, uint32_t> edge_heat;
     static constexpr uint32_t TRACE_HOT_THRESHOLD = 8;
 };
+
+// whether the JIT is usable in this process or not
+bool jit_available();
 
 std::unique_ptr<JitSession> create_session();
 

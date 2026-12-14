@@ -1,6 +1,7 @@
 // String builtins (split out of collections.cpp).
 #include "common.h"
 
+#include <climits>
 #include <cmath>
 
 // Coerce a numeric Value to an int index, accepting integer-valued floats
@@ -8,15 +9,28 @@
 // false if the argument isn't numeric or has a fractional part.
 static bool coerce_numeric_index(const Value &v, int &out) {
     if (v.is_int()) {
-        out = static_cast<int>(v.get_int());
+        int64_t iv = v.get_int();
+        if (iv < INT_MIN) {
+            out = INT_MIN;
+        } else if (iv > INT_MAX) {
+            out = INT_MAX;
+        } else {
+            out = static_cast<int>(iv);
+        }
         return true;
     }
     if (v.is_float()) {
         double f = v.get_float();
-        if (std::floor(f) != f) {
+        if (!std::isfinite(f) || std::floor(f) != f) {
             return false;
         }
-        out = static_cast<int>(f);
+        if (f < static_cast<double>(INT_MIN)) {
+            out = INT_MIN;
+        } else if (f > static_cast<double>(INT_MAX)) {
+            out = INT_MAX;
+        } else {
+            out = static_cast<int>(f);
+        }
         return true;
     }
     return false;
@@ -182,34 +196,42 @@ Value ScriptRuntime::builtin_split(Value *argvals, size_t argc, const nari::Call
             (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
         const std::string &delim =
             (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (delim_storage = argvals[1].to_string());
-        std::vector<Value> result;
+        Value arr_val = Value::make_array();
+        Array &result = arr_val.get_array();
 
         if (delim.empty()) {
             result.reserve(str.size());
             for (char c : str) {
-                result.push_back(Value::make_string(std::string(1, c)));
+                result.push_back(Value::make_string_sv(&c, 1));
             }
         } else if (delim.size() == 1) {
-            char d = delim[0];
+            const char d = delim[0];
+            const char *data = str.data();
+            const size_t len = str.size();
             result.reserve(8);
             size_t start = 0;
-            size_t pos;
-            while ((pos = str.find(d, start)) != std::string::npos) {
-                result.push_back(Value::make_string(str.substr(start, pos - start)));
+            while (start <= len) {
+                const void *hit = std::memchr(data + start, static_cast<unsigned char>(d), len - start);
+                if (!hit) {
+                    result.push_back(Value::make_string_sv(data + start, len - start));
+                    break;
+                }
+                const size_t pos = static_cast<const char *>(hit) - data;
+                result.push_back(Value::make_string_sv(data + start, pos - start));
                 start = pos + 1;
             }
-            result.push_back(Value::make_string(str.substr(start)));
         } else {
+            const char *data = str.data();
             size_t start = 0;
             size_t pos;
             while ((pos = str.find(delim, start)) != std::string::npos) {
-                result.push_back(Value::make_string(str.substr(start, pos - start)));
+                result.push_back(Value::make_string_sv(data + start, pos - start));
                 start = pos + delim.size();
             }
-            result.push_back(Value::make_string(str.substr(start)));
+            result.push_back(Value::make_string_sv(data + start, str.size() - start));
         }
 
-        return Value::make_array(std::move(result));
+        return arr_val;
     }
     return Value::make_array();
 }
@@ -310,13 +332,13 @@ Value ScriptRuntime::builtin_string_at(Value *argvals, size_t argc, const nari::
         if (!argvals[1].is_int()) {
             return Value::make_string("");
         }
-        int index = argvals[1].get_int();
-        int len = static_cast<int>(str.size());
+        int64_t index = argvals[1].get_int();
+        int64_t len = static_cast<int64_t>(str.size());
         if (index < 0) {
             index += len;
         }
         if (index >= 0 && index < len) {
-            return Value::make_string(std::string(1, str[index]));
+            return Value::make_string(std::string(1, str[static_cast<size_t>(index)]));
         }
     }
     return Value::make_string("");
@@ -339,7 +361,7 @@ Value ScriptRuntime::builtin_to_upper(Value *argvals, size_t argc, const nari::C
     if (argc > 0) {
         std::string str = argvals[0].to_string();
         for (char &c : str) {
-            c = std::toupper(c);
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         }
         return Value::make_string(str);
     }
@@ -350,7 +372,7 @@ Value ScriptRuntime::builtin_to_lower(Value *argvals, size_t argc, const nari::C
     if (argc > 0) {
         std::string str = argvals[0].to_string();
         for (char &c : str) {
-            c = std::tolower(c);
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
         return Value::make_string(str);
     }
@@ -568,15 +590,23 @@ Value ScriptRuntime::builtin_base64_decode(Value *argvals, size_t argc, const na
 Value ScriptRuntime::builtin_pad_start(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc >= 2) {
         std::string str = argvals[0].to_string();
-        int target_len = argvals[1].get_int();
-        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
-        if (pad_str.empty() || static_cast<int>(str.size()) >= target_len) {
+        int target_len = 0;
+        if (!coerce_numeric_index(argvals[1], target_len)) {
             return Value::make_string(str);
         }
+        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
+        if (pad_str.empty() || target_len <= 0 || str.size() >= static_cast<size_t>(target_len)) {
+            return Value::make_string(str);
+        }
+        const size_t target_sz = static_cast<size_t>(target_len);
+        if (target_sz > (1ULL << 26)) {
+            return runtime_fatal("RangeError: pad_start target length exceeds maximum allowed string size", call);
+        }
         std::string padding;
-        while (static_cast<int>(padding.size() + str.size()) < target_len) {
+        padding.reserve(target_sz - str.size());
+        while (padding.size() + str.size() < target_sz) {
             for (size_t ci = 0; ci < pad_str.size(); ci++) {
-                if (static_cast<int>(padding.size() + str.size()) >= target_len) {
+                if (padding.size() + str.size() >= target_sz) {
                     break;
                 }
                 padding += pad_str[ci];
@@ -590,14 +620,22 @@ Value ScriptRuntime::builtin_pad_start(Value *argvals, size_t argc, const nari::
 Value ScriptRuntime::builtin_pad_end(Value *argvals, size_t argc, const nari::CallExpr *callExpr) {
     if (argc >= 2) {
         std::string str = argvals[0].to_string();
-        int target_len = argvals[1].get_int();
-        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
-        if (pad_str.empty() || static_cast<int>(str.size()) >= target_len) {
+        int target_len = 0;
+        if (!coerce_numeric_index(argvals[1], target_len)) {
             return Value::make_string(str);
         }
-        while (static_cast<int>(str.size()) < target_len) {
+        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
+        if (pad_str.empty() || target_len <= 0 || str.size() >= static_cast<size_t>(target_len)) {
+            return Value::make_string(str);
+        }
+        const size_t target_sz = static_cast<size_t>(target_len);
+        if (target_sz > (1ULL << 26)) {
+            return runtime_fatal("RangeError: pad_end target length exceeds maximum allowed string size", callExpr);
+        }
+        str.reserve(target_sz);
+        while (str.size() < target_sz) {
             for (size_t ci = 0; ci < pad_str.size(); ci++) {
-                if (static_cast<int>(str.size()) >= target_len) {
+                if (str.size() >= target_sz) {
                     break;
                 }
                 str += pad_str[ci];
@@ -614,12 +652,22 @@ Value ScriptRuntime::builtin_repeat(Value *argvals, size_t argc, const nari::Cal
             return runtime_fatal("TypeError: 'repeat' can only be called on a string, got " + value_type_name(argvals[0]), callExpr);
         }
         std::string str = argvals[0].to_string();
-        int count = argvals[1].get_int();
+        int count = 0;
+        if (!coerce_numeric_index(argvals[1], count)) {
+            return runtime_fatal("TypeError: repeat count must be an integer", callExpr);
+        }
         if (count < 0) {
             return runtime_fatal("RangeError: repeat count must be non-negative", callExpr);
         }
+        if (str.empty() || count == 0) {
+            return Value::make_string("");
+        }
+        const size_t ucount = static_cast<size_t>(count);
+        if (ucount > (1ULL << 27) / str.size()) {
+            return runtime_fatal("RangeError: repeat result exceeds maximum allowed string size", callExpr);
+        }
         std::string result;
-        result.reserve(str.size() * static_cast<size_t>(count));
+        result.reserve(str.size() * ucount);
         for (int i = 0; i < count; i++) {
             result += str;
         }

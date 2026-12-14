@@ -52,6 +52,8 @@ ParseResult parse_program_recovering(const std::string &src, bool create_aggrega
 bool is_registered_type(const std::string &name);
 const nari::TypeDecl *get_registered_type(const std::string &name);
 bool is_registered_enum(const std::string &name);
+bool is_registered_unit_variant(const std::string &name);
+const std::map<std::string, const nari::EnumDecl *> &get_all_registered_enums();
 bool is_registered_class(const std::string &name);
 const nari::ClassDecl *get_registered_class(const std::string &name);
 const std::map<std::string, const nari::ClassDecl *> &get_all_registered_classes();

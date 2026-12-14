@@ -33,6 +33,54 @@ ExprPtr Parser::clone_literal(const nari::Expr *src, const nari::Expr *loc) {
     return out;
 }
 
+// All names bound by a (possibly destructuring) declaration.
+static std::vector<std::string> vardecl_bound_names(const nari::VarDeclStmt *vd) {
+    std::vector<std::string> names;
+    if (!vd) {
+        return names;
+    }
+    if (!vd->name.empty()) {
+        names.push_back(vd->name);
+    }
+    for (const auto &n : vd->array_names) {
+        if (!n.empty()) {
+            names.push_back(n);
+        }
+    }
+    for (const auto &kv : vd->object_bindings) {
+        if (!kv.second.empty()) {
+            names.push_back(kv.second);
+        }
+    }
+    return names;
+}
+
+static void erase_vardecl_bindings(const nari::Stmt *s, NameSet &candidates) {
+    if (s && s->stmt_kind == nari::StmtKind::VarDecl) {
+        for (const auto &n : vardecl_bound_names(static_cast<const nari::VarDeclStmt *>(s))) {
+            candidates.erase(n);
+        }
+    }
+}
+
+// Erase every name bound by a pattern, recursing into nested variant fields.
+static void erase_pattern_bindings(const nari::Pattern *p, NameSet &candidates) {
+    if (!p) {
+        return;
+    }
+    if (p->pattern_kind == nari::PatternKind::Binding) {
+        candidates.erase(static_cast<const nari::BindingPattern *>(p)->name);
+    } else if (p->pattern_kind == nari::PatternKind::Variant) {
+        const auto *vp = static_cast<const nari::VariantPattern *>(p);
+        for (const auto &sub : vp->fields) {
+            erase_pattern_bindings(sub.get(), candidates);
+        }
+        for (const auto &nb : vp->named_bindings) {
+            candidates.erase(nb);
+        }
+    }
+}
+
 // Remove candidates that are assigned to or re-declared in a nested scope.
 void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
     if (!s || candidates.empty()) {
@@ -64,9 +112,7 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
             const auto *blk = static_cast<const nari::BlockStmt *>(s);
             for (const auto &st : blk->stmts) {
                 // Any VarDeclStmt inside a nested block potentially shadows an outer name.
-                if (st && st->stmt_kind == nari::StmtKind::VarDecl) {
-                    candidates.erase(static_cast<const nari::VarDeclStmt *>(st.get())->name);
-                }
+                erase_vardecl_bindings(st.get(), candidates);
                 eliminate_mutated_stmt(st.get(), candidates);
             }
             return;
@@ -74,6 +120,9 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
         case nari::StmtKind::If: {
             const auto *is = static_cast<const nari::IfStmt *>(s);
             eliminate_mutated_expr(is->cond.get(), candidates);
+            // Unbraced branches may be a lone VarDeclStmt that shadows a name.
+            erase_vardecl_bindings(is->then_branch.get(), candidates);
+            erase_vardecl_bindings(is->else_branch.get(), candidates);
             eliminate_mutated_stmt(is->then_branch.get(), candidates);
             eliminate_mutated_stmt(is->else_branch.get(), candidates);
             return;
@@ -81,6 +130,7 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
         case nari::StmtKind::While: {
             const auto *ws = static_cast<const nari::WhileStmt *>(s);
             eliminate_mutated_expr(ws->cond.get(), candidates);
+            erase_vardecl_bindings(ws->body.get(), candidates);
             eliminate_mutated_stmt(ws->body.get(), candidates);
             return;
         }
@@ -88,7 +138,7 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
             const auto *fs = static_cast<const nari::ForStmt *>(s);
             // for-loop init may introduce a new binding (like `for (let i = 0; ...)`)
             if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
-                candidates.erase(static_cast<const nari::VarDeclStmt *>(fs->init.get())->name);
+                erase_vardecl_bindings(fs->init.get(), candidates);
             } else {
                 eliminate_mutated_stmt(fs->init.get(), candidates);
             }
@@ -100,6 +150,9 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
         case nari::StmtKind::ForEach: {
             const auto *fes = static_cast<const nari::ForEachStmt *>(s);
             candidates.erase(fes->var); // loop variable is a new binding
+            if (!fes->val_var.empty()) {
+                candidates.erase(fes->val_var);
+            }
             eliminate_mutated_expr(fes->iterable.get(), candidates);
             eliminate_mutated_stmt(fes->body.get(), candidates);
             return;
@@ -111,12 +164,14 @@ void Parser::eliminate_mutated_stmt(const nari::Stmt *s, NameSet &candidates) {
                 eliminate_mutated_expr(c.match.get(), candidates);
                 if (c.body) {
                     for (const auto &st : c.body->stmts) {
+                        erase_vardecl_bindings(st.get(), candidates);
                         eliminate_mutated_stmt(st.get(), candidates);
                     }
                 }
             }
             if (ss->default_body) {
                 for (const auto &st : ss->default_body->stmts) {
+                    erase_vardecl_bindings(st.get(), candidates);
                     eliminate_mutated_stmt(st.get(), candidates);
                 }
             }
@@ -196,6 +251,10 @@ void Parser::eliminate_mutated_expr(const nari::Expr *e, NameSet &candidates) {
         // Scan closures and spawn blocks for assignments to outer variables.
         case nari::ExprKind::Function: {
             const auto *fe = static_cast<const nari::FunctionExpr *>(e);
+            for (const auto &p : fe->params) {
+                candidates.erase(p.name);
+                eliminate_mutated_expr(p.default_value.get(), candidates);
+            }
             if (fe->body) {
                 for (const auto &st : fe->body->stmts) {
                     eliminate_mutated_stmt(st.get(), candidates);
@@ -209,6 +268,27 @@ void Parser::eliminate_mutated_expr(const nari::Expr *e, NameSet &candidates) {
                 for (const auto &st : se->body->stmts) {
                     eliminate_mutated_stmt(st.get(), candidates);
                 }
+            }
+            return;
+        }
+        case nari::ExprKind::Spread: {
+            const auto *se = static_cast<const nari::SpreadExpr *>(e);
+            eliminate_mutated_expr(se->operand.get(), candidates);
+            return;
+        }
+        case nari::ExprKind::StringInterpolation: {
+            const auto *sie = static_cast<const nari::StringInterpolationExpr *>(e);
+            for (const auto &ex : sie->exprs) {
+                eliminate_mutated_expr(ex.get(), candidates);
+            }
+            return;
+        }
+        case nari::ExprKind::Match: {
+            const auto *me = static_cast<const nari::MatchExpr *>(e);
+            eliminate_mutated_expr(me->scrutinee.get(), candidates);
+            for (const auto &arm : me->arms) {
+                erase_pattern_bindings(arm.pattern.get(), candidates);
+                eliminate_mutated_expr(arm.body.get(), candidates);
             }
             return;
         }
@@ -277,6 +357,14 @@ ExprPtr Parser::subst_fold(ExprPtr expr, const ConstMap &m) {
         te->condition = subst_fold(std::move(te->condition), m);
         te->true_expr = subst_fold(std::move(te->true_expr), m);
         te->false_expr = subst_fold(std::move(te->false_expr), m);
+    } else if ((expr.get()) != nullptr && (expr.get())->kind == nari::ExprKind::Spread) {
+        auto *se = static_cast<nari::SpreadExpr *>(expr.get());
+        se->operand = subst_fold(std::move(se->operand), m);
+    } else if ((expr.get()) != nullptr && (expr.get())->kind == nari::ExprKind::StringInterpolation) {
+        auto *sie = static_cast<nari::StringInterpolationExpr *>(expr.get());
+        for (auto &ex : sie->exprs) {
+            ex = subst_fold(std::move(ex), m);
+        }
     }
     return fold_expr(std::move(expr));
 }
@@ -335,15 +423,26 @@ void Parser::subst_stmt(nari::Stmt *s, const ConstMap &m) {
     if ((s) != nullptr && (s)->stmt_kind == nari::StmtKind::For) {
         auto *fs = static_cast<nari::ForStmt *>(s);
         subst_stmt(fs->init.get(), m);
-        fs->cond = subst_fold(std::move(fs->cond), m);
-        subst_stmt(fs->post.get(), m);
-        subst_stmt(fs->body.get(), m);
+        ConstMap inner_m = m;
+        if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
+            for (const auto &bound : vardecl_bound_names(static_cast<const nari::VarDeclStmt *>(fs->init.get()))) {
+                inner_m.erase(bound);
+            }
+        }
+        fs->cond = subst_fold(std::move(fs->cond), inner_m);
+        subst_stmt(fs->post.get(), inner_m);
+        subst_stmt(fs->body.get(), inner_m);
         return;
     }
     if ((s) != nullptr && (s)->stmt_kind == nari::StmtKind::ForEach) {
         auto *fes = static_cast<nari::ForEachStmt *>(s);
         fes->iterable = subst_fold(std::move(fes->iterable), m);
-        subst_stmt(fes->body.get(), m);
+        ConstMap inner_m = m;
+        inner_m.erase(fes->var);
+        if (!fes->val_var.empty()) {
+            inner_m.erase(fes->val_var);
+        }
+        subst_stmt(fes->body.get(), inner_m);
         return;
     }
     if ((s) != nullptr && (s)->stmt_kind == nari::StmtKind::Switch) {
@@ -368,11 +467,13 @@ void Parser::subst_block(nari::BlockStmt *blk, ConstMap m) {
         }
         if ((s.get()) != nullptr && (s.get())->stmt_kind == nari::StmtKind::VarDecl) {
             auto *vd = static_cast<nari::VarDeclStmt *>(s.get());
-            // substitute in the init first, then stop folding this name.
+            // substitute in the init first, then stop folding these names.
             if (!m.count(vd->name) && vd->initializerExpr) {
                 vd->initializerExpr = subst_fold(std::move(vd->initializerExpr), m);
             }
-            m.erase(vd->name);
+            for (const auto &bound : vardecl_bound_names(vd)) {
+                m.erase(bound);
+            }
             continue;
         }
         subst_stmt(s.get(), m);
@@ -384,11 +485,21 @@ void Parser::propagate_consts(nari::BlockStmt *blk) {
         return;
     }
     NameSet candidates;
+    NameSet seen_decls;
     for (const auto &s : blk->stmts) {
         if ((s.get()) != nullptr && (s.get())->stmt_kind == nari::StmtKind::VarDecl) {
             const auto *vd = static_cast<const nari::VarDeclStmt *>(s.get());
-            if (vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global && vd->initializerExpr &&
-                literal_any(vd->initializerExpr.get())) {
+            // Destructuring declarations re-bind their names too: a later
+            // destructured `a` must not keep an earlier constant candidate.
+            bool duplicate = false;
+            for (const auto &bound : vardecl_bound_names(vd)) {
+                if (!seen_decls.insert(bound).second) {
+                    candidates.erase(bound);
+                    duplicate = true;
+                }
+            }
+            if (!duplicate && vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global &&
+                vd->initializerExpr && literal_any(vd->initializerExpr.get())) {
                 candidates.insert(vd->name);
             }
         }
@@ -632,6 +743,9 @@ std::unique_ptr<nari::Stmt> Parser::try_optimize_for(nari::ForStmt *fs, nari::St
     if (step != 1) {
         return nullptr;
     }
+    if (inclusive && end == std::numeric_limits<int64_t>::max()) {
+        return nullptr; // final value end + 1 is not representable
+    }
 
     // check if body is empty - optimize to just setting the loop variable to the end value
     auto *blk =
@@ -639,11 +753,20 @@ std::unique_ptr<nari::Stmt> Parser::try_optimize_for(nari::ForStmt *fs, nari::St
              ? static_cast<nari::BlockStmt *>(fs->body.get())
              : nullptr);
     if (blk && blk->stmts.empty()) {
-        int64_t final_value = inclusive ? end + 1 : end;
+        int64_t final_value = inclusive ? (start <= end ? end + 1 : start) : (start < end ? end : start);
         auto val_expr = std::make_unique<nari::NumberExpr>(final_value);
         val_expr->line = fs->line;
         val_expr->col = fs->col;
         val_expr->filename = fs->filename;
+
+        if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
+            auto *vd = static_cast<nari::VarDeclStmt *>(fs->init.get());
+            auto decl = std::make_unique<nari::VarDeclStmt>(vd->name, std::move(val_expr), vd->is_global, vd->is_const);
+            decl->line = fs->line;
+            decl->col = fs->col;
+            decl->filename = fs->filename;
+            return decl;
+        }
 
         auto assign = std::make_unique<nari::AssignStmt>(loop_var, std::move(val_expr));
         assign->line = fs->line;
@@ -708,7 +831,34 @@ std::unique_ptr<nari::Stmt> Parser::try_optimize_for(nari::ForStmt *fs, nari::St
     assign->line = fs->line;
     assign->col = fs->col;
     assign->filename = fs->filename;
-    return assign;
+    // The collapsed loop must still run fs->init and leave loop_var at its
+    // final post-loop value. Return both statements as a block; optimize_block
+    // splices block replacements into the enclosing block (preserving scope).
+    const int64_t final_value = inclusive ? (start <= end ? end + 1 : start) : (start < end ? end : start);
+    auto final_expr = std::make_unique<nari::NumberExpr>(final_value);
+    final_expr->line = fs->line;
+    final_expr->col = fs->col;
+    final_expr->filename = fs->filename;
+    auto block = std::make_unique<nari::BlockStmt>();
+    block->line = fs->line;
+    block->col = fs->col;
+    block->filename = fs->filename;
+    if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
+        auto *vd = static_cast<nari::VarDeclStmt *>(fs->init.get());
+        auto decl = std::make_unique<nari::VarDeclStmt>(vd->name, std::move(final_expr), vd->is_global, vd->is_const);
+        decl->line = fs->line;
+        decl->col = fs->col;
+        decl->filename = fs->filename;
+        block->stmts.push_back(std::move(decl));
+    } else {
+        auto loop_assign = std::make_unique<nari::AssignStmt>(loop_var, std::move(final_expr));
+        loop_assign->line = fs->line;
+        loop_assign->col = fs->col;
+        loop_assign->filename = fs->filename;
+        block->stmts.push_back(std::move(loop_assign));
+    }
+    block->stmts.push_back(std::move(assign));
+    return block;
 }
 
 bool Parser::literal_int(const nari::Expr *e, int64_t &out) {
@@ -812,6 +962,9 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
         double nf = 0.0;
         bool b = false;
         if (ue->op == "neg" && literal_int(ue->operand.get(), ni)) {
+            if (ni == std::numeric_limits<int64_t>::min()) {
+                return expr; // -INT64_MIN is signed-overflow UB; leave for runtime
+            }
             auto result = std::make_unique<nari::NumberExpr>(-ni);
             copy_loc(result.get(), ue);
             return result;
@@ -823,6 +976,9 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
         if (ue->op == "neg" && ue->operand->kind == nari::ExprKind::Number) {
             const auto *ne = static_cast<const nari::NumberExpr *>(ue->operand.get());
             if (ne->promoted_from_int) {
+                if (ne->i == std::numeric_limits<int64_t>::min()) {
+                    return expr; // see -INT64_MIN note above
+                }
                 auto result = std::make_unique<nari::NumberExpr>(-ne->i);
                 copy_loc(result.get(), ue);
                 return result;
@@ -961,6 +1117,11 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
             }
             if (op == "-") {
                 auto result = std::make_unique<nari::NumberExpr>(l - r);
+                copy_loc(result.get(), binaryExpr);
+                return result;
+            }
+            if (op == "*") {
+                auto result = std::make_unique<nari::NumberExpr>(l * r);
                 copy_loc(result.get(), binaryExpr);
                 return result;
             }

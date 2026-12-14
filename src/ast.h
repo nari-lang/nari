@@ -704,35 +704,13 @@ struct Function : ASTNode {
     std::string name;
     std::vector<Param> params;
     BlockPtr body;
-    const FunctionExpr *function_expr = nullptr; // for lambda functions created from FunctionExpr
-    TypeAnnotationPtr return_type;               // optional return type annotation
-    void *closure_env_ptr = nullptr;             // pointer to captured environment
-    void (*closure_deleter)(void *) = nullptr;   // custom deleter for closure
-    void *closure_owner_env_ptr = nullptr;       // captured name -> declaring environment
-    void (*closure_owner_deleter)(void *) = nullptr;
-    void *closure_const_env_ptr = nullptr; // pointer to captured const names
-    void (*closure_const_deleter)(void *) = nullptr;
-    bool strict_mode = false;  // "use strict"
-    bool is_enum_ctor = false; // synthesized from an enum variant, not written by the user
+    TypeAnnotationPtr return_type; // optional return type annotation
+    bool strict_mode = false;      // "use strict"
+    bool is_enum_ctor = false;     // synthesized from an enum variant, not written by the user
 
     Function() = default;
 
     explicit Function(std::string n) : name(std::move(n)) {
-    }
-
-    ~Function() {
-        if (closure_env_ptr && closure_deleter) {
-            closure_deleter(closure_env_ptr);
-            closure_env_ptr = nullptr;
-        }
-        if (closure_owner_env_ptr && closure_owner_deleter) {
-            closure_owner_deleter(closure_owner_env_ptr);
-            closure_owner_env_ptr = nullptr;
-        }
-        if (closure_const_env_ptr && closure_const_deleter) {
-            closure_const_deleter(closure_const_env_ptr);
-            closure_const_env_ptr = nullptr;
-        }
     }
 };
 

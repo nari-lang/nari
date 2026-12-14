@@ -21,7 +21,7 @@ Every program gets these globals without an import:
 | `stdlib_version` | Standard library version string |
 
 ```nari
-print(stdlib_version);   // "0.0.4"
+print(stdlib_version);   // same version string as `nari --version`
 ```
 
 Everything else needs an explicit import, for example
@@ -350,8 +350,11 @@ Information about the host platform.
 - `platform.arch` - CPU architecture (e.g. `"x86_64"`).
 - `platform.os` - Operating system (e.g. `"linux"`).
 - `platform.endianness` - `"little"` or `"big"`.
+- `platform.jit` - `true` when the JIT is compiled in and usable in this
+  process (also `false` if `NARI_DISABLE_JIT` is set, or the build used
+  `-Ddisable_jit=true`, MCU/bytecode-only targets, or Windows).
 - `platform.hostname` - The machine's hostname.
-- `platform.getenv(name)` - Read an environment variable (returns `null` if unset).
+- `platform.getenv(name)` - Read an environment variable (returns `""` if unset).
 
 ```nari
 print(platform.os + "/" + platform.arch);

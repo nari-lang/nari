@@ -151,13 +151,12 @@ static uint32_t trap_field_id(TrapId which) {
 
 // Look up a trap on the handler object, returns a function Value or none.
 // Semantically identical to reading handler[name] each call.
-static Value delegate_trap(const Value &del, TrapId which) {
-    DelegateData *d = del.get_delegate();
-    if (!d || !d->handler.is_object()) {
+static NARI_ALWAYS_INLINE Value delegate_trap_ptr(DelegateData *d, TrapId which) {
+    if (NARI_UNLIKELY(!d->handler.is_object())) {
         return Value::none();
     }
     ObjectObj *h = d->handler.get_obj_ptr();
-    if (!h->dict_mode && h->lazy_field_mask == 0) {
+    if (NARI_LIKELY(!h->dict_mode && h->lazy_field_mask == 0)) {
         if (NARI_UNLIKELY(h->shape != d->trap_shape)) {
             // (re)resolve all four trap slots against this shape
             for (int i = 0; i < 4; i++) {
@@ -200,28 +199,32 @@ Value ScriptRuntime::invoke_trap(const Value &trap, const Value &a, const Value 
 
 Value ScriptRuntime::delegate_get(const Value &del, const Value &key) {
     DelegateData *d = del.get_delegate();
-    if (!d) {
+    if (NARI_UNLIKELY(!d)) {
         return Value::none();
     }
     Value target = d->target;
-    Value trap = delegate_trap(del, TrapId::Get);
-    if (trap.is_function()) {
-        // trap(target, key)
-        return invoke_trap(trap, target, key);
+    Value trap = delegate_trap_ptr(d, TrapId::Get);
+    if (NARI_LIKELY(trap.is_function())) {
+        GcTempRoot temp_root(*this);
+        temp_root.add(&del);
+        Value args[2] = { target, key };
+        return call_function_value(trap, args, 2);
     }
     return delegate_default_get(target, key);
 }
 
 void ScriptRuntime::delegate_set(const Value &del, const Value &key, const Value &val) {
     DelegateData *d = del.get_delegate();
-    if (!d) {
+    if (NARI_UNLIKELY(!d)) {
         return;
     }
     Value target = d->target;
-    Value trap = delegate_trap(del, TrapId::Set);
-    if (trap.is_function()) {
-        // trap(target, key, value)
-        invoke_trap(trap, target, key, val);
+    Value trap = delegate_trap_ptr(d, TrapId::Set);
+    if (NARI_LIKELY(trap.is_function())) {
+        GcTempRoot temp_root(*this);
+        temp_root.add(&del);
+        Value args[3] = { target, key, val };
+        call_function_value(trap, args, 3);
         return;
     }
     delegate_default_set(target, key, val);
@@ -229,14 +232,16 @@ void ScriptRuntime::delegate_set(const Value &del, const Value &key, const Value
 
 bool ScriptRuntime::delegate_has(const Value &del, const Value &key) {
     DelegateData *d = del.get_delegate();
-    if (!d) {
+    if (NARI_UNLIKELY(!d)) {
         return false;
     }
     Value target = d->target;
-    Value trap = delegate_trap(del, TrapId::Has);
-    if (trap.is_function()) {
-        // trap(target, key) -> bool
-        return invoke_trap(trap, target, key).as_bool();
+    Value trap = delegate_trap_ptr(d, TrapId::Has);
+    if (NARI_LIKELY(trap.is_function())) {
+        GcTempRoot temp_root(*this);
+        temp_root.add(&del);
+        Value args[2] = { target, key };
+        return call_function_value(trap, args, 2).as_bool();
     }
     return delegate_default_has(target, key);
 }
@@ -247,21 +252,17 @@ Value ScriptRuntime::delegate_call(const Value &del, const std::vector<Value> &a
 
 Value ScriptRuntime::delegate_call(const Value &del, const Value *args, size_t argc) {
     DelegateData *d = del.get_delegate();
-    if (!d) {
+    if (NARI_UNLIKELY(!d)) {
         return Value::none();
     }
     Value target = d->target;
-    Value trap = delegate_trap(del, TrapId::Call);
-    if (trap.is_function()) {
+    Value trap = delegate_trap_ptr(d, TrapId::Call);
+    if (NARI_LIKELY(trap.is_function())) {
         GcTempRoot temp_root(*this);
-        temp_root.add(&target);
-        temp_root.add(&trap);
-        // The trap receives the call args as a Nari array
-        // that allocation is inherent. invoke_trap then avoids the extra {target, arr} vector.
+        temp_root.add(&del);
         Value arr = Value::make_array(args, argc);
-        temp_root.add(&arr);
-        // trap(target, argsArray)
-        return invoke_trap(trap, target, arr);
+        Value trap_args[2] = { target, arr };
+        return call_function_value(trap, trap_args, 2);
     }
     // No call trap, forward to the target if it is itself callable.
     // The span passes through unchanged, its values stay rooted at the source until the VM copies them.
@@ -279,10 +280,13 @@ Value ScriptRuntime::delegate_call(const Value &del, const Value *args, size_t a
 // Method call on a delegate: resolve the member via the get trap, then invoke the resulting callable with the given
 // args.
 Value ScriptRuntime::delegate_call_method(const Value &del, const std::string &method, std::vector<Value> args) {
-    Value callee = delegate_get(del, Value::make_string(method));
     GcTempRoot temp_root(*this);
-    temp_root.add(&callee);
+    temp_root.add(&del);
     temp_root.add_vec(&args);
+    Value key = Value::make_string(method);
+    temp_root.add(&key);
+    Value callee = delegate_get(del, key);
+    temp_root.add(&callee);
     if (callee.is_function()) {
         return call_function_value(callee, args);
     }
@@ -357,10 +361,15 @@ bool ScriptRuntime::initialize_result_template(
             cache.methods.clear();
             return false;
         }
-        cache.methods.push_back(
-            ResultMethodTmpl{ slot, fn.name, fn.jit_func_idx, fn.jit_locals_count, fn.jit_meta, fn.jit_inline_kind, fn.jit_native_kind,
-                              fn.jit_inline_imm, fn.jit_param_count, fn.jit_rest_param_index, fn.jit_js_undefined_params }
-        );
+        cache.methods.push_back(ResultMethodTmpl{ slot, fn.name, fn.jit_func_idx, fn.jit_locals_count, fn.jit_meta, fn.jit_inline_kind,
+                                                  fn.jit_native_kind, fn.jit_inline_imm, fn.jit_param_count, fn.jit_rest_param_index,
+                                                  fn.jit_js_undefined_params });
+        if (slot < 64) {
+            cache.lazy_mask_all |= uint64_t{ 1 } << slot;
+            if (cache.unwrap_returns_payload && obj->shape->name_at(slot) == "unwrap") {
+                cache.unwrap_lazy_mask = uint64_t{ 1 } << slot;
+            }
+        }
         cache.fields[slot] = Value::none();
     }
     cache.usable = found_data && !cache.methods.empty();
@@ -371,20 +380,16 @@ Value ScriptRuntime::instantiate_result_template(ResultConstructorTmpl &cache, c
     Value result = Value::make_object();
     ObjectObj *obj = result.get_obj_ptr();
     obj->shape = cache.shape;
-    obj->fields.resize(cache.fields.size());
-    std::copy(cache.fields.begin(), cache.fields.end(), obj->fields.begin());
-    obj->fields[cache.data_slot] = payload;
+    Value *dst = obj->init_fields_uninitialized(static_cast<uint32_t>(cache.fields.size()));
+    std::copy(cache.fields.begin(), cache.fields.end(), dst);
+    dst[cache.data_slot] = payload;
     obj->shape_version = cache.shape_version;
-
-    for (const ResultMethodTmpl &method : cache.methods) {
-        if (method.slot < 64) {
-            obj->lazy_field_mask |= uint64_t{ 1 } << method.slot;
-        }
-    }
-    obj->lazy_field_context = &cache;
-    obj->lazy_field_factory = &ScriptRuntime::make_result_method;
-    obj->lazy_field_invoker = &ScriptRuntime::invoke_result_method;
-    obj->lazy_payload = payload;
+    obj->lazy_field_mask = cache.lazy_mask_all;
+    ObjectExtras &ex = obj->ensure_extras();
+    ex.lazy_field_context = &cache;
+    ex.lazy_field_factory = &ScriptRuntime::make_result_method;
+    ex.lazy_field_invoker = &ScriptRuntime::invoke_result_method;
+    ex.lazy_payload = payload;
     return result;
 }
 
@@ -397,16 +402,17 @@ Value ScriptRuntime::make_result_method(void *context, const ObjectObj *obj, uin
             break;
         }
     }
-    if (!method) {
+    if (!method || !obj->extras) {
         return Value::none();
     }
-    if (!obj->lazy_captures) {
-        obj->lazy_captures = std::make_shared<std::vector<CellRef>>();
-        obj->lazy_captures->push_back(CellRef::make(obj->lazy_payload));
+    ObjectExtras &ex = *obj->extras;
+    if (!ex.lazy_captures) {
+        ex.lazy_captures = std::make_shared<std::vector<CellRef>>();
+        ex.lazy_captures->push_back(CellRef::make(ex.lazy_payload));
     }
     Value closure = Value::make_function(method->name);
     FunctionData &fn = closure.get_function();
-    fn.captures = obj->lazy_captures;
+    fn.captures = ex.lazy_captures;
     fn.cache_jit_captures();
     fn.jit_func_idx = method->jit_func_idx;
     fn.jit_locals_count = method->jit_locals_count;
@@ -426,8 +432,8 @@ bool ScriptRuntime::invoke_result_method(void *context, const ObjectObj *obj, ui
         return false;
     }
     const auto *cache = static_cast<const ResultConstructorTmpl *>(context);
-    if (cache->unwrap_returns_payload && slot < cache->shape->field_ids.size() && cache->shape->name_at(slot) == "unwrap") {
-        result = obj->lazy_payload;
+    if (cache->unwrap_returns_payload && obj->extras && slot < cache->shape->field_ids.size() && cache->shape->name_at(slot) == "unwrap") {
+        result = obj->extras->lazy_payload;
         return true;
     }
     return false;
@@ -438,10 +444,6 @@ bool ScriptRuntime::invoke_result_method(void *context, const ObjectObj *obj, ui
 //  flags, external roots, async roots, builtin roots, and static class fields.
 std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
     std::vector<const Value *> roots;
-
-    for (const auto &[key, val] : globals) {
-        roots.push_back(&val);
-    }
 
     for (const auto *cache : { &ok_template, &err_template }) {
         if (cache->initialized) {
@@ -454,22 +456,13 @@ std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
     roots.push_back(&standard_ok_constructor);
     roots.push_back(&standard_err_constructor);
 
-    for (const auto &[mod, vars] : module_local_vars) {
-        for (const auto &[key, val] : vars) {
-            roots.push_back(&val);
-        }
-    }
-
     // an armed interval owns its callback; set_timeout uses async_root_set instead
     for (const auto &[id, interval] : active_intervals) {
         roots.push_back(&interval.callback);
     }
 
-    if (!flags.return_value.is_none()) {
-        roots.push_back(&flags.return_value);
-    }
-    if (!flags.throw_value.is_none()) {
-        roots.push_back(&flags.throw_value);
+    if (!pending_throw_value.is_none()) {
+        roots.push_back(&pending_throw_value);
     }
 
     if (external_gc_roots_provider) {
@@ -538,70 +531,4 @@ void ScriptRuntime::collect_garbage() {
                                             "Tracked objects: " + std::to_string(gc.get_tracked_count())
         );
     }
-}
-
-// recursively collect all fields from a class and its parents
-static void collect_all_fields(const nari::ClassDecl *class_decl, std::vector<const nari::ClassField *> &all_fields) {
-    if (!class_decl) {
-        return;
-    }
-
-    // collect parent fields
-    if (!class_decl->parent_name.empty()) {
-        const nari::ClassDecl *parent = Parser::get_registered_class(class_decl->parent_name);
-        if (parent) {
-            collect_all_fields(parent, all_fields);
-        }
-    }
-
-    // then add this class's fields (skip static)
-    for (const auto &field : class_decl->fields) {
-        if (!field.is_static) {
-            all_fields.push_back(&field);
-        }
-    }
-}
-
-// find method in class hierarchy, nullptr if not found.
-static const nari::ClassMethod *find_method_in_hierarchy(const nari::ClassDecl *class_decl, const std::string &method_name) {
-    if (!class_decl) {
-        return nullptr;
-    }
-
-    for (const auto &m : class_decl->methods) {
-        if (m.name == method_name) {
-            return &m;
-        }
-    }
-
-    if (!class_decl->parent_name.empty()) {
-        const nari::ClassDecl *parent = Parser::get_registered_class(class_decl->parent_name);
-        if (parent) {
-            return find_method_in_hierarchy(parent, method_name);
-        }
-    }
-
-    return nullptr;
-}
-
-// find field declarations in class hierarchy, again, nullptr if not found.
-static const nari::ClassField *find_field_in_hierarchy(const nari::ClassDecl *class_decl, const std::string &field_name) {
-    if (!class_decl) {
-        return nullptr;
-    }
-
-    for (const auto &field : class_decl->fields) {
-        if (field.name == field_name) {
-            return &field;
-        }
-    }
-
-    if (!class_decl->parent_name.empty()) {
-        const nari::ClassDecl *parent = Parser::get_registered_class(class_decl->parent_name);
-        if (parent) {
-            return find_field_in_hierarchy(parent, field_name);
-        }
-    }
-
-    return nullptr;
 }

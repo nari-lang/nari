@@ -21,7 +21,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _MSC_VER
 #include <corecrt_io.h>
+#else
+#include <io.h>
+#endif
 #include <versionhelpers.h>
 #include <windows.h>
 #else
@@ -42,16 +46,25 @@ static bool is_identifier_continue(char c) {
     return std::isalnum(byte) || c == '_' || byte >= 0x80;
 }
 
-// count unmatched open-braces/parens so we know whether the user has finished their statement yet
+// count unmatched open-braces/parens/brackets/block-comments so we know whether the user has finished their statement yet
 static int count_unmatched(const std::string &s) {
-    int braces = 0, parens = 0;
+    int braces = 0, parens = 0, brackets = 0;
     bool in_str = false;
+    bool in_block_comment = false;
     bool in_tmpl = false; // inside backtick template literal
     int tmpl_depth = 0;   // brace depth inside template {...}
     char str_ch = 0;
 
     for (size_t i = 0; i < s.size(); ++i) {
         char c = s[i];
+
+        if (in_block_comment) {
+            if (c == '*' && i + 1 < s.size() && s[i + 1] == '/') {
+                in_block_comment = false;
+                ++i;
+            }
+            continue;
+        }
 
         if (in_tmpl) {
             if (c == '\\') {
@@ -90,9 +103,18 @@ static int count_unmatched(const std::string &s) {
             continue;
         }
 
-        // Single-line comment - everything after is not code
+        // Single-line comment - skip to next newline
         if (c == '/' && i + 1 < s.size() && s[i + 1] == '/') {
-            break;
+            while (i < s.size() && s[i] != '\n') {
+                ++i;
+            }
+            continue;
+        }
+        // Block comment /* ... */
+        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+            in_block_comment = true;
+            ++i;
+            continue;
         }
 
         if (c == '`') {
@@ -116,9 +138,15 @@ static int count_unmatched(const std::string &s) {
             if (--parens < 0) {
                 parens = 0;
             }
+        } else if (c == '[') {
+            ++brackets;
+        } else if (c == ']') {
+            if (--brackets < 0) {
+                brackets = 0;
+            }
         }
     }
-    return braces + parens;
+    return braces + parens + brackets + (in_block_comment ? 1 : 0);
 }
 
 // returns true if the first non-whitespace token suggests a declaration or assignment that should be accumulated
@@ -163,8 +191,12 @@ static bool looks_like_assignment(const std::string &src) {
             ++i;
             continue;
         }
-        // Compound assignment: +=  -=  *=  /=  %=
-        if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%') && i + 1 < src.size() && src[i + 1] == '=') {
+        // Compound assignment: +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=
+        if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^') && i + 1 < src.size() &&
+            src[i + 1] == '=') {
+            return true;
+        }
+        if ((c == '<' || c == '>') && i + 2 < src.size() && src[i + 1] == c && src[i + 2] == '=') {
             return true;
         }
         // Plain assignment '=' but NOT ==, !=, <=, >=
@@ -206,8 +238,8 @@ static bool should_accumulate(const std::string &src) {
         return true;
     };
 
-    return sw("func ") || sw("func(") || sw("async func ") || sw("class ") || sw("type ") || sw("enum ") || sw("let ") || sw("global ") ||
-           sw("import ") || looks_like_assignment(src);
+    return sw("func ") || sw("func(") || sw("async func ") || sw("class ") || sw("type ") || sw("union ") || sw("enum ") || sw("let ") ||
+           sw("const ") || sw("global ") || sw("import ") || looks_like_assignment(src);
 }
 
 // trim trailing whitespace (without touching \n in the middle of the string).
@@ -409,9 +441,9 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
 
     replxx::Replxx::colors_t byte_colors(ctx.size(), Color::DEFAULT);
 
-    static constexpr const char *KEYWORDS[] = { "func", "async",  "let",   "global",   "return", "if",   "else",
-                                                "for",  "while",  "in",     "break", "continue", "class",  "type", "enum",
-                                                "new",  "import", "export", "true",  "false",    "not" };
+    static constexpr const char *KEYWORDS[] = { "func", "async", "let",    "global", "return",   "if",    "else",
+                                                "for",  "while", "in",     "break",  "continue", "class", "type",
+                                                "enum", "new",   "import", "export", "true",     "false", "not" };
 
     size_t i = 0;
     while (i < ctx.size()) {

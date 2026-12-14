@@ -95,17 +95,22 @@ bool VM::execute_instruction() {
         if (NARI_UNLIKELY(Runtime::g_shutdown_requested.load())) {
             return false;
         }
+        if (NARI_UNLIKELY(frames.empty())) {
+            return false;
+        }
+        FunctionMeta *const cur_fn = current_function();
+        uint8_t *const insn_base_ptr = ip();
+        uint8_t *const code_data_ptr = cur_fn->code.data();
+        const size_t insn_pc = static_cast<size_t>((insn_base_ptr - code_data_ptr));
+        if (NARI_UNLIKELY(insn_pc >= cur_fn->code.size())) {
+            return false;
+        }
         if (GarbageCollector::instance().should_collect()) {
             // collect only when the GC has flagged that enough has been allocated.
             // at an instruction boundary the operand stack is at a clean height
             gc_collect_roots();
         }
 #ifndef DISABLE_JIT
-        // save pointer to start of instruction (before any reads) and its PC offset.
-        uint8_t *const insn_base_ptr = ip();
-        uint8_t *const code_data_ptr = current_function()->code.data();
-        const size_t insn_pc = static_cast<size_t>((insn_base_ptr - code_data_ptr));
-
         // flip from pending -> active if the target PC has been reached.
         if (trace_recorder.pending_record && insn_pc == trace_recorder.target_pc) {
             trace_recorder.pending_record = false;
@@ -114,9 +119,10 @@ bool VM::execute_instruction() {
             trace_recorder.steps.clear();
         }
         const bool trace_was_recording = trace_recorder.recording;
-        const uint32_t trace_func_idx = trace_was_recording ? current_function()->self_idx : 0;
+        const uint32_t trace_func_idx = trace_was_recording ? cur_fn->self_idx : 0;
 #endif
 
+#ifndef NARI_BYTECODE_ONLY
         // Debugger hook
         {
             auto &debug_controller = dbg::DebugController::instance();
@@ -141,6 +147,7 @@ bool VM::execute_instruction() {
                 }
             }
         }
+#endif
 
         OpCode op = static_cast<OpCode>(read_byte());
 
@@ -249,9 +256,11 @@ bool VM::execute_instruction() {
             case OpCode::OP_MODULE_ENTRY: {
                 size_t marker_pc = static_cast<size_t>(ip() - current_function()->code.data() - 1);
                 uint16_t name_idx = read_short();
+#ifndef NARI_BYTECODE_ONLY
                 if (NARI_UNLIKELY(gdb_nari_active)) {
                     gdb_nari_note_module(*this, chunk->strings[name_idx], marker_pc);
                 }
+#endif
                 break;
             }
             case OpCode::OP_LOAD_TRUE:
@@ -356,6 +365,7 @@ bool VM::execute_instruction() {
                 }
                 Value &slot = *slot_ptr;
                 if (slot.is_mutable_heap_string()) {
+                    static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
                     std::string &dst = slot.get_string();
                     if (rhs.is_sso()) {
                         uint8_t len = rhs.sso_len();
@@ -397,6 +407,7 @@ bool VM::execute_instruction() {
                 // if the same variable is also the right-hand side.
                 Value &slot = globals[name];
                 if (slot.is_mutable_heap_string()) {
+                    static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
                     std::string &dst = slot.get_string();
                     if (rhs.is_sso()) {
                         uint8_t len = rhs.sso_len();
@@ -465,8 +476,8 @@ bool VM::execute_instruction() {
                 Value &a = peek(0);
                 int64_t av = value_as_int_safe(a);
                 // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
-                // would be UB on int64_t. Matches the JIT inline path.
-                a.set_int(av << (val & 63));
+                // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
+                a.set_int(static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)));
                 break;
             }
 
@@ -674,12 +685,10 @@ bool VM::execute_instruction() {
                                               : func_ref.is_array()  ? "array"
                                               : func_ref.is_object() ? "object"
                                                                      : "other";
-                    runtime_panic(
-                        Value::make_string(
-                            "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " +
-                            func_ref.to_string() + ")"
-                        )
-                    );
+                    runtime_panic(Value::make_string(
+                        "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " +
+                        func_ref.to_string() + ")"
+                    ));
                     return false;
                 }
 
@@ -756,6 +765,9 @@ bool VM::execute_instruction() {
                 size_t locals_needed = func->var_names.size();
                 size_t param_count = func->param_count;
 
+                // Close any open upvalues for this frame before overwriting slots.
+                frame.close_upvalues_from(0);
+
                 // The N new argument values are on the top of the stack.
                 // Read them into a local buffer before modifying any slot.
                 size_t args_start = stack.size() - argc;
@@ -779,8 +791,13 @@ bool VM::execute_instruction() {
                 for (int i = 0; i < argc && static_cast<size_t>(i) < param_count; i++) {
                     stack[slot_base + i] = std::move(new_args[i]);
                 }
-                // reset any params not passed to none
+                // reset any params not passed to none (or js_undefined when js_undefined_params)
+                const Value omitted_param = func->js_undefined_params ? js_undefined_value : Value::none();
                 for (size_t i = argc; i < param_count; i++) {
+                    stack[slot_base + i] = omitted_param;
+                }
+                // reset non-parameter locals to none
+                for (size_t i = param_count; i < locals_needed; i++) {
                     stack[slot_base + i] = Value::none();
                 }
 
@@ -1020,11 +1037,27 @@ bool VM::execute_instruction() {
                 for (auto &a : args) {
                     VM::push(a);
                 }
-                uint8_t argc = static_cast<uint8_t>(args.size());
+                size_t argc = args.size();
                 // Now replicate OP_CALL logic
                 size_t args_base = stack.size() - argc;
                 const Value &func_ref = stack[args_base - 1];
                 if (!func_ref.is_function()) {
+                    if (func_ref.is_string()) {
+                        std::string class_name = func_ref.get_string();
+                        if (Parser::get_registered_class(class_name)) {
+                            std::vector<Value> ctor_args(stack.begin() + args_base, stack.begin() + args_base + argc);
+                            stack.resize(args_base - 1);
+                            VM::push(instantiate_class(class_name, std::move(ctor_args)));
+                            break;
+                        }
+                    }
+                    if (func_ref.is_delegate()) {
+                        Value del = stack[args_base - 1];
+                        Value result = runtime->delegate_call(del, stack.data() + args_base, argc);
+                        stack.resize(args_base - 1);
+                        VM::push(std::move(result));
+                        break;
+                    }
                     runtime_panic(
                         Value::make_string("called a non-function value with spread arguments: '" + chunk->strings[callee_label_idx] + "'")
                     );
@@ -1053,7 +1086,7 @@ bool VM::execute_instruction() {
                 std::vector<Value> arg_vec;
                 Value *args_ptr;
                 if (argc <= 16) {
-                    for (int i = 0; i < argc; i++) {
+                    for (size_t i = 0; i < argc; i++) {
                         arg_buf[i] = std::move(stack[args_base + i]);
                     }
                     args_ptr = arg_buf;
@@ -1102,7 +1135,8 @@ bool VM::execute_instruction() {
                 // Coerce whole-number floats to int for indexing (e.g. "1" - 1 == 0.0)
                 if (index.is_float()) {
                     double f = index.get_float();
-                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
+                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f) && f >= static_cast<double>(Value::INT48_MIN) &&
+                        f <= static_cast<double>(Value::INT48_MAX)) {
                         index = Value::make_int(static_cast<int64_t>(f));
                     }
                 }
@@ -1189,7 +1223,8 @@ bool VM::execute_instruction() {
                 // coerce whole-number floats to int for indexing
                 if (index.is_float()) {
                     double f = index.get_float();
-                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
+                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f) && f >= static_cast<double>(Value::INT48_MIN) &&
+                        f <= static_cast<double>(Value::INT48_MAX)) {
                         index = Value::make_int(static_cast<int64_t>(f));
                     }
                 }
@@ -1351,25 +1386,9 @@ bool VM::execute_instruction() {
                                 return false;
                             }
                             if (handle->state == HandleData::Failed) {
-                                // throw the error
-                                VM::push(handle->error);
-                                // use throw to propagate
-                                Value error = pop();
-                                if (!try_stack.empty()) {
-                                    TryHandler th = try_stack.back();
-                                    try_stack.pop_back();
-                                    while (frames.size() > th.frame_depth) {
-                                        size_t sb = current_frame().slot_base;
-                                        frames.pop_back();
-                                        if (!frames.empty()) {
-                                            stack.resize(sb);
-                                        }
-                                    }
-                                    stack.resize(th.stack_depth);
-                                    VM::push(error);
-                                    ip() = current_function()->code.data() + th.catch_ip;
-                                } else {
-                                    fprintf(stderr, "panic: %s\n", error.to_string().c_str());
+                                Value error = handle->error;
+                                if (!dispatch_throw(error)) {
+                                    return false;
                                 }
                             } else {
                                 VM::push(handle->result);
@@ -1513,15 +1532,21 @@ bool VM::execute_instruction() {
                 } else if (obj.is_class_instance()) {
                     const std::string &name = chunk->strings[name_idx];
                     auto instance = obj.get_class_instance();
+                    if (instance->layout && instance->layout->private_fields.count(name) && current_class_name != instance->class_name) {
+                        bytecode_runtime_fatal("Cannot access private field '" + name + "' of class '" + instance->class_name + "'!", "");
+                        has_error = true;
+                        return false;
+                    }
                     Value *fv = instance->get_field(name);
                     if (fv) {
-                        *fv = std::move(val);
+                        *fv = val;
                     }
                 } else if (obj.is_function()) {
                     obj.get_function().set_property(chunk->strings[name_idx], val);
                 } else if (obj.is_string()) {
                     std::string cname = obj.get_string();
-                    if (Parser::get_registered_class(cname)) {
+                    if (const nari::ClassDecl *class_decl = Parser::get_registered_class(cname)) {
+                        ensure_static_fields_inited(cname, class_decl);
                         const std::string &name = chunk->strings[name_idx];
                         std::string key = cname + "." + name;
                         Parser::get_static_fields()[key] = val;
@@ -1701,13 +1726,17 @@ bool VM::execute_instruction() {
                     }
                     return false;
                 }
+                const size_t throwing_depth = frames.size();
                 bool caught = dispatch_throw(error);
-                // Inside a JIT-compiled function call, returning normally from execute_instruction()
-                // would resume the JIT caller's baked native code
-                //
-                // longjmp skips dtors, explicitly cleanup
                 error = Value::none();
-                if (jit_call_depth > 0 && this->overflow_jmp) {
+                // Only unwind the JIT caller when the handler is not in the
+                // throwing frame: a catch inside this interpreted callee has
+                // already set ip() to its handler, so keep interpreting.
+                // A handler in a caller frame (frames unwound below
+                // throwing_depth) or no handler still needs the longjmp,
+                // since resuming baked JIT native code would skip the catch.
+                const bool caught_in_same_frame = caught && frames.size() >= throwing_depth;
+                if (!caught_in_same_frame && jit_call_depth > 0 && this->overflow_jmp) {
                     std::longjmp(*this->overflow_jmp, caught ? 2 : 1);
                 }
                 if (!caught) {
@@ -1807,7 +1836,10 @@ bool VM::execute_instruction() {
                 uint16_t finally_offset = read_short();
                 TryHandler handler;
                 size_t current_pos = ip() - current_function()->code.data();
-                handler.catch_ip = current_pos - 2 + static_cast<int16_t>(catch_offset);
+                // Both offsets are relative to the end of this 5-byte
+                // instruction (matching BytecodeVerifier's
+                // jump_target_after_operand(operand_pc, 4, rel)).
+                handler.catch_ip = current_pos + static_cast<int16_t>(catch_offset);
                 handler.finally_ip = current_pos + static_cast<int16_t>(finally_offset);
                 handler.stack_depth = stack.size();
                 handler.frame_depth = frames.size();
@@ -1852,10 +1884,10 @@ bool VM::execute_instruction() {
             }
 
             case OpCode::OP_LOAD_THIS: {
-                if (current_instance) {
-                    VM::push(Value::from_class_instance(current_instance));
-                } else if (!current_frame().receiver.is_none()) {
+                if (!current_frame().receiver.is_none()) {
                     VM::push(current_frame().receiver);
+                } else if (current_instance) {
+                    VM::push(Value::from_class_instance(current_instance));
                 } else {
                     VM::push(Value::none());
                 }
@@ -1876,6 +1908,11 @@ bool VM::execute_instruction() {
                 Value &obj_ref = stack[obj_idx]; // peek without popping
 
                 if (obj_ref.is_class_instance()) {
+                    // Populate the polymorphic class-method IC during interpreter warmup so
+                    // subsequent method-JIT compilation can inline observed leaf methods.
+                    uint32_t ic_fidx = UINT32_MAX;
+                    bool ic_priv = false;
+                    (void)resolve_class_method_ic(obj_ref.get_class_instance(), name_idx, ic_fidx, ic_priv);
                     // class instance: needs args as a vector for the AST-based dispatch.
                     std::vector<Value> args(stack.begin() + args_base, stack.end());
                     Value obj = std::move(stack[obj_idx]);
@@ -1899,7 +1936,7 @@ bool VM::execute_instruction() {
                                 break;
                             }
                         }
-                        if (found && found->body) {
+                        if (found) {
                             std::vector<Value> args(stack.begin() + args_base, stack.end());
                             stack.resize(obj_idx);
                             // static methods have no 'this'; current_class_name still scopes
@@ -1928,11 +1965,18 @@ bool VM::execute_instruction() {
                             Value func = sit->second;
                             stack.resize(obj_idx);
                             const auto &fn = func.get_function();
-                            auto fit = func_indices.find(fn.name);
-                            if (fit != func_indices.end()) {
-                                call_user_function(fit->second, args);
+                            auto bit = builtins.find(fn.name);
+                            if (bit != builtins.end()) {
+                                if (!push_builtin_result(call_builtin(fn.name, args.data(), args.size()))) {
+                                    return false;
+                                }
                             } else {
-                                VM::push(Value::none());
+                                auto fit = func_indices.find(fn.name);
+                                if (fit != func_indices.end()) {
+                                    call_user_function(fit->second, args, nullptr, fn.captures);
+                                } else {
+                                    VM::push(Value::none());
+                                }
                             }
                             break;
                         }
@@ -2087,7 +2131,7 @@ bool VM::execute_instruction() {
         }
 #endif
 
-        if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
+        if (NARI_UNLIKELY(has_error || Runtime::g_runtime_error_occurred.load())) {
             // Native runtime failures are already diagnosed at their source.
             has_error = true;
             return false;
@@ -2122,15 +2166,20 @@ bool VM::run(Chunk *compiled_chunk) {
         return call_function_value_sync(func_val, args, receiver);
     };
     // span form used by the hot delegate-trap path (no vector<Value> creation)
-    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc,
-                                                     const Value *receiver) -> Value {
-        return call_function_value_span(func_val, args, argc, receiver);
+    runtime->fast_call_vm_ctx = this;
+    runtime->fast_call_function_value_span = [](void *ctx, const Value &func_val, const Value *args, size_t argc,
+                                                const Value *receiver) -> Value {
+        return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
     };
+    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc, const Value *receiver
+                                                 ) -> Value { return call_function_value_span(func_val, args, argc, receiver); };
     runtime->external_catch_function_value = [&](const Value &func_val) -> Value { return call_function_value_catching(func_val); };
     runtime->external_global_lookup = [&](const std::string &name) -> Value { return get_global(name); };
+#ifndef NARI_BYTECODE_ONLY
     runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value {
         return eval_compile_run(funcs, entry_name);
     };
+#endif
 
     // Property and method opcodes can run during __stdlib_init__, so their
     // per-string-table caches must exist before entering that function.
@@ -2188,14 +2237,22 @@ bool VM::run(Chunk *compiled_chunk) {
     std::jmp_buf overflow_jmp_buf;
     overflow_jmp = &overflow_jmp_buf;
     {
+        const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
         int jmp_val = setjmp(overflow_jmp_buf);
         if (jmp_val != 0) {
             // longjmp skipped any decrement of jit_call_depth on the unwound C++ frames, reset it before continuing
             jit_call_depth = 0;
+            set_jit_captures_raw(nullptr);
+            // longjmp also skipped TempRootScope/GcTempRoot destructors.
+            restore_gc_roots(saved_gc_roots);
         }
         if (jmp_val == 1) {
             overflow_jmp = nullptr;
             return false;
+        }
+        if (jmp_val == 3) {
+            overflow_jmp = nullptr;
+            return true;
         }
         // jmp_val == 0 (first entry) or 2
     }
@@ -2228,9 +2285,12 @@ bool VM::run(Chunk *compiled_chunk) {
             std::jmp_buf start_jmp;
             overflow_jmp = &start_jmp;
             bool start_called = false;
+            const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
             int start_jmp_val = setjmp(start_jmp);
             if (start_jmp_val != 0) {
                 jit_call_depth = 0;
+                set_jit_captures_raw(nullptr);
+                restore_gc_roots(saved_gc_roots);
             }
             if (start_jmp_val == 1) {
                 overflow_jmp = nullptr;

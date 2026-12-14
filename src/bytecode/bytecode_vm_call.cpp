@@ -9,6 +9,7 @@
 #ifndef DISABLE_JIT
 #include "jit_helpers.h"
 #include "jit_tls.h"
+#include "runtime/session.h"
 #include "trace_jit.h"
 #endif
 #include <algorithm>
@@ -49,8 +50,65 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
         func_idx = it->second;
     }
 
-    size_t saved_frame_depth = frames.size();
-    size_t saved_stack_size = stack.size();
+    CallFrame *saved_frame_end = frames.storage_end;
+    Value *saved_stack_end = stack.storage_end;
+
+#ifndef DISABLE_JIT
+    // Fast path for non-closure, non-rest JIT-compiled callbacks/traps (e.g. proxy/delegate traps):
+    // skips TempRootScope, std::vector arg staging, frames.size() division, and resolve_jit_method lookup.
+    FunctionMeta *fast_func = &chunk->functions[func_idx];
+    auto fast_compiled = fast_func->jit_entry;
+    if (NARI_UNLIKELY(fast_compiled == nullptr) && jit_session) {
+        fast_compiled = jit_session->method_entry(func_idx);
+        if (fast_compiled != nullptr) {
+            fast_func->jit_entry = fast_compiled;
+        }
+    }
+    if (NARI_LIKELY(
+            fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver &&
+            !gdb_nari_active && ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH
+        )) {
+        const size_t locals_needed = fast_func->var_names.size();
+        if (NARI_LIKELY(saved_stack_end + locals_needed <= stack.storage_capacity)) {
+            Value *dst = saved_stack_end;
+            const size_t param_count = fast_func->param_count;
+            const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
+            for (size_t i = 0; i < arg_fill; i++) {
+                dst[i] = args[i];
+            }
+            if (arg_fill < locals_needed) {
+                const Value missing_arg = fast_func->js_undefined_params ? js_undefined_value : Value::none();
+                for (size_t i = arg_fill; i < locals_needed; i++) {
+                    dst[i] = i < param_count ? missing_arg : Value::none();
+                }
+            }
+            stack.storage_end = dst + locals_needed;
+            push_jit_frame(fast_func, static_cast<size_t>(saved_stack_end - stack.storage_begin), Value::none());
+            auto *prev_captures = jit_captures_raw;
+            jit_captures_raw = nullptr;
+            jit_call_depth++;
+            fast_compiled(this);
+            jit_call_depth--;
+            jit_captures_raw = prev_captures;
+            if (NARI_UNLIKELY(frames.storage_end > saved_frame_end)) {
+                while (frames.storage_end > saved_frame_end) {
+                    if (!execute_instruction()) {
+                        break;
+                    }
+                }
+            }
+            return (stack.storage_end > saved_stack_end) ? *--stack.storage_end : Value::none();
+        }
+    }
+#endif
+    size_t saved_frame_depth = static_cast<size_t>(saved_frame_end - frames.storage_begin);
+    size_t saved_stack_size = static_cast<size_t>(saved_stack_end - stack.storage_begin);
+
+    TempRootScope root_scope(*this);
+    root_scope.add(&func_val);
+    if (receiver) {
+        root_scope.add(receiver);
+    }
 
     // Pass the closure's captures so the frame owns them before the body runs.
     call_user_function_span(func_idx, args, argc, fn.captures, receiver);
@@ -73,6 +131,50 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
 Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t argc, const Value *receiver) {
     size_t saved_frame_depth = frames.size();
     size_t saved_stack_size = stack.size();
+
+#ifndef DISABLE_JIT
+    FunctionMeta *fast_func = &chunk->functions[func_idx];
+    auto fast_compiled = fast_func->jit_entry;
+    if (NARI_LIKELY(
+            fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 &&
+            saved_frame_depth < MAX_CALL_DEPTH
+        )) {
+        const size_t locals_needed = fast_func->var_names.size();
+        if (NARI_LIKELY(saved_stack_size + locals_needed <= stack.capacity())) {
+            Value *dst = stack.storage_end;
+            const size_t param_count = fast_func->param_count;
+            const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
+            for (size_t i = 0; i < arg_fill; i++) {
+                dst[i] = args[i];
+            }
+            if (arg_fill < locals_needed) {
+                const Value missing_arg = fast_func->js_undefined_params ? js_undefined_value : Value::none();
+                for (size_t i = arg_fill; i < locals_needed; i++) {
+                    dst[i] = i < param_count ? missing_arg : Value::none();
+                }
+            }
+            stack.storage_end = dst + locals_needed;
+            CallFrame &frame = push_jit_frame(fast_func, saved_stack_size, Value::none());
+            if (receiver) {
+                frame.receiver = *receiver;
+            }
+            auto *prev_captures = jit_captures_raw;
+            jit_captures_raw = nullptr;
+            jit_call_depth++;
+            fast_compiled(this);
+            jit_call_depth--;
+            jit_captures_raw = prev_captures;
+            if (NARI_UNLIKELY(frames.size() > saved_frame_depth)) {
+                while (frames.size() > saved_frame_depth) {
+                    if (!execute_instruction()) {
+                        break;
+                    }
+                }
+            }
+            return stack.size() > saved_stack_size ? pop() : Value::none();
+        }
+    }
+#endif
 
     // NOTE: a JIT-compiled callee runs inline and never pushes a frame, so the drain loop
     // below is naturally skipped in that case -- same contract as call_function_value_span.
@@ -102,11 +204,18 @@ bool VM::capture_native_throw(Value error) {
     return true;
 }
 
-Value VM::call_function_value_catching(const Value &func_val) {
+Value VM::call_function_value_catching(const Value &func_val, const Value *args, size_t argc, const Value *receiver) {
     const size_t saved_frame_depth = frames.size();
     const size_t saved_stack_size = stack.size();
     const size_t saved_try_depth = try_stack.size();
+    const uint32_t saved_jit_call_depth = jit_call_depth;
+    auto *saved_jit_captures_raw = jit_captures_raw;
     std::jmp_buf *saved_overflow_jmp = overflow_jmp;
+    // A longjmp out of the callee (e.g. OP_THROW to this __nari_catch
+    // boundary) skips TempRootScope/GcTempRoot destructors in the unwound
+    // frames; restore the heights saved here so no dangling stack
+    // addresses stay in the GC root vectors.
+    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
 
     native_catch_stack.emplace_back();
     std::jmp_buf catch_jmp;
@@ -115,10 +224,13 @@ Value VM::call_function_value_catching(const Value &func_val) {
 
     Value result = Value::none();
     if (jump_value == 0) {
-        result = call_function_value_span(func_val, nullptr, 0);
+        result = call_function_value_span(func_val, args, argc, receiver);
     }
 
     overflow_jmp = saved_overflow_jmp;
+    restore_gc_roots(saved_gc_roots);
+    jit_call_depth = saved_jit_call_depth;
+    set_jit_captures_raw(saved_jit_captures_raw);
     while (frames.size() > saved_frame_depth) {
         frames.pop_back();
     }
@@ -140,6 +252,12 @@ Value VM::call_function_value_catching(const Value &func_val) {
 
     NativeCatchBoundary boundary = std::move(native_catch_stack.back());
     native_catch_stack.pop_back();
+    // Fatal runtime errors (latched flag / has_error, no script throw
+    // captured) must not be reported as Ok(null): propagate them.
+    if (!boundary.caught && (has_error || Runtime::g_runtime_error_occurred.load())) {
+        has_error = true;
+        return Value::none();
+    }
     has_error = false;
     if (boundary.caught) {
         ScriptRuntime::GcTempRoot root(*runtime);
@@ -229,7 +347,8 @@ bool VM::dispatch_throw(Value error) {
     // flush any remaining stale handlers so they cannot cause issues for a top level panic
     try_stack.clear();
 
-    fprintf(stderr, "panic: %s\n", error.to_string().c_str());
+    last_runtime_error = error.to_string();
+    fprintf(stderr, "panic: %s\n", last_runtime_error.c_str());
     for (const auto &entry : trace) {
         fprintf(stderr, "%s\n", entry.c_str());
     }
@@ -245,6 +364,14 @@ void VM::runtime_panic(Value error) {
 
 void VM::poll_io() {
     runtime->process_completed_io();
+}
+
+void VM::tick_event_loop() {
+    if (!runtime || has_error) {
+        return;
+    }
+    runtime->process_completed_io();
+    runtime->fire_due_intervals();
 }
 
 void VM::register_chunk_functions(size_t from) {
@@ -312,6 +439,11 @@ void VM::register_chunk_functions(size_t from) {
 
 // Backs the eval() builtin: compile into the live chunk, register the new names so
 // calls (and later evals) resolve them, run any eval'd module top-levels, then the entry.
+#ifdef NARI_BYTECODE_ONLY
+Value VM::eval_compile_run(const FuncList &, const std::string &) {
+    return Value::none();
+}
+#else
 Value VM::eval_compile_run(const FuncList &funcs, const std::string &entry_name) {
     if (!chunk) {
         return Value::none();
@@ -322,15 +454,21 @@ Value VM::eval_compile_run(const FuncList &funcs, const std::string &entry_name)
         return Value::none();
     }
     register_chunk_functions(first_new);
+    chunk->const_string_cache.resize(chunk->strings.size(), Value::none());
+    rebuild_global_cache();
 
     for (uint32_t idx : added.toplevel_idxs) {
         call_class_function_sync(idx, nullptr, 0, nullptr);
+    }
+    if (!added.toplevel_idxs.empty()) {
+        rebuild_global_cache();
     }
     if (added.entry_idx == UINT32_MAX) {
         return Value::none(); // declarations only
     }
     return call_class_function_sync(added.entry_idx, nullptr, 0, nullptr);
 }
+#endif
 
 } // namespace bytecode
 } // namespace nari

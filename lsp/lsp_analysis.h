@@ -69,4 +69,5 @@ std::string extract_doc_comment(const std::string &text, int sym_line_1based);
 std::string receiver_at(const std::string &text, int line0, int word_start);
 std::string import_string_at(const std::string &text, int line0, int col0, int &out_start, int &out_end);
 std::string path_to_uri(const std::filesystem::path &p);
+std::string uri_to_path(const std::string &uri);
 std::filesystem::path lsp_std_module_file(const std::string &name);

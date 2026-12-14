@@ -439,56 +439,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
             method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
             method.is_constructor = true;
 
-            // parse parameters
-            if (!expect(TokenKind::TK_LPAREN, "'(' for constructor parameters")) {
-                return {};
-            }
-            if (peek().kind != TokenKind::TK_RPAREN) {
-                while (true) {
-                    bool is_rest = false;
-                    if (peek().kind == TokenKind::TK_ELLIPSIS) {
-                        is_rest = true;
-                        next();
-                    }
-                    if (peek().kind != TokenKind::TK_IDENT) {
-                        error_and_exit("Expected parameter name");
-                        return {};
-                    }
-                    std::string param_name = next().text;
-
-                    std::unique_ptr<nari::TypeAnnotation> param_type = nullptr;
-                    if (peek().kind == TokenKind::TK_COLON) {
-                        next(); // consume ':'
-                        param_type = parse_type_annotation();
-                        if (recover_failed_) {
-                            return {};
-                        }
-                    }
-
-                    ExprPtr default_value = nullptr;
-                    if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                        next();
-                        default_value = parse_expression();
-                        if (recover_failed_) {
-                            return {};
-                        }
-                    }
-                    method.params.emplace_back(param_name, std::move(default_value), is_rest, std::move(param_type));
-
-                    if (is_rest && peek().kind == TokenKind::TK_COMMA) {
-                        error_and_exit("Rest parameter must be last");
-                        return {};
-                    } else if (peek().kind == TokenKind::TK_COMMA) {
-                        next();
-                    } else if (peek().kind == TokenKind::TK_RPAREN) {
-                        break;
-                    } else {
-                        error_and_exit("Expected ',' or ')' in constructor parameters");
-                        return {};
-                    }
-                }
-            }
-            if (!expect(TokenKind::TK_RPAREN, "')' after constructor parameters")) {
+            if (!parse_parameter_list(method.params, "'(' for constructor parameters", "')' after constructor parameters")) {
                 return {};
             }
 
@@ -513,56 +464,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
             method.col = methodTok.col;
             method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
 
-            // parse parameters
-            if (!expect(TokenKind::TK_LPAREN, "'(' for method parameters")) {
-                return {};
-            }
-            if (peek().kind != TokenKind::TK_RPAREN) {
-                while (true) {
-                    bool is_rest = false;
-                    if (peek().kind == TokenKind::TK_ELLIPSIS) {
-                        is_rest = true;
-                        next();
-                    }
-                    if (peek().kind != TokenKind::TK_IDENT) {
-                        error_and_exit("Expected parameter name");
-                        return {};
-                    }
-                    std::string param_name = next().text;
-
-                    std::unique_ptr<nari::TypeAnnotation> param_type = nullptr;
-                    if (peek().kind == TokenKind::TK_COLON) {
-                        next(); // consume ':'
-                        param_type = parse_type_annotation();
-                        if (recover_failed_) {
-                            return {};
-                        }
-                    }
-
-                    ExprPtr default_value = nullptr;
-                    if (!is_rest && peek().kind == TokenKind::TK_EQUAL) {
-                        next();
-                        default_value = parse_expression();
-                        if (recover_failed_) {
-                            return {};
-                        }
-                    }
-                    method.params.emplace_back(param_name, std::move(default_value), is_rest, std::move(param_type));
-
-                    if (is_rest && peek().kind == TokenKind::TK_COMMA) {
-                        error_and_exit("Rest parameter must be last");
-                        return {};
-                    } else if (peek().kind == TokenKind::TK_COMMA) {
-                        next();
-                    } else if (peek().kind == TokenKind::TK_RPAREN) {
-                        break;
-                    } else {
-                        error_and_exit("Expected ',' or ')' in method parameters");
-                        return {};
-                    }
-                }
-            }
-            if (!expect(TokenKind::TK_RPAREN, "')' after method parameters")) {
+            if (!parse_parameter_list(method.params, "'(' for method parameters", "')' after method parameters")) {
                 return {};
             }
 

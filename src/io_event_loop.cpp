@@ -199,6 +199,13 @@ struct IOEventLoop::Impl {
         return true;
     }
 
+    static void close_socket_fd(nari_socket_t &fd) {
+        if (fd != NARI_INVALID_SOCKET) {
+            NARI_CLOSE_SOCKET(fd);
+            fd = NARI_INVALID_SOCKET;
+        }
+    }
+
 #ifndef DISABLE_HTTP
     static void dns_socket_changed(void *data, ares_socket_t fd, int readable, int writable) {
         auto &loop = *static_cast<Impl *>(data);
@@ -288,7 +295,9 @@ struct IOEventLoop::Impl {
                     return fail(state, "Failed to create socket: " + nari_socket_error_message());
                 }
                 if (!nari_prepare_socket(op->socket_fd)) {
-                    return fail(state, "Failed to configure socket: " + nari_socket_error_message());
+                    std::string msg = "Failed to configure socket: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 int enabled = 1;
                 setsockopt(op->socket_fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&enabled), sizeof(enabled));
@@ -297,14 +306,20 @@ struct IOEventLoop::Impl {
                 address.sin_addr.s_addr = INADDR_ANY;
                 address.sin_port = htons(op->port);
                 if (bind(op->socket_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
-                    return fail(state, "Failed to bind to port " + std::to_string(op->port) + ": " + nari_socket_error_message());
+                    std::string msg = "Failed to bind to port " + std::to_string(op->port) + ": " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 if (listen(op->socket_fd, 128) < 0) {
-                    return fail(state, "Failed to listen: " + nari_socket_error_message());
+                    std::string msg = "Failed to listen: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 socklen_t length = sizeof(address);
                 if (getsockname(op->socket_fd, reinterpret_cast<sockaddr *>(&address), &length) < 0) {
-                    return fail(state, "Failed to read bound port: " + nari_socket_error_message());
+                    std::string msg = "Failed to read bound port: " + nari_socket_error_message();
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 op->port = ntohs(address.sin_port);
                 op->success = true;
@@ -324,13 +339,16 @@ struct IOEventLoop::Impl {
                         return fail(state, "Failed to create socket: " + nari_socket_error_message());
                     }
                     if (!nari_prepare_socket(op->socket_fd)) {
-                        return fail(state, "Failed to configure socket: " + nari_socket_error_message());
+                        std::string msg = "Failed to configure socket: " + nari_socket_error_message();
+                        close_socket_fd(op->socket_fd);
+                        return fail(state, msg);
                     }
                     if (connect(op->socket_fd, reinterpret_cast<sockaddr *>(&state.dns->address), sizeof(sockaddr_in)) == 0) {
                         op->success = true;
                         return true;
                     }
                     if (retry_socket(state, "Failed to connect")) {
+                        close_socket_fd(op->socket_fd);
                         return true;
                     }
                     state.wait_fd = op->socket_fd;
@@ -346,7 +364,9 @@ struct IOEventLoop::Impl {
                     error = nari_socket_error();
                 }
                 if (error != 0) {
-                    return fail(state, "Failed to connect: " + nari_socket_error_message(error));
+                    std::string msg = "Failed to connect: " + nari_socket_error_message(error);
+                    close_socket_fd(op->socket_fd);
+                    return fail(state, msg);
                 }
                 op->success = true;
                 return true;
@@ -367,7 +387,9 @@ struct IOEventLoop::Impl {
                 return retry_socket(state, "Failed to accept connection");
             }
             if (!nari_prepare_socket(op->client_fd)) {
-                return fail(state, "Failed to configure connection: " + nari_socket_error_message());
+                std::string msg = "Failed to configure connection: " + nari_socket_error_message();
+                close_socket_fd(op->client_fd);
+                return fail(state, msg);
             }
             char ip[INET_ADDRSTRLEN]{};
             inet_ntop(AF_INET, &address.sin_addr, ip, sizeof(ip));
@@ -411,18 +433,24 @@ struct IOEventLoop::Impl {
                 return fail(state, "Failed to create UDP socket: " + nari_socket_error_message());
             }
             if (!nari_prepare_socket(op->socket_fd)) {
-                return fail(state, "Failed to configure UDP socket: " + nari_socket_error_message());
+                std::string msg = "Failed to configure UDP socket: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = INADDR_ANY;
             address.sin_port = htons(op->port);
             if (bind(op->socket_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
-                return fail(state, "Failed to bind UDP socket: " + nari_socket_error_message());
+                std::string msg = "Failed to bind UDP socket: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             socklen_t length = sizeof(address);
             if (getsockname(op->socket_fd, reinterpret_cast<sockaddr *>(&address), &length) < 0) {
-                return fail(state, "Failed to read bound port: " + nari_socket_error_message());
+                std::string msg = "Failed to read bound port: " + nari_socket_error_message();
+                close_socket_fd(op->socket_fd);
+                return fail(state, msg);
             }
             op->bound_port = ntohs(address.sin_port);
             op->success = true;
@@ -497,8 +525,10 @@ struct IOEventLoop::Impl {
         set(CURLOPT_MAXREDIRS, 5L);
         set(CURLOPT_PROTOCOLS_STR, "http,https");
         // Redirects from HTTPS must retain transport security.
-        bool secure = op->full_url.size() >= 8 &&
-                      std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+        bool secure =
+            op->full_url.size() >= 8 && std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) == b;
+            });
         set(CURLOPT_REDIR_PROTOCOLS_STR, secure ? "https" : "http,https");
         if (op->timeout_ms > 0) {
             set(CURLOPT_TIMEOUT_MS, op->timeout_ms);
@@ -512,9 +542,12 @@ struct IOEventLoop::Impl {
         set(CURLOPT_SSL_VERIFYHOST, 2L);
         set(CURLOPT_USERAGENT, "Nari-HTTP/1.0");
         set(
-            CURLOPT_WRITEFUNCTION, +[](char *data, size_t size, size_t count, void *target) -> size_t {
+            CURLOPT_WRITEFUNCTION,
+            +[](char *data, size_t size, size_t count, void *target) -> size_t {
                 auto &response = *static_cast<HttpOperation *>(target);
-                if (size != 0 && count > SIZE_MAX / size) { return 0; }
+                if (size != 0 && count > SIZE_MAX / size) {
+                    return 0;
+                }
                 size_t bytes = size * count;
                 const uint64_t limit = static_cast<uint64_t>(response.max_response_bytes);
                 if (response.max_response_bytes >= 0 &&
@@ -528,7 +561,8 @@ struct IOEventLoop::Impl {
         );
         set(CURLOPT_WRITEDATA, op.get());
         set(
-            CURLOPT_HEADERFUNCTION, +[](char *data, size_t size, size_t count, void *target) -> size_t {
+            CURLOPT_HEADERFUNCTION,
+            +[](char *data, size_t size, size_t count, void *target) -> size_t {
                 auto &response = *static_cast<HttpOperation *>(target);
                 size_t bytes = size * count;
                 std::string header(data, bytes);
@@ -782,6 +816,12 @@ struct IOEventLoop::Impl {
     void submit(IOOperationPtr op) {
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if (stopped) {
+                op->success = false;
+                op->error_msg = "I/O event loop is stopped";
+                complete(std::move(op));
+                return;
+            }
             incoming.push({ std::move(op), Clock::now() });
         }
         wake.notify_one();

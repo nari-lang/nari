@@ -9,7 +9,7 @@
 
 namespace nari {
 namespace bytecode {
-    struct Chunk;
+struct Chunk;
 }
 namespace jit {
 namespace ir {
@@ -39,12 +39,13 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
 void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slots, uint32_t length_method_name_idx);
 IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name_idx);
 void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array_slots, uint32_t push_method_name_idx);
+IntArraySlots analyze_array_of_int_arrays_and_length_loops(Func &f, uint32_t push_method_name_idx, uint32_t length_method_name_idx);
 
 // Gives a type to every SSA value and to each local slot. Repeats until the CFG
 // comes to a fixpoint. A type that the pass cannot prove stays Unknown.
 void infer_types(
-    Func &f, std::vector<Ty> &out_slot_types, const GlobalTypeMap *global_types = nullptr, const IntArraySlots *int_array_slots = nullptr,
-    bool int48_params = false
+    Func &func, std::vector<Ty> &out_slot_types, const GlobalTypeMap *global_types = nullptr,
+    const IntArraySlots *int_array_slots = nullptr, bool int48_params = false, const IntArraySlots *readonly_int_array_slots = nullptr
 );
 
 // Changes dynamic numeric operations into typed operations when the lattice
@@ -87,11 +88,24 @@ struct ArrayHeaderHoist {
         return slots.empty();
     }
 };
-ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int_arr_slots);
+ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int_arr_slots, const IntArraySlots &guarded_slots = {});
 
-// Runs the IR optimization passes that are safe at this time. They are
-// stack-aware, because generic lowering still uses the value stack of the VM.
+// Rewrites DynAdd to StrConcat when either operand is statically known to be a string,
+// to allow for fuse_tostring_concat and mark_inplace_concat with `+` string chains.
+bool specialize_string_add(Func &f);
+
+// Collapses in-block left-associative StrConcat chains (3..16 parts) into a single StrConcatN instruction
+bool fuse_concat_chains(Func &f);
+
+// Fuses single-use to_number(s.substr(start)) into SubstrToNumber, avoiding the temporary substring StringObj allocation.
+bool fuse_substr_to_number(Func &f, uint32_t substr_name_idx, uint32_t to_number_name_idx);
+
+// Runs the IR optimization passes that are safe at this time.
+// They are stack-aware, because generic lowering still uses the value stack of the VM.
 bool optimize(Func &f);
+bool thread_phi_branches(Func &f);
+bool cleanup_branches(Func &f);
+bool unroll_tiny_loops(Func &f);
 
 } // namespace ir
 } // namespace jit
