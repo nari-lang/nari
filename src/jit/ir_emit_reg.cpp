@@ -5093,11 +5093,13 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             arch::shr(cc, tb, 48);
                             arch::cmp_imm(cc, tb.r32(), Imm(static_cast<int>(tag._int)));
                             arch::jcc(cc, arch::CC::kNE, slow);
-                            // Low 48 bits of a NaN-boxed Int48 equal low 48 bits of sign-extended Int48
-                            // iff the integers are equal; `xor + shl 16` sets ZF directly.
+                            // Low 48 bits of a NaN-boxed Int48 equal low 48 bits of sign-extended Int48 if the integers are equal.
+                            // x86's xor+shl set ZF, ARM64's eor/lsl do not,
+                            // so set flags explicitly before the branch.
                             arch::Gp diff = cc.new_gp64("r_fd_diff");
                             arch::xor3(cc, diff, boxed.reg, reg_of(unboxed));
                             arch::shl(cc, diff, diff, 16);
+                            arch::test_zero(cc, diff);
                         } else {
                             // Shifting a 48-bit two's-complement integer left by 16 places its
                             // sign bit at bit 63, so signed 64-bit comparison of (a << 16) vs

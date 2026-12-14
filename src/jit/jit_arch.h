@@ -103,6 +103,10 @@ struct CC {
                : cond == C::kGE ? C::kLT
                : cond == C::kGT ? C::kLE
                : cond == C::kLE ? C::kGT
+               : cond == C::kLO ? C::kHS
+               : cond == C::kHS ? C::kLO
+               : cond == C::kHI ? C::kLS
+               : cond == C::kLS ? C::kHI
                                 : cond;
 #else
         return cond == Cond::kE    ? Cond::kNE
