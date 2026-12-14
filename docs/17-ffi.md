@@ -111,8 +111,8 @@ __ffi_free(buf)
 
 The signature object has two fields:
 
-- `return`: Return type as a string
-- `params`: Array of parameter types as strings
+- `returns`: Return type as a string (or struct/union layout object)
+- `params`: Array of parameter types as strings (or struct/union layout objects)
 
 **Supported Types:**
 - `"void"` - No return value
@@ -445,12 +445,12 @@ let rect_sig = {
     params: [
         {
             struct: "Rectangle",
-            fields: {
-                x: "float",
-                y: "float",
-                width: "float",
-                height: "float"
-            }
+            fields: [
+                { name: "x", type: "float" },
+                { name: "y", type: "float" },
+                { name: "width", type: "float" },
+                { name: "height", type: "float" }
+            ]
         },
         "int"  // color parameter
     ]

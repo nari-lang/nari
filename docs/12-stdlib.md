@@ -21,7 +21,7 @@ Every program gets these globals without an import:
 | `stdlib_version` | Standard library version string |
 
 ```nari
-print(stdlib_version);   // "0.0.4"
+print(stdlib_version);   // "0.1.0"
 ```
 
 Everything else needs an explicit import, for example
@@ -351,7 +351,7 @@ Information about the host platform.
 - `platform.os` - Operating system (e.g. `"linux"`).
 - `platform.endianness` - `"little"` or `"big"`.
 - `platform.hostname` - The machine's hostname.
-- `platform.getenv(name)` - Read an environment variable (returns `null` if unset).
+- `platform.getenv(name)` - Read an environment variable (returns `""` if unset).
 
 ```nari
 print(platform.os + "/" + platform.arch);

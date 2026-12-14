@@ -651,13 +651,16 @@ from_char_code(97);   // "a"
 
 ### time
 
-Return the current time (seconds since the Unix epoch).
+Return a high-resolution timestamp from the monotonic clock (in milliseconds by default, or in the requested unit `"s"`, `"ms"`, `"us"`, `"ns"`). For wall-clock UTC timestamps since the Unix epoch, use `Date.now()` from `"std/date"`.
 
 ```nari
-let now = time();
+let now_ms = time();       // milliseconds (default)
+let now_s  = time("s");    // seconds
+let now_us = time("us");   // microseconds
+let now_ns = time("ns");   // nanoseconds
 ```
 
-**Parameters:** None  
+**Parameters:** `unit` (optional: `"s"`, `"ms"`, `"us"`, `"ns"`)  
 **Returns:** Number
 
 ## Delegates
