@@ -1,0 +1,32 @@
+diff --git a/asmjit/core/virtmem.cpp b/asmjit/core/virtmem.cpp
+index 37c7824..9f2068e 100644
+--- a/asmjit/core/virtmem.cpp
++++ b/asmjit/core/virtmem.cpp
+@@ -24,7 +24,8 @@
+   #endif
+ 
+   // Linux has a `memfd_create` syscall that we would like to use, if available.
+-  #if defined(__linux__)
++  // Android also exposes it, but doesn't define __linux__
++  #if defined(__linux__) || defined(__ANDROID__)
+     #include <sys/syscall.h>
+     #include <sys/utsname.h>
+ 
+@@ -522,7 +525,7 @@ static const char* get_tmp_dir() noexcept {
+ }
+ #endif
+ 
+-#if defined(__linux__) && defined(__NR_memfd_create)
++#if (defined(__linux__) || defined(__ANDROID__)) && defined(__NR_memfd_create)
+ static uint32_t get_mfd_exec_flag() noexcept {
+   static std::atomic<uint32_t> cached_mfd_exec_supported;
+   uint32_t val = cached_mfd_exec_supported.load();
+@@ -584,7 +587,7 @@ public:
+   inline int fd() const noexcept { return _fd; }
+ 
+   Error open(bool prefer_tmp_over_dev_shm) noexcept {
+-#if defined(__linux__) && defined(__NR_memfd_create)
++#if (defined(__linux__) || defined(__ANDROID__)) && defined(__NR_memfd_create)
+     // Linux specific 'memfd_create' - if the syscall returns `ENOSYS` it means
+     // it's not available and we will never call it again (would be pointless).
+     //

@@ -398,8 +398,13 @@ if not disable_jit
                     + 'subproject fallback; install asmjit or drop nofallback.',
                 )
             endif
-            # Build from subprojects/asmjit.wrap (CMake).
-            _asmjit_sub = cmake.subproject('asmjit')
+            # Build from subprojects/asmjit.wrap
+            _asmjit_options = cmake.subproject_options()
+            _asmjit_options.add_cmake_defines({
+                'ASMJIT_STATIC': 'ON',
+                'ASMJIT_TEST': 'OFF',
+            })
+            _asmjit_sub = cmake.subproject('asmjit', options: _asmjit_options)
             asmjit_dep = _asmjit_sub.dependency('asmjit')
         endif
     else

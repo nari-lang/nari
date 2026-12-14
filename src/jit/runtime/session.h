@@ -47,6 +47,9 @@ class JitSession final {
     static constexpr uint32_t TRACE_HOT_THRESHOLD = 8;
 };
 
+// whether the JIT is usable in this process or not
+bool jit_available();
+
 std::unique_ptr<JitSession> create_session();
 
 } // namespace jit

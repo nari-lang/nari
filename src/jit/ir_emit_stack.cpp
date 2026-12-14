@@ -774,7 +774,7 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         arch::load(cc, umask, arch::ptr(ctx_p, 0));
         arch::Gp lmask = cc.new_gp64("ir_unw_lm");
         arch::load(cc, lmask, arch::ptr(ptr, static_cast<int>(ObjLazyMaskOff)));
-        cc.test(lmask, umask);
+        arch::test(cc, lmask, umask);
         arch::jcc(cc, arch::CC::kEQ, slow);
         arch::Gp val = cc.new_gp64("ir_unw_val");
         arch::load(cc, val, arch::ptr(ex, static_cast<int>(ObjExtrasLazyPayloadOff)));

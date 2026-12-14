@@ -130,8 +130,12 @@ CompiledTrace JitSession::compile_trace(const TraceRecording &rec, const bytecod
     return this->trace ? this->trace->compile(rec, chunk, func_idx) : CompiledTrace{};
 }
 
+bool jit_available() {
+    return !std::getenv("NARI_DISABLE_JIT") && stl_layouts_ok();
+}
+
 std::unique_ptr<JitSession> create_session() {
-    if (std::getenv("NARI_DISABLE_JIT") || !stl_layouts_ok()) {
+    if (!jit_available()) {
         return nullptr;
     }
     return std::make_unique<JitSession>();

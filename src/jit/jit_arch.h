@@ -283,6 +283,35 @@ inline void jcc(Compiler &cc, CC::Cond cond, const asmjit::Label &label) {
 #endif
 }
 
+// AND for flag testing without storing the result: `test` on x86,
+// `tst` on ARM64 (which needs a Gp operand, not an Imm).
+inline void test(Compiler &cc, const Gp &a, const Gp &b) {
+#if NARI_JIT_ARM64
+    cc.tst(a, b);
+#else
+    cc.test(a, b);
+#endif
+}
+
+inline void test(Compiler &cc, const Gp &a, int64_t imm) {
+#if NARI_JIT_ARM64
+    Gp tmp = cc.new_gp64();
+    cc.mov(tmp, asmjit::Imm(imm));
+    cc.tst(a, tmp);
+#else
+    cc.test(a, asmjit::Imm(imm));
+#endif
+}
+
+// Jump if the previous arithmetic operation overflowed (x86 OF / ARM64 VS).
+inline void jo(Compiler &cc, const asmjit::Label &label) {
+#if NARI_JIT_ARM64
+    cc.b(asmjit::arm::CondCode::kVS, label);
+#else
+    cc.jo(label);
+#endif
+}
+
 // Float compare: ucomisd (x86) / fcmp (ARM64)
 inline void float_cmp(Compiler &cc, const Vec &a, const Vec &b) {
 #if NARI_JIT_ARM64

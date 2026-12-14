@@ -1138,7 +1138,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                         break;
                                     }
                                     sst.pop_back();
-                                    scc.test(sdepth, sdepth);
+                                    arch::test(scc, sdepth, sdepth);
                                     arch::jcc(scc, arch::CC::kEQ, sr_bail);
                                     arch::Gp ca0 = sr_slot_i48[0] ? sr_unbox_i48(args[0]) : sr_box(args[0]);
                                     arch::Gp ca1;
@@ -1150,7 +1150,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     }
                                     arch::Gp ndepth = scc.new_gp32("sr_nd");
                                     scc.mov(ndepth, sdepth);
-                                    scc.sub(ndepth, Imm(1));
+                                    arch::sub_imm(scc, ndepth, 1);
                                     arch::Gp g = scc.new_gp64("sr_cres");
                                     InvokeNode *inv = nullptr;
                                     scc.invoke(
@@ -1217,7 +1217,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                         arch::Gp rhs = sr_unbox_i48(rb);
                                         arch::imul(scc, res, lhs, rhs);
                                     }
-                                    scc.jo(sr_bail);
+                                    arch::jo(scc, sr_bail);
                                     arch::Gp chk = scc.new_gp64("sr_mc");
                                     arch::mov_reg(scc, chk, res);
                                     arch::sign_extend_48(scc, chk);
@@ -3262,7 +3262,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     arch::load(cc, umask, arch::ptr(ctx_p, 0));
                                     arch::Gp lmask = cc.new_gp64("r_unw_lm");
                                     arch::load(cc, lmask, arch::ptr(ptr, static_cast<int>(ObjLazyMaskOff)));
-                                    cc.test(lmask, umask);
+                                    arch::test(cc, lmask, umask);
                                     arch::jcc(cc, arch::CC::kEQ, slow);
                                     arch::load(cc, g, arch::ptr(ex, static_cast<int>(ObjExtrasLazyPayloadOff)));
                                     arch::jmp(cc, done);

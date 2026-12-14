@@ -1,0 +1,29 @@
+// platform stdlib: host facts, including JIT availability.
+// platform.jit must be a bool and match the effective build/runtime state:
+// true when JIT is compiled in (and not disabled via NARI_DISABLE_JIT),
+// false for interpreter-only builds.
+
+func check(name, cond) {
+    if (!cond) {
+        panic("platform test failed: " + name);
+    }
+}
+
+check("arch.type", typeof(platform.arch) == "string");
+check("os.type", typeof(platform.os) == "string");
+check("endianness.type", typeof(platform.endianness) == "string");
+check("hostname.type", typeof(platform.hostname) == "string");
+check("jit.type", typeof(platform.jit) == "bool");
+
+// Consistency with the rest of the platform surface.
+check("arch.nonempty", platform.arch != "");
+check("os.nonempty", platform.os != "");
+check("endianness.valid", platform.endianness == "little" || platform.endianness == "big");
+check("jit.boolean", platform.jit == true || platform.jit == false);
+
+// A JIT can only exist on the architectures nari compiles one for.
+if (platform.jit) {
+    check("jit.supported_arch", platform.arch == "x86_64" || platform.arch == "arm64");
+}
+
+print("platform: " + platform.os + "/" + platform.arch + (platform.jit ? " (jit)" : " (interpreter)"));

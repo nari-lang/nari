@@ -350,6 +350,9 @@ Information about the host platform.
 - `platform.arch` - CPU architecture (e.g. `"x86_64"`).
 - `platform.os` - Operating system (e.g. `"linux"`).
 - `platform.endianness` - `"little"` or `"big"`.
+- `platform.jit` - `true` when the JIT is compiled in and usable in this
+  process (also `false` if `NARI_DISABLE_JIT` is set, or the build used
+  `-Ddisable_jit=true`, MCU/bytecode-only targets, or Windows).
 - `platform.hostname` - The machine's hostname.
 - `platform.getenv(name)` - Read an environment variable (returns `""` if unset).
 

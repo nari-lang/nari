@@ -5,3 +5,5 @@
 !*.wrap
 !.gitignore
 !packagecache/
+!packagefiles/
+!packagefiles/**

@@ -581,6 +581,7 @@ func __stdlib_init__() {
         arch: __platform_arch(),
         os: __platform_os(),
         endianness: __platform_endianness(),
+        jit: __platform_jit(),
         hostname: __platform_hostname(),
         getenv: func(var) {
             return __platform_getenv(var);

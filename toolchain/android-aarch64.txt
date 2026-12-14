@@ -1,0 +1,26 @@
+# Android (Bionic; Termux or a normal app) cross file. 
+# Requires the NDK clang wrappers on PATH (like $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin).
+# Usage:
+#   meson setup build/android-termux --cross-file toolchain/android-aarch64.txt \
+#     --buildtype=release -Dsystem_deps=true -Ddefault_library=static \
+#     -Dmimalloc=disabled -Db_lto=true
+[binaries]
+c = 'aarch64-linux-android24-clang'
+cpp = 'aarch64-linux-android24-clang++'
+ar = 'llvm-ar'
+strip = 'llvm-strip'
+cmake = 'cmake'
+pkg-config = 'pkg-config'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
+
+[built-in options]
+cpp_args = ['-stdlib=libc++', '-static-libstdc++', '-fdiagnostics-absolute-paths', '-Wno-unused-command-line-argument', '-Wno-unused-variable', '-Wno-unused-lambda-capture', '-Wno-unused-function']
+cpp_link_args = ['-stdlib=libc++', '-static-libstdc++']

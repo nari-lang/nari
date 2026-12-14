@@ -93,6 +93,7 @@
     X("__platform_arch", builtin_platform_arch)                                                                                            \
     X("__platform_os", builtin_platform_os)                                                                                                \
     X("__platform_endianness", builtin_platform_endianness)                                                                                \
+    X("__platform_jit", builtin_platform_jit)                                                                                              \
     X("__platform_hostname", builtin_platform_hostname)                                                                                    \
     X("__platform_getenv", builtin_platform_getenv)                                                                                        \
     X("__platform_environ", builtin_platform_environ)                                                                                      \

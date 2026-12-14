@@ -5,7 +5,8 @@
 #include <unistd.h> // _exit
 #endif
 #ifndef DISABLE_JIT
-#include "jit/asmjit_jit.h" // perf_jitdump_close
+#include "jit/asmjit_jit.h"      // perf_jitdump_close
+#include "jit/runtime/session.h" // jit_available
 #endif
 
 constexpr const char *get_architecture_name() {
@@ -94,6 +95,8 @@ Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *
 
 #if defined(_WIN32)
     return Value::make_string("windows");
+#elif defined(__ANDROID__)
+    return Value::make_string("android");
 #elif defined(__APPLE__) && defined(__MACH__)
     return Value::make_string("macos");
 #elif defined(__linux__)
@@ -117,6 +120,15 @@ Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *
 
 Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::CallExpr *) {
     return Value::make_string(ENDIAN_STRING);
+}
+
+// true when jit is available, otherwise false if it's not compiled in or the STL layout ABI check fails
+Value ScriptRuntime::builtin_platform_jit(Value *, size_t, const nari::CallExpr *) {
+#ifndef DISABLE_JIT
+    return Value::make_bool(nari::jit::jit_available());
+#else
+    return Value::make_bool(false);
+#endif
 }
 
 #ifndef NARI_MCU

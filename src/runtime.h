@@ -737,6 +737,7 @@ class ScriptRuntime {
     Value builtin_platform_arch(Value *, size_t, const CallExpr *);
     Value builtin_platform_os(Value *, size_t, const CallExpr *);
     Value builtin_platform_endianness(Value *, size_t, const CallExpr *);
+    Value builtin_platform_jit(Value *, size_t, const CallExpr *);
     Value builtin_platform_hostname(Value *, size_t, const CallExpr *);
     Value builtin_platform_getenv(Value *, size_t, const CallExpr *);
     Value builtin_platform_environ(Value *, size_t, const CallExpr *);
