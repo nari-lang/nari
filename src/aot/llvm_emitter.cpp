@@ -1971,6 +1971,7 @@ bool LlvmModuleEmitter::emit_function(
 
     // map IR values to their LLVM names
     std::vector<std::string> vname(f.insts.size());
+    std::vector<std::string> ua_raw_i64(f.insts.size());
 
     auto get_val = [&](ValueId vid) -> std::string {
         if (vid < 0 || static_cast<size_t>(vid) >= vname.size()) {
@@ -3693,6 +3694,24 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::DynCmpNe:
                 case Op::DynStrictCmpEq:
                 case Op::DynStrictCmpNe: {
+                    const bool is_eq_op = (in.op == Op::DynCmpEq || in.op == Op::DynCmpNe ||
+                                           in.op == Op::DynStrictCmpEq || in.op == Op::DynStrictCmpNe);
+                    const bool eq_true = (in.op == Op::DynCmpEq || in.op == Op::DynStrictCmpEq);
+                    // unboxed int array element never equals Int48 for a hole or out of bounds value
+                    if (is_eq_op) {
+                        const ValueId op0 = in.operands[0];
+                        const ValueId op1 = in.operands[1];
+                        const bool l_ua_r_i48 = !ua_raw_i64[op0].empty() && f.inst(op1).type == Ty::Int48;
+                        const bool l_i48_r_ua = !ua_raw_i64[op1].empty() && f.inst(op0).type == Ty::Int48;
+                        if (l_ua_r_i48 || l_i48_r_ua) {
+                            const std::string lhs = l_ua_r_i48 ? ua_raw_i64[op0] : as_i64(op0);
+                            const std::string rhs = l_ua_r_i48 ? as_i64(op1) : ua_raw_i64[op1];
+                            std::string r = tmp("uaeq");
+                            line("  " + r + " = icmp " + std::string(eq_true ? "eq" : "ne") + " i64 " + lhs + ", " + rhs);
+                            vname[vid] = r;
+                            break;
+                        }
+                    }
                     std::string ab = as_boxed(in.operands[0]);
                     std::string bb = as_boxed(in.operands[1]);
                     const char *pred = (in.op == Op::DynCmpLt) ? "slt"
@@ -3710,9 +3729,6 @@ bool LlvmModuleEmitter::emit_function(
                                        : (in.op == Op::DynStrictCmpEq) ? "jit_strict_eq"
                                                                        : "jit_strict_ne";
                     const std::string slot = "%tmp_i1";
-                    const bool is_eq_op = (in.op == Op::DynCmpEq || in.op == Op::DynCmpNe ||
-                                           in.op == Op::DynStrictCmpEq || in.op == Op::DynStrictCmpNe);
-                    const bool eq_true = (in.op == Op::DynCmpEq || in.op == Op::DynStrictCmpEq);
                     std::string l_fast = "dcf_" + std::to_string(tmp_id_++);
                     std::string l_slow = "dcs_" + std::to_string(tmp_id_++);
                     std::string l_done = "dcd_" + std::to_string(tmp_id_++);
@@ -3997,6 +4013,12 @@ bool LlvmModuleEmitter::emit_function(
                         line("  store i64 " + std::to_string((!is_boxed_ua && in.type == Ty::Int48) ? 0ULL : nb.none_tag) + ", ptr " + slot);
                         line("  br label %" + l_done);
                         line(l_done + ":");
+                        if (!is_boxed_ua && in.type != Ty::Int48) {
+                            std::string ur = tmp("uaraw");
+                            line("  " + ur + " = phi i64 [ " + v + ", %" + l_fast + " ], [ " + nv + ", %" + l_neg +
+                                 " ], [ -9223372036854775808, %" + l_oob + " ]");
+                            ua_raw_i64[vid] = ur;
+                        }
                         std::string raw = tmp("ualr");
                         line("  " + raw + " = load i64, ptr " + slot);
                         vname[vid] = (!is_boxed_ua && in.type == Ty::Int48) ? raw : convert_from_boxed(raw, in.type);

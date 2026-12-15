@@ -2985,6 +2985,7 @@ void mark_bounded_mod_arith(
                     }
                     break;
                 case Op::Dup:
+                case Op::CheckType:
                     if (!in.operands.empty() && in.operands[0] >= 0) {
                         nb = vbound[in.operands[0]];
                     }
@@ -3086,9 +3087,20 @@ void mark_bounded_mod_arith(
                     case Op::StoreImmSlot:
                         merge_slot(in.imm_u32, abs_i64(in.imm_int));
                         break;
-                    case Op::StoreSlot:
+                    case Op::StoreSlot: {
+                        if (!in.operands.empty() && in.operands[0] >= 0) {
+                            // ignore self-check stores when updating mod bounds
+                            const Inst &rhs = f.inst(in.operands[0]);
+                            if (rhs.op == Op::CheckType && !rhs.operands.empty() && rhs.operands[0] >= 0) {
+                                const Inst &inner = f.inst(rhs.operands[0]);
+                                if (inner.op == Op::LoadSlot && inner.imm_u32 == in.imm_u32) {
+                                    break;
+                                }
+                            }
+                        }
                         merge_slot(in.imm_u32, (!in.operands.empty() && in.operands[0] >= 0) ? vbound[in.operands[0]] : kUnknownBound);
                         break;
+                    }
                     case Op::CopySlot: {
                         uint32_t src = static_cast<uint32_t>(in.imm_int);
                         merge_slot(in.imm_u32, src < f.num_slots ? sbound[src] : kUnknownBound);
