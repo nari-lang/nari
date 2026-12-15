@@ -68,6 +68,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
         if (desc.fast_entry) {
             chunk->functions[desc.func_index].aot_fast_entry = reinterpret_cast<nari::bytecode::AotFastFn>(desc.fast_entry);
         }
+        chunk->functions[desc.func_index].param1_no_escape = (desc.reserved & NARI_AOT_FUNC_FLAG_PARAM1_NO_ESCAPE) != 0;
     }
     for (uint64_t i = 0; i < module->leaf_function_count; ++i) {
         const NariAotLeafFunction &desc = module->leaf_functions[i];

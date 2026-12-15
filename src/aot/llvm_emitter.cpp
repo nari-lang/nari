@@ -63,6 +63,13 @@ static constexpr int64_t kCMICFuncIdx0Off = static_cast<int64_t>(__builtin_offse
 static constexpr int64_t kCMICLayout1Off = static_cast<int64_t>(__builtin_offsetof(VM::ClassMethodIC, layout1));
 static constexpr int64_t kCMICFuncIdx1Off = static_cast<int64_t>(__builtin_offsetof(VM::ClassMethodIC, func_idx1));
 static constexpr int64_t kVMJitCallDepthOff = static_cast<int64_t>(__builtin_offsetof(VM, jit_call_depth));
+static constexpr int64_t kVMGdbNariActiveOff = static_cast<int64_t>(__builtin_offsetof(VM, gdb_nari_active));
+static constexpr int64_t kDelegateTargetOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, target));
+static constexpr int64_t kDelegateHandlerOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, handler));
+static constexpr int64_t kDelegateTrapShapeOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_shape));
+static constexpr int64_t kDelegateTrapSlotsOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_slots));
+static constexpr int64_t kDelegateTrapFnRawOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fn_raw));
+static constexpr int64_t kDelegateTrapFastEntryOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fast_entry));
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
@@ -2962,6 +2969,91 @@ bool LlvmModuleEmitter::emit_function(
             }
         }
 
+        // emit inline DelegateData trap call for a get, set or has trap
+        // call aot_fast_entry directly
+        // fall back to l_miss if a guard fails, otherwise return the raw result
+        auto emit_delegate_trap_fast = [&](const std::string &dptr, int trap_id,
+                                           const std::string &a1, const std::string &a2,
+                                           const std::string &l_miss) -> std::string {
+            std::string hp = tmp("dlhp"), hv = tmp("dlhv"), hih = tmp("dlhih");
+            std::string l_obj = "dlo_" + std::to_string(tmp_id_++);
+            std::string l_chk_d = "dlcd_" + std::to_string(tmp_id_++);
+            std::string l_chk_t = "dlct_" + std::to_string(tmp_id_++);
+            std::string l_chk_f = "dlcf_" + std::to_string(tmp_id_++);
+            std::string l_call = "dlcl_" + std::to_string(tmp_id_++);
+            line("  " + hp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateHandlerOff));
+            line("  " + hv + " = load i64, ptr " + hp + ", !tbaa !5");
+            line("  " + hih + " = call i1 @nb_is_heap(i64 " + hv + ")");
+            line("  br i1 " + hih + ", label %" + l_obj + ", label %" + l_miss + ", !prof !7");
+            line(l_obj + ":");
+            std::string ho = tmp("dlho"), htt = tmp("dlhtt"), httv = tmp("dlhttv"), isobj = tmp("dliso");
+            line("  " + ho + " = call ptr @nb_heap_ptr(i64 " + hv + ")");
+            line("  " + htt + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+            line("  " + httv + " = load i8, ptr " + htt + ", !tbaa !5");
+            line("  " + isobj + " = icmp eq i8 " + httv + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
+            line("  br i1 " + isobj + ", label %" + l_chk_d + ", label %" + l_miss + ", !prof !7");
+            line(l_chk_d + ":");
+            std::string dmp = tmp("dldmp"), dmv = tmp("dldmv"), lmp = tmp("dllmp"), lmv = tmp("dllmv");
+            std::string hsp = tmp("dlhsp"), hsv = tmp("dlhsv"), tsp = tmp("dltsp"), tsv = tmp("dltsv");
+            std::string nodm = tmp("dlnodm"), nolm = tmp("dlnolm"), shok = tmp("dlshok"), ok1 = tmp("dlok1"), ok2 = tmp("dlok2");
+            line("  " + dmp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjDictModeOff));
+            line("  " + dmv + " = load i8, ptr " + dmp + ", !tbaa !5");
+            line("  " + nodm + " = icmp eq i8 " + dmv + ", 0");
+            line("  " + lmp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjLazyMaskOff));
+            line("  " + lmv + " = load i64, ptr " + lmp + ", !tbaa !5");
+            line("  " + nolm + " = icmp eq i64 " + lmv + ", 0");
+            line("  " + hsp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjShapeOff));
+            line("  " + hsv + " = load ptr, ptr " + hsp + ", !tbaa !5");
+            line("  " + tsp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapShapeOff));
+            line("  " + tsv + " = load ptr, ptr " + tsp + ", !tbaa !5");
+            line("  " + shok + " = icmp eq ptr " + hsv + ", " + tsv);
+            line("  " + ok1 + " = and i1 " + nodm + ", " + nolm);
+            line("  " + ok2 + " = and i1 " + ok1 + ", " + shok);
+            line("  br i1 " + ok2 + ", label %" + l_chk_t + ", label %" + l_miss + ", !prof !7");
+            line(l_chk_t + ":");
+            std::string slp = tmp("dlslp"), slv = tmp("dlslv"), slok = tmp("dlslok");
+            line("  " + slp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapSlotsOff + trap_id * 4));
+            line("  " + slv + " = load i32, ptr " + slp + ", !tbaa !5");
+            line("  " + slok + " = icmp sge i32 " + slv + ", 0");
+            line("  br i1 " + slok + ", label %" + l_chk_f + ", label %" + l_miss + ", !prof !7");
+            line(l_chk_f + ":");
+            std::string sl64 = tmp("dlsl64"), fbp = tmp("dlfbp"), fbv = tmp("dlfbv"), fep = tmp("dlfep"), fev = tmp("dlfev");
+            std::string frp = tmp("dlfrp"), frv = tmp("dlfrv"), fnp = tmp("dlfnp"), fnv = tmp("dlfnv");
+            std::string fmatch = tmp("dlfm"), fnok = tmp("dlfnok"), gdboff = tmp("dlgdb"), gdbv = tmp("dlgdbv"), nogdb = tmp("dlnogdb");
+            std::string dpp = tmp("dldpp"), dv0 = tmp("dldv0"), dok = tmp("dldok"), ck1 = tmp("dlck1"), ck2 = tmp("dlck2"), ck3 = tmp("dlck3");
+            line("  " + sl64 + " = sext i32 " + slv + " to i64");
+            line("  " + fbp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjFieldsStartOff));
+            line("  " + fbv + " = load ptr, ptr " + fbp + ", !tbaa !5");
+            line("  " + fep + " = getelementptr inbounds i64, ptr " + fbv + ", i64 " + sl64);
+            line("  " + fev + " = load i64, ptr " + fep + ", !tbaa !6");
+            line("  " + frp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapFnRawOff + trap_id * 8));
+            line("  " + frv + " = load i64, ptr " + frp + ", !tbaa !5");
+            line("  " + fmatch + " = icmp eq i64 " + fev + ", " + frv);
+            line("  " + fnp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapFastEntryOff + trap_id * 8));
+            line("  " + fnv + " = load ptr, ptr " + fnp + ", !tbaa !5");
+            line("  " + fnok + " = icmp ne ptr " + fnv + ", null");
+            line("  " + gdboff + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
+            line("  " + gdbv + " = load i8, ptr " + gdboff);
+            line("  " + nogdb + " = icmp eq i8 " + gdbv + ", 0");
+            line("  " + dpp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMJitCallDepthOff));
+            line("  " + dv0 + " = load i32, ptr " + dpp);
+            line("  " + dok + " = icmp ult i32 " + dv0 + ", 512");
+            line("  " + ck1 + " = and i1 " + fmatch + ", " + fnok);
+            line("  " + ck2 + " = and i1 " + nogdb + ", " + dok);
+            line("  " + ck3 + " = and i1 " + ck1 + ", " + ck2);
+            line("  br i1 " + ck3 + ", label %" + l_call + ", label %" + l_miss + ", !prof !7");
+            line(l_call + ":");
+            std::string tgp = tmp("dltgp"), tgv = tmp("dltgv"), dv1 = tmp("dldv1"), rv = tmp("dlrv");
+            line("  " + tgp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTargetOff));
+            line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
+            line("  " + dv1 + " = add i32 " + dv0 + ", 1");
+            line("  store i32 " + dv1 + ", ptr " + dpp);
+            line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
+            line("  store i32 " + dv0 + ", ptr " + dpp);
+            emit_check_bail();
+            return rv;
+        };
+
         for (ValueId vid : b.insts) {
             if (fused_json_producer.count(vid)) {
                 continue;
@@ -3950,13 +4042,20 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + isa + " = icmp eq i8 " + tt + ", " + std::to_string(tag._array));
                         line("  br i1 " + isa + ", label %" + l_chk_idx + ", label %" + l_chk_obj + ", !prof !7");
                         line(l_chk_obj + ":");
-                        std::string iso = tmp("liso"), isd = tmp("lisd"), isod = tmp("lisod");
-                        line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
-                        line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
-                        line("  " + isod + " = or i1 " + iso + ", " + isd);
-                        line("  br i1 " + isod + ", label %" + l_obj_get + ", label %" + l_slow);
-                        line(l_obj_get + ":");
+                        std::string iso = tmp("liso"), isd = tmp("lisd");
+                        std::string l_del_get = "lidg_" + std::to_string(tmp_id_++);
+                        std::string l_not_del = "lind_" + std::to_string(tmp_id_++);
                         std::string kb = as_boxed(in.operands[1]);
+                        line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
+                        line("  br i1 " + isd + ", label %" + l_del_get + ", label %" + l_not_del);
+                        line(l_del_get + ":");
+                        std::string dgv = emit_delegate_trap_fast(aptr, 0, kb, std::to_string(nb.none_tag), l_slow);
+                        line("  store i64 " + dgv + ", ptr " + slot);
+                        line("  br label %" + l_done);
+                        line(l_not_del + ":");
+                        line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
+                        line("  br i1 " + iso + ", label %" + l_obj_get + ", label %" + l_slow);
+                        line(l_obj_get + ":");
                         std::string ogv = tmp("liogv"), ogok = tmp("liogok");
                         std::string l_og_hit = "liogh_" + std::to_string(tmp_id_++);
                         line("  " + ogv + " = call i64 @aot_obj_get_raw(ptr %vm, i64 " + arr_b + ", i64 " + kb + ")");
@@ -4170,13 +4269,19 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + isa + " = icmp eq i8 " + tt + ", " + std::to_string(tag._array));
                         line("  br i1 " + isa + ", label %" + l_chk_idx + ", label %" + l_chk_obj + ", !prof !7");
                         line(l_chk_obj + ":");
-                        std::string iso = tmp("siso"), isd = tmp("sisd"), isod = tmp("sisod");
-                        line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
-                        line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
-                        line("  " + isod + " = or i1 " + iso + ", " + isd);
-                        line("  br i1 " + isod + ", label %" + l_obj_set + ", label %" + l_slow);
-                        line(l_obj_set + ":");
+                        std::string iso = tmp("siso"), isd = tmp("sisd");
+                        std::string l_del_set = "sids_" + std::to_string(tmp_id_++);
+                        std::string l_not_del = "sind_" + std::to_string(tmp_id_++);
                         std::string kb = as_boxed(in.operands[1]);
+                        line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
+                        line("  br i1 " + isd + ", label %" + l_del_set + ", label %" + l_not_del);
+                        line(l_del_set + ":");
+                        (void)emit_delegate_trap_fast(aptr, 1, kb, val_b, l_slow);
+                        line("  br label %" + l_done);
+                        line(l_not_del + ":");
+                        line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
+                        line("  br i1 " + iso + ", label %" + l_obj_set + ", label %" + l_slow);
+                        line(l_obj_set + ":");
                         std::string osr = tmp("siosr"), osok = tmp("siosok");
                         std::string l_os_hit = "siosh_" + std::to_string(tmp_id_++);
                         line("  " + osr + " = call i32 @aot_obj_set_raw(ptr %vm, i64 " + arr_b + ", i64 " + kb + ", i64 " + val_b + ")");
@@ -4873,11 +4978,31 @@ bool LlvmModuleEmitter::emit_function(
                     if (midx == has_key_idx && argc == 1 && in.operands.size() == 2) {
                         std::string ob = as_boxed(in.operands[0]);
                         std::string kb = as_boxed(in.operands[1]);
-                        const std::string slot = "%tmp_i64";
-                        std::string hr = tmp("hkr"), ok = tmp("hkok");
+                        std::string ih = tmp("hkih"), hp = tmp("hkhp"), ttp = tmp("hkttp"), tt = tmp("hktt"), isd = tmp("hkisd");
+                        std::string l_hp = "hkhp_" + std::to_string(tmp_id_++);
+                        std::string l_del = "hkdel_" + std::to_string(tmp_id_++);
+                        std::string l_djoin = "hkdj_" + std::to_string(tmp_id_++);
+                        std::string l_obj = "hkobj_" + std::to_string(tmp_id_++);
                         std::string l_fast = "hkf_" + std::to_string(tmp_id_++);
+                        std::string l_fjoin = "hkfj_" + std::to_string(tmp_id_++);
                         std::string l_slow = "hks_" + std::to_string(tmp_id_++);
+                        std::string l_sjoin = "hkj_" + std::to_string(tmp_id_++);
                         std::string l_done = "hkd_" + std::to_string(tmp_id_++);
+                        line("  " + ih + " = call i1 @nb_is_heap(i64 " + ob + ")");
+                        line("  br i1 " + ih + ", label %" + l_hp + ", label %" + l_obj + ", !prof !7");
+                        line(l_hp + ":");
+                        line("  " + hp + " = call ptr @nb_heap_ptr(i64 " + ob + ")");
+                        line("  " + ttp + " = getelementptr inbounds i8, ptr " + hp + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+                        line("  " + tt + " = load i8, ptr " + ttp + ", !tbaa !5");
+                        line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
+                        line("  br i1 " + isd + ", label %" + l_del + ", label %" + l_obj);
+                        line(l_del + ":");
+                        std::string dv = emit_delegate_trap_fast(hp, 2, kb, std::to_string(nb.none_tag), l_slow);
+                        line("  br label %" + l_djoin);
+                        line(l_djoin + ":");
+                        line("  br label %" + l_done);
+                        line(l_obj + ":");
+                        std::string hr = tmp("hkr"), ok = tmp("hkok");
                         line("  " + hr + " = call i32 @aot_obj_has_key_raw(ptr %vm, i64 " + ob + ", i64 " + kb + ")");
                         line("  " + ok + " = icmp sge i32 " + hr + ", 0");
                         line("  br i1 " + ok + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
@@ -4886,15 +5011,17 @@ bool LlvmModuleEmitter::emit_function(
                         std::string b1 = tmp("hkb1"), bx = tmp("hkbx");
                         line("  " + b1 + " = icmp ne i32 " + hr + ", 0");
                         line("  " + bx + " = call i64 @nb_box_bool(i1 " + b1 + ")");
-                        line("  store i64 " + bx + ", ptr " + slot);
+                        line("  br label %" + l_fjoin);
+                        line(l_fjoin + ":");
                         line("  br label %" + l_done);
                         line(l_slow + ":");
                         std::string sv = emit_stack_helper("jit_method_has_key", in.operands, "", true, Ty::Unknown, true);
-                        line("  store i64 " + sv + ", ptr " + slot);
+                        line("  br label %" + l_sjoin);
+                        line(l_sjoin + ":");
                         line("  br label %" + l_done);
                         line(l_done + ":");
                         std::string raw = tmp("hkrw");
-                        line("  " + raw + " = load i64, ptr " + slot);
+                        line("  " + raw + " = phi i64 [ " + dv + ", %" + l_djoin + " ], [ " + bx + ", %" + l_fjoin + " ], [ " + sv + ", %" + l_sjoin + " ]");
                         vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
@@ -5183,6 +5310,7 @@ bool LlvmModuleEmitter::emit_function(
                         line(l_hit + ":");
                         line("  br label %" + l_done);
                         line(l_slow + ":");
+                        emit_check_bail();
                         std::string sv = emit_stack_helper(
                             "jit_call_value", in.operands,
                             ", i32 " + std::to_string(argc) + ", i32 " + std::to_string(callee_lbl),
@@ -6222,7 +6350,9 @@ void LlvmModuleEmitter::emit_module_entry(
         for (size_t i = 0; i < functions.size(); ++i) {
             out_.append("  %struct.NariAotFunction { i32 ");
             out_.append(std::to_string(functions[i].func_index));
-            out_.append(", i32 0, ptr @");
+            out_.append(", i32 ");
+            out_.append(functions[i].param1_no_escape ? "1" : "0");
+            out_.append(", ptr @");
             out_.append(functions[i].symbol);
             out_.append(", ptr ");
             if (functions[i].fast_symbol.empty()) {

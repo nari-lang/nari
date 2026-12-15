@@ -19,6 +19,7 @@ struct LlvmFunctionDesc {
     uint32_t func_index = 0;
     std::string symbol;
     std::string fast_symbol;
+    bool param1_no_escape = false;
 };
 
 struct LlvmLeafDesc {

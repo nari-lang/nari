@@ -298,6 +298,7 @@ struct FunctionMeta {
     mutable void (*jit_entry)(VM *) = nullptr;
     mutable LeafMethodFn leaf_method = nullptr;
     mutable AotFastFn aot_fast_entry = nullptr;
+    mutable bool param1_no_escape = false;
 
     FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), return_vt(0) {
     }

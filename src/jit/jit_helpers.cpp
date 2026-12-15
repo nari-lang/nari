@@ -21,15 +21,8 @@
 
 using namespace nari::bytecode;
 
-static constexpr char kDig2[201] = "0001020304050607080910111213141516171819"
-                                   "2021222324252627282930313233343536373839"
-                                   "4041424344454647484950515253545556575859"
-                                   "6061626364656667686970717273747576777879"
-                                   "8081828384858687888990919293949596979899";
-
 // Helper functions called from JIT-compiled code.
-// Same operations as execute_instruction() but as standalone functions
-// so the JIT can call them directly.
+// Same operations as execute_instruction() but as standalone functions so the JIT can call them directly.
 
 static void jit_dispatch_script_throw(VM *vm, Value error) {
     // Bail by return; longjmp through JIT frames crashes on Windows ARM64.
@@ -561,7 +554,7 @@ int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *ou
                 if (u < 10) {
                     *dst++ = static_cast<char>('0' + u);
                 } else if (u < 100) {
-                    std::memcpy(dst, kDig2 + u * 2, 2);
+                    std::memcpy(dst, digits_lut + u * 2, 2);
                     dst += 2;
                 } else if (u < 10000) {
                     uint32_t hi = u / 100;
@@ -569,10 +562,10 @@ int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *ou
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
                 } else if (u < 1000000) {
                     uint32_t hi = u / 10000;
@@ -582,12 +575,12 @@ int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *ou
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + mid * 2, 2);
+                    std::memcpy(dst, digits_lut + mid * 2, 2);
                     dst += 2;
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
                 } else {
                     char tmp[12];
@@ -596,12 +589,12 @@ int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *ou
                         uint32_t q = u / 100;
                         uint32_t r = u - q * 100;
                         p -= 2;
-                        std::memcpy(p, kDig2 + r * 2, 2);
+                        std::memcpy(p, digits_lut + r * 2, 2);
                         u = q;
                     }
                     if (u >= 10) {
                         p -= 2;
-                        std::memcpy(p, kDig2 + u * 2, 2);
+                        std::memcpy(p, digits_lut + u * 2, 2);
                     } else {
                         *--p = static_cast<char>('0' + u);
                     }
@@ -669,7 +662,7 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                 if (u < 10) {
                     *dst++ = static_cast<char>('0' + u);
                 } else if (u < 100) {
-                    std::memcpy(dst, kDig2 + u * 2, 2);
+                    std::memcpy(dst, digits_lut + u * 2, 2);
                     dst += 2;
                 } else if (u < 10000) {
                     uint32_t hi = u / 100;
@@ -677,10 +670,10 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
                 } else if (u < 1000000) {
                     uint32_t hi = u / 10000;
@@ -690,12 +683,12 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + mid * 2, 2);
+                    std::memcpy(dst, digits_lut + mid * 2, 2);
                     dst += 2;
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
                 } else {
                     char tmp[12];
@@ -704,12 +697,12 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                         uint32_t q = u / 100;
                         uint32_t r = u - q * 100;
                         p -= 2;
-                        std::memcpy(p, kDig2 + r * 2, 2);
+                        std::memcpy(p, digits_lut + r * 2, 2);
                         u = q;
                     }
                     if (u >= 10) {
                         p -= 2;
-                        std::memcpy(p, kDig2 + u * 2, 2);
+                        std::memcpy(p, digits_lut + u * 2, 2);
                     } else {
                         *--p = static_cast<char>('0' + u);
                     }
@@ -1456,6 +1449,9 @@ static __attribute__((noinline, cold)) bool jit_invoke_delegate_trap_slow(VM *vm
                     vm->jit_call_depth < 512)) {
         d->trap_fn_raw[trap_id] = trap.raw_bits();
         d->trap_fast_entry[trap_id] = reinterpret_cast<void *>(fast_func->aot_fast_entry);
+        if (trap_id == 3) {
+            d->trap_call_no_escape = fast_func->param1_no_escape;
+        }
         const uint64_t defv = Value::none().raw_bits();
         const uint64_t a0 = argc > 0 ? args[0].raw_bits() : defv;
         const uint64_t a1 = argc > 1 ? args[1].raw_bits() : defv;
@@ -1512,7 +1508,9 @@ static __attribute__((noinline, cold)) bool jit_invoke_delegate_trap_slow(VM *vm
     return true;
 }
 
-static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
+static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast_raw(
+    VM *vm, DelegateData *d, int trap_id, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t &out_bits
+) {
     if (NARI_UNLIKELY(!d || !d->handler.is_object())) {
         return false;
     }
@@ -1526,19 +1524,30 @@ static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateDat
     }
     const Value &trap = h->fields[static_cast<size_t>(slot)];
     if (NARI_LIKELY(trap.raw_bits() == d->trap_fn_raw[trap_id] && d->trap_fast_entry[trap_id] != nullptr &&
-                    argc <= 3 && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
-        const uint64_t defv = Value::none().raw_bits();
-        const uint64_t a0 = argc > 0 ? args[0].raw_bits() : defv;
-        const uint64_t a1 = argc > 1 ? args[1].raw_bits() : defv;
-        const uint64_t a2 = argc > 2 ? args[2].raw_bits() : defv;
+                    !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
         vm->jit_call_depth++;
         const uint64_t rbits = reinterpret_cast<AotFastFn>(d->trap_fast_entry[trap_id])(vm, a0, a1, a2);
         vm->jit_call_depth--;
         if (NARI_UNLIKELY(vm->jit_bail)) {
             return false;
         }
-        out_res = Value::from_raw(rbits);
+        out_bits = rbits;
         return true;
+    }
+    return false;
+}
+
+static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
+    if (NARI_LIKELY(argc <= 3)) {
+        const uint64_t defv = Value::none().raw_bits();
+        const uint64_t a0 = argc > 0 ? args[0].raw_bits() : defv;
+        const uint64_t a1 = argc > 1 ? args[1].raw_bits() : defv;
+        const uint64_t a2 = argc > 2 ? args[2].raw_bits() : defv;
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, trap_id, a0, a1, a2, rbits))) {
+            out_res = Value::from_raw(rbits);
+            return true;
+        }
     }
     return jit_invoke_delegate_trap_slow(vm, d, trap_id, args, argc, out_res);
 }
@@ -2176,9 +2185,14 @@ int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     }
     if (recv.is_delegate()) {
         DelegateData *d = recv.get_delegate();
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 2, d->target.raw_bits(), key_bits, Value::none().raw_bits(), rbits))) {
+            const Value res = Value::from_raw(rbits);
+            return (NARI_LIKELY(res.is_bool()) ? res.get_bool() : res.as_bool()) ? 1 : 0;
+        }
         Value trap_args[2] = { d->target, key };
         Value res;
-        if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 2, trap_args, 2, res))) {
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 2, trap_args, 2, res))) {
             return (NARI_LIKELY(res.is_bool()) ? res.get_bool() : res.as_bool()) ? 1 : 0;
         }
     }
@@ -2216,9 +2230,13 @@ uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     }
     if (obj.is_delegate()) {
         DelegateData *d = obj.get_delegate();
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 0, d->target.raw_bits(), key_bits, Value::none().raw_bits(), rbits))) {
+            return rbits;
+        }
         Value trap_args[2] = { d->target, key };
         Value res;
-        if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 0, trap_args, 2, res))) {
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 0, trap_args, 2, res))) {
             return res.raw_bits();
         }
     }
@@ -2253,9 +2271,13 @@ int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t v
     }
     if (obj.is_delegate()) {
         DelegateData *d = obj.get_delegate();
+        uint64_t ignored = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 1, d->target.raw_bits(), key_bits, val_bits, ignored))) {
+            return 1;
+        }
         Value trap_args[3] = { d->target, key, Value::from_raw(val_bits) };
-        Value ignored;
-        if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 1, trap_args, 3, ignored))) {
+        Value res;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 1, trap_args, 3, res))) {
             return 1;
         }
     }
@@ -2389,6 +2411,68 @@ uint64_t aot_call_delegate_3_raw(VM *vm, uint64_t callee_bits, uint64_t a0, uint
     Value callee = Value::from_raw(callee_bits);
     if (NARI_LIKELY(callee.is_delegate())) {
         DelegateData *d = callee.get_delegate();
+        // validate the trap entry before allocating the args array
+        if (NARI_LIKELY(d && d->handler.is_object())) {
+            const ObjectObj *h = d->handler.get_obj_ptr();
+            const int32_t slot = d->trap_slots[3];
+            if (NARI_LIKELY(!h->dict_mode && h->lazy_field_mask == 0 && d->trap_shape == h->shape && slot >= 0 &&
+                            h->fields[static_cast<size_t>(slot)].raw_bits() == d->trap_fn_raw[3] &&
+                            d->trap_fast_entry[3] != nullptr && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
+                static constexpr size_t kScratchDepth = 4;
+                thread_local uint32_t scratch_depth = 0;
+                thread_local ArrayObj scratch_arrs[kScratchDepth];
+                const bool use_scratch = d->trap_call_no_escape && scratch_depth < kScratchDepth &&
+                                         !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() &&
+                                         !Value::from_raw(a2).is_heap();
+                if (NARI_LIKELY(use_scratch)) {
+                    ArrayObj *arr_obj = &scratch_arrs[scratch_depth++];
+                    arr_obj->type_tag = ValueTag::Array;
+                    if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) {
+                        arr_obj->v.reserve(3);
+                    }
+                    Value *dst = arr_obj->v.storage_begin;
+                    dst[0] = Value::from_raw(a0);
+                    dst[1] = Value::from_raw(a1);
+                    dst[2] = Value::from_raw(a2);
+                    arr_obj->v.storage_end = dst + 3;
+                    const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
+                    vm->jit_call_depth++;
+                    const uint64_t rbits =
+                        reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+                    vm->jit_call_depth--;
+                    scratch_depth--;
+                    if (NARI_UNLIKELY(vm->jit_bail)) {
+                        return UINT64_MAX;
+                    }
+                    return rbits;
+                }
+                auto &gc = GarbageCollector::instance();
+                ArrayObj *arr_obj = gc.pop_recycled_array();
+                if (NARI_UNLIKELY(!arr_obj)) {
+                    arr_obj = new ArrayObj();
+                    arr_obj->type_tag = ValueTag::Array;
+                }
+                if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) {
+                    arr_obj->v.reserve(3);
+                }
+                Value *dst = arr_obj->v.storage_begin;
+                dst[0] = Value::from_raw(a0);
+                dst[1] = Value::from_raw(a1);
+                dst[2] = Value::from_raw(a2);
+                arr_obj->v.storage_end = dst + 3;
+                gc.track_new_fast(arr_obj, static_cast<uint32_t>(sizeof(ArrayObj)));
+                const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
+                vm->jit_call_depth++;
+                const uint64_t rbits =
+                    reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+                vm->jit_call_depth--;
+                if (NARI_UNLIKELY(vm->jit_bail)) {
+                    return UINT64_MAX;
+                }
+                return rbits;
+            }
+        }
+        // slow fallback allocates once and calls jit_invoke_delegate_trap_slow
         auto &gc = GarbageCollector::instance();
         ArrayObj *arr_obj = gc.pop_recycled_array();
         if (NARI_UNLIKELY(!arr_obj)) {
@@ -2407,7 +2491,7 @@ uint64_t aot_call_delegate_3_raw(VM *vm, uint64_t callee_bits, uint64_t a0, uint
         Value arr = Value::from_raw(Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj));
         Value trap_args[2] = { d->target, arr };
         Value res;
-        if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 3, trap_args, 2, res))) {
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 3, trap_args, 2, res))) {
             return res.raw_bits();
         }
     }
@@ -2462,11 +2546,11 @@ uint64_t aot_str_concat_str_int_raw(uint64_t str_bits, int64_t n) {
         uint64_t r = u % 100;
         u /= 100;
         np -= 2;
-        std::memcpy(np, kDig2 + r * 2, 2);
+        std::memcpy(np, digits_lut + r * 2, 2);
     }
     if (u >= 10) {
         np -= 2;
-        std::memcpy(np, kDig2 + u * 2, 2);
+        std::memcpy(np, digits_lut + u * 2, 2);
     } else {
         *--np = static_cast<char>('0' + u);
     }

@@ -1,5 +1,6 @@
 // JSON builtins
 #include "common.h"
+#include "common_data.h"
 #include "json_dom.h"
 
 #include <charconv>
@@ -891,12 +892,15 @@ struct JsonDirectParser {
                 return Value::make_object();
             }
             iv_raw[count++] = v.raw_bits();
-            if (NARI_LIKELY(p < end && *p == ',' && count < expected_count)) {
+            if (NARI_LIKELY(count < expected_count)) {
                 const auto &sl = slices[count]; // ",\"key\":"
                 if (NARI_LIKELY(static_cast<size_t>(end - p) >= sl.len && json_eq_short(p, arena + sl.off, sl.len))) {
                     p += sl.len;
                     continue;
                 }
+            } else if (NARI_LIKELY(p < end && *p == '}')) {
+                p++;
+                break;
             }
             if (NARI_LIKELY(p < end && *p == '}')) {
                 p++;
@@ -1256,30 +1260,53 @@ struct JsonOutBuf {
     }
 
     NARI_ALWAYS_INLINE void put_int(int64_t v) {
-        ensure(24);
-        if (NARI_LIKELY(static_cast<uint64_t>(v) < 10000ULL)) {
-            static constexpr char digits200[201] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-                                                   "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-                                                   "8081828384858687888990919293949596979899";
-
+        if (NARI_LIKELY(static_cast<uint64_t>(v) < 100000000ULL)) {
+            ensure(8);
             uint32_t u = static_cast<uint32_t>(v);
+            auto emit_4 = [&](uint32_t x, char *dst) {
+                uint32_t q = x / 100;
+                uint32_t r = x - q * 100;
+                std::memcpy(dst, digits_lut + q * 2, 2);
+                std::memcpy(dst + 2, digits_lut + r * 2, 2);
+            };
             if (u < 10) {
                 *cur++ = static_cast<char>('0' + u);
             } else if (u < 100) {
-                std::memcpy(cur, digits200 + u * 2, 2);
+                std::memcpy(cur, digits_lut + u * 2, 2);
                 cur += 2;
             } else if (u < 1000) {
                 uint32_t q = u / 100;
                 uint32_t r = u - q * 100;
                 *cur++ = static_cast<char>('0' + q);
-                std::memcpy(cur, digits200 + r * 2, 2);
+                std::memcpy(cur, digits_lut + r * 2, 2);
                 cur += 2;
-            } else {
-                uint32_t q = u / 100;
-                uint32_t r = u - q * 100;
-                std::memcpy(cur, digits200 + q * 2, 2);
-                std::memcpy(cur + 2, digits200 + r * 2, 2);
+            } else if (u < 10000) {
+                emit_4(u, cur);
                 cur += 4;
+            } else if (static_cast<uint64_t>(v) < 100000000ULL) {
+                uint32_t hi = u / 10000;
+                uint32_t lo = u - hi * 10000;
+                if (hi < 10) {
+                    *cur++ = static_cast<char>('0' + hi);
+                } else if (hi < 100) {
+                    std::memcpy(cur, digits_lut + hi * 2, 2);
+                    cur += 2;
+                } else if (hi < 1000) {
+                    uint32_t q = hi / 100;
+                    uint32_t r = hi - q * 100;
+                    *cur++ = static_cast<char>('0' + q);
+                    std::memcpy(cur, digits_lut + r * 2, 2);
+                    cur += 2;
+                } else {
+                    emit_4(hi, cur);
+                    cur += 4;
+                }
+                emit_4(lo, cur);
+                cur += 4;
+                return;
+            } else {
+                put_int_slow(v);
+                return;
             }
             return;
         }

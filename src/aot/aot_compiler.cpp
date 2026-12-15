@@ -1024,10 +1024,88 @@ bool compile_chunk_to_elf(
                 out_chunk.functions[idx].var_names.resize(required_slots);
             }
             std::string fast_sym;
+            bool param1_no_escape = false;
             if (fast_call_funcs.count(idx) && !int48_param_fast_funcs.count(idx) && p.irf.num_params <= 3) {
                 fast_sym = "nari_aot_cfast_" + std::to_string(idx);
+                const auto &fm = chunk.functions[idx];
+                if (fm.param_count == 2 && fm.rest_param_index < 0 && fm.capture_count == 0) {
+                    const auto &irf = p.irf;
+                    std::unordered_set<uint32_t> tainted_slots;
+                    std::unordered_set<ir::ValueId> tainted_vals;
+                    tainted_slots.insert(1);
+                    bool changed = true;
+                    bool escapes = false;
+                    while (changed && !escapes) {
+                        changed = false;
+                        for (const auto &in : irf.insts) {
+                            auto is_t = [&](ir::ValueId v) { return v != ir::InvalidValue && tainted_vals.count(v) != 0; };
+                            auto mark_v = [&](ir::ValueId v) {
+                                if (v != ir::InvalidValue && tainted_vals.insert(v).second) changed = true;
+                            };
+                            auto mark_s = [&](uint32_t s) {
+                                if (tainted_slots.insert(s).second) changed = true;
+                            };
+                            if (in.op == ir::Op::LoadSlot && tainted_slots.count(in.imm_u32)) {
+                                mark_v(in.result);
+                                continue;
+                            }
+                            if (in.op == ir::Op::CopySlot) {
+                                if (in.imm_int >= 0 && tainted_slots.count(static_cast<uint32_t>(in.imm_int))) {
+                                    mark_s(in.imm_u32);
+                                }
+                                continue;
+                            }
+                            bool uses_t = false;
+                            for (ir::ValueId opv : in.operands) {
+                                if (is_t(opv)) { uses_t = true; break; }
+                            }
+                            if (!uses_t) continue;
+                            switch (in.op) {
+                                case ir::Op::Pop:
+                                    break;
+                                case ir::Op::Dup:
+                                case ir::Op::CheckType:
+                                case ir::Op::IterArray:
+                                case ir::Op::Phi:
+                                    mark_v(in.result);
+                                    break;
+                                case ir::Op::StoreSlot:
+                                    mark_s(in.imm_u32);
+                                    break;
+                                case ir::Op::LoadProperty:
+                                    if (in.imm_u32 >= chunk.strings.size() || chunk.strings[in.imm_u32] != "length") {
+                                        escapes = true;
+                                    }
+                                    break;
+                                case ir::Op::CallMethod:
+                                    if (in.operands.size() != 1 || in.imm_u32 >= chunk.strings.size() || chunk.strings[in.imm_u32] != "length") {
+                                        escapes = true;
+                                    }
+                                    break;
+                                case ir::Op::LoadIndex:
+                                    if (in.operands.size() >= 2 && is_t(in.operands[1])) {
+                                        escapes = true;
+                                    }
+                                    break;
+                                default:
+                                    escapes = true;
+                                    break;
+                            }
+                            if (escapes) break;
+                        }
+                    }
+                    if (!escapes) {
+                        for (uint32_t s : tainted_slots) {
+                            if (s < irf.captured_local_slots.size() && irf.captured_local_slots[s] != 0) {
+                                escapes = true;
+                                break;
+                            }
+                        }
+                    }
+                    param1_no_escape = !escapes;
+                }
             }
-            functions.push_back(LlvmFunctionDesc{ idx, sym, fast_sym });
+            functions.push_back(LlvmFunctionDesc{ idx, sym, fast_sym, param1_no_escape });
             stats.compiled_functions++;
         } else {
             stats.interpreted_functions++;

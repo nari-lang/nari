@@ -1153,6 +1153,7 @@ struct DelegateData : HeapHeader {
     int32_t trap_slots[4] = {-1, -1, -1, -1};
     uint64_t trap_fn_raw[4] = {0, 0, 0, 0};
     void *trap_fast_entry[4] = {nullptr, nullptr, nullptr, nullptr};
+    bool trap_call_no_escape = false;
     DelegateData(Value t, Value h) : target(t), handler(h) {
         type_tag = ValueTag::Delegate;
     }

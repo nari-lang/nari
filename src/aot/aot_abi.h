@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 #define NARI_AOT_ABI_VERSION 2u
+#define NARI_AOT_FUNC_FLAG_PARAM1_NO_ESCAPE 1u
 
 typedef void (*NariAotFn)(void *vm);
 typedef uint64_t (*NariAotFastFn)(void *vm, uint64_t a0, uint64_t a1, uint64_t a2);

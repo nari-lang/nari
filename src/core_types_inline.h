@@ -238,11 +238,15 @@ inline StringObj *GarbageCollector::pop_recycled_string_for(size_t len) noexcept
     if (NARI_LIKELY(n > 0)) {
         StringObj *s = bucket[n - 1];
         if (NARI_UNLIKELY(s->cached_len != len && n >= 2)) {
-            StringObj *s2 = bucket[n - 2];
-            if (s2->cached_len == len) {
-                bucket[n - 2] = s;
-                bucket.pop_back();
-                return s2;
+            const size_t min_i = n > 4 ? n - 4 : 0;
+            for (size_t i = n - 2; ; --i) {
+                StringObj *cand = bucket[i];
+                if (cand->cached_len == len) {
+                    bucket[i] = s;
+                    bucket.pop_back();
+                    return cand;
+                }
+                if (i == min_i) break;
             }
         }
         bucket.pop_back();

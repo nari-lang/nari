@@ -159,7 +159,10 @@ static NARI_ALWAYS_INLINE Value delegate_trap_ptr(DelegateData *d, TrapId which)
             for (int i = 0; i < 4; i++) {
                 const uint32_t slot = h->shape->slot_of(trap_field_id(static_cast<TrapId>(i)));
                 d->trap_slots[i] = slot != ObjectShape::NoSlot ? static_cast<int32_t>(slot) : -1;
+                d->trap_fn_raw[i] = 0;
+                d->trap_fast_entry[i] = nullptr;
             }
+            d->trap_call_no_escape = false;
             d->trap_shape = h->shape;
         }
         int32_t slot = d->trap_slots[static_cast<size_t>(which)];
