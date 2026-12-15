@@ -609,6 +609,13 @@ bool LlvmModuleEmitter::emit_leaf_method(
             case Op::Pop:
             case Op::Dup:
                 break;
+            case Op::CheckType: {
+                if (in.operands.size() != 1 || in.imm_u32 >= chunk.strings.size()) return false;
+                const std::string &tn = chunk.strings[in.imm_u32];
+                // leaf method values satisfy int, float, number, any and unknown checks
+                if (tn != "int" && tn != "float" && tn != "number" && tn != "any" && tn != "unknown") return false;
+                break;
+            }
             case Op::IConst:
                 if (in.imm_int < 0 || in.imm_int > 0x7FFFFFFFLL) fast_small_nonneg = false;
                 break;
@@ -732,6 +739,7 @@ bool LlvmModuleEmitter::emit_leaf_method(
                 vname[vid] = std::to_string(nb.none_tag);
                 break;
             case Op::Dup:
+            case Op::CheckType:
                 vname[vid] = vname[in.operands[0]];
                 is_raw_i64[vid] = is_raw_i64[in.operands[0]];
                 break;
@@ -2870,37 +2878,39 @@ bool LlvmModuleEmitter::emit_function(
         uint32_t json_parse_fn_idx = UINT32_MAX;
         for (uint32_t fi = 0; fi < chunk.functions.size(); ++fi) {
             const auto &cfm = chunk.functions[fi];
-            if (cfm.capture_count != 0 || cfm.code.size() > 40) continue;
+            if (cfm.capture_count != 0 || cfm.code.size() > 96) continue;
             if (cfm.param_count != 1 && cfm.param_count != 2) continue;
             // scan bytecode for the JSON wrapper builtins
+            // allow wrapper opcodes and parameter check prelude
             size_t pc = 0;
             bool only_wrapper_ops = true;
             bool has_parse = false, has_stringify = false;
             int call_cnt = 0;
             while (pc < cfm.code.size()) {
                 OpCode op = static_cast<OpCode>(cfm.code[pc]);
-                size_t isz = 1;
-                if (op == OpCode::OP_LOAD_BUILTIN && pc + 2 < cfm.code.size()) {
+                size_t osz = nari::bytecode::opcode_operand_size(op);
+                if (pc + 1 + osz > cfm.code.size()) { only_wrapper_ops = false; break; }
+                if (op == OpCode::OP_LOAD_BUILTIN) {
                     uint16_t bid = static_cast<uint16_t>((cfm.code[pc + 1] << 8) | cfm.code[pc + 2]);
                     const char *bn = ScriptRuntime::internal_builtin_name(bid);
                     if (bn && std::strcmp(bn, "__json_parse") == 0) has_parse = true;
                     else if (bn && std::strcmp(bn, "__json_stringify") == 0) has_stringify = true;
                     else { only_wrapper_ops = false; break; }
-                    isz = 3;
-                } else if (op == OpCode::OP_LOAD_VAR && pc + 2 < cfm.code.size()) {
-                    isz = 3;
-                } else if (op == OpCode::OP_CALL && pc + 3 < cfm.code.size()) {
+                } else if (op == OpCode::OP_CALL) {
                     call_cnt++;
-                    isz = 4;
-                } else if (op == OpCode::OP_CHECK_TYPE && pc + 3 < cfm.code.size()) {
-                    isz = 4;
                 } else if (op == OpCode::OP_RETURN) {
                     break;
+                } else if (op == OpCode::OP_LOAD_VAR || op == OpCode::OP_STORE_VAR ||
+                           op == OpCode::OP_LOAD_NONE || op == OpCode::OP_POP ||
+                           op == OpCode::OP_DUP || op == OpCode::OP_CHECK_TYPE ||
+                           op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_NONE ||
+                           op == OpCode::OP_NOT) {
+                    // allow wrapper and parameter check opcodes
                 } else {
                     only_wrapper_ops = false;
                     break;
                 }
-                pc += isz;
+                pc += 1 + osz;
             }
             if (only_wrapper_ops && call_cnt == 1) {
                 if (has_parse && cfm.param_count == 1) json_parse_fn_idx = fi;
@@ -5827,20 +5837,65 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 case Op::CheckType: {
                     const std::string tn = (in.imm_u32 < chunk.strings.size()) ? chunk.strings[in.imm_u32] : "";
+                    if (tn == "any" || tn == "unknown") {
+                        // top types are always satisfied
+                        if (in.type == f.inst(in.operands[0]).type) {
+                            vname[vid] = vname[in.operands[0]];
+                        } else {
+                            vname[vid] = convert_from_boxed(as_boxed(in.operands[0]), in.type);
+                        }
+                        break;
+                    }
                     Ty expected_ty = Ty::Unknown;
                     if (tn == "int") expected_ty = Ty::Int48;
                     else if (tn == "float") expected_ty = Ty::Float;
+                    else if (tn == "number") expected_ty = Ty::Number;
                     else if (tn == "bool") expected_ty = Ty::Bool;
                     else if (tn == "null") expected_ty = Ty::None;
 
                     const Ty src_ty = f.inst(in.operands[0]).type;
-                    if (expected_ty != Ty::Unknown && src_ty == expected_ty) {
+                    const bool satisfied =
+                        (expected_ty != Ty::Unknown && src_ty == expected_ty) ||
+                        ((expected_ty == Ty::Float || expected_ty == Ty::Number) &&
+                         (src_ty == Ty::Int48 || src_ty == Ty::Float || src_ty == Ty::Number));
+                    if (satisfied) {
                         // type check is known at compile time
                         if (in.type == src_ty) {
                             vname[vid] = vname[in.operands[0]];
                         } else {
                             vname[vid] = convert_from_boxed(as_boxed(in.operands[0]), in.type);
                         }
+                        break;
+                    }
+                    auto emit_check_fail_slow = [&](const std::string &bx, const std::string &l_ok, const std::string &l_fail) {
+                        line(l_fail + ":");
+                        const uint64_t ctx_pc =
+                            (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
+                        emit_stack_helper(
+                            "jit_check_type", in.operands,
+                            ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc),
+                            true, Ty::Unknown, true
+                        );
+                        line("  br label %" + l_ok);
+                        line(l_ok + ":");
+                        vname[vid] = convert_from_boxed(bx, in.type);
+                    };
+                    if (tn == "string" || tn == "array" || tn == "Array" || tn == "any[]") {
+                        const auto expected_tag = (tn == "string") ? tag._string : tag._array;
+                        std::string bx = as_boxed(in.operands[0]);
+                        std::string ih = tmp("cts_h"), hp = tmp("cts_p"), ttp = tmp("cts_tp"), tt = tmp("cts_t"), iss = tmp("cts_ok");
+                        std::string l_hp = "ctsh_" + std::to_string(tmp_id_++);
+                        std::string l_ok = "ctok_" + std::to_string(tmp_id_++);
+                        std::string l_fail = "ctfl_" + std::to_string(tmp_id_++);
+                        line("  " + ih + " = call i1 @nb_is_heap(i64 " + bx + ")");
+                        line("  br i1 " + ih + ", label %" + l_hp + ", label %" + l_fail + ", !prof !7");
+                        line(l_hp + ":");
+                        line("  " + hp + " = call ptr @nb_heap_ptr(i64 " + bx + ")");
+                        line("  " + ttp + " = getelementptr inbounds i8, ptr " + hp + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+                        line("  " + tt + " = load i8, ptr " + ttp + ", !tbaa !5");
+                        line("  " + iss + " = icmp eq i8 " + tt + ", " + std::to_string(expected_tag));
+                        line("  br i1 " + iss + ", label %" + l_ok + ", label %" + l_fail + ", !prof !7");
+                        emit_check_fail_slow(bx, l_ok, l_fail);
                         break;
                     }
                     if (expected_ty != Ty::Unknown) {
@@ -5860,26 +5915,18 @@ bool LlvmModuleEmitter::emit_function(
                             ok_c = tmp("ctn");
                             line("  " + sh + " = lshr i64 " + bx + ", 48");
                             line("  " + ok_c + " = icmp eq i64 " + sh + ", " + std::to_string(tag._none));
-                        } else { // float
-                            std::string sh = tmp("ctsh");
-                            ok_c = tmp("ctf");
+                        } else if (expected_ty == Ty::Number || expected_ty == Ty::Float) {
+                            std::string sh = tmp("ctsh"), isf = tmp("ctfl"), isi = tmp("ctin");
+                            ok_c = tmp("ctnm");
                             line("  " + sh + " = lshr i64 " + bx + ", 48");
-                            line("  " + ok_c + " = icmp ult i64 " + sh + ", " + std::to_string(tag._heap));
+                            line("  " + isf + " = icmp ult i64 " + sh + ", " + std::to_string(tag._heap));
+                            line("  " + isi + " = call i1 @nb_is_int(i64 " + bx + ")");
+                            line("  " + ok_c + " = or i1 " + isf + ", " + isi);
                         }
                         std::string l_ok = "ctok_" + std::to_string(tmp_id_++);
                         std::string l_fail = "ctfl_" + std::to_string(tmp_id_++);
                         line("  br i1 " + ok_c + ", label %" + l_ok + ", label %" + l_fail + ", !prof !7");
-                        line(l_fail + ":");
-                        const uint64_t ctx_pc =
-                            (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
-                        emit_stack_helper(
-                            "jit_check_type", in.operands,
-                            ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc),
-                            true, Ty::Unknown, true
-                        );
-                        line("  br label %" + l_ok);
-                        line(l_ok + ":");
-                        vname[vid] = convert_from_boxed(bx, in.type);
+                        emit_check_fail_slow(bx, l_ok, l_fail);
                         break;
                     }
                     const uint64_t ctx_pc =

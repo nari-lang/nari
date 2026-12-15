@@ -741,7 +741,8 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
             switch (in.op) {
                 case Op::Pop:
                 case Op::Dup:
-                    // pure stack ops on the value don't escape the array
+                case Op::CheckType:
+                    // pure stack and type check ops do not escape or mutate the array
                     break;
                 case Op::StoreSlot: {
                     // Already classified above. Re-validate: the RHS is the
@@ -2176,7 +2177,6 @@ bool inline_aot_calls(const nari::bytecode::Chunk &chunk, uint32_t caller_fidx, 
                 case Op::Throw:
                 case Op::CloseUpvalues:
                 case Op::MakeRegex:
-                case Op::CheckType:
                 case Op::NewInstance:
                     return false;
                 case Op::LoadGlobal: {
@@ -2212,9 +2212,20 @@ bool inline_aot_calls(const nari::bytecode::Chunk &chunk, uint32_t caller_fidx, 
                     }
                 };
                 switch (in.op) {
-                    case Op::StoreSlot:
+                    case Op::StoreSlot: {
+                        // self-checking store leaves the slot unchanged
+                        if (!in.operands.empty() && in.imm_u32 < caller.num_slots) {
+                            const Inst &val = caller.inst(in.operands[0]);
+                            if (val.op == Op::CheckType && val.operands.size() == 1) {
+                                const Inst &ld = caller.inst(val.operands[0]);
+                                if (ld.op == Op::LoadSlot && ld.imm_u32 == in.imm_u32) {
+                                    break;
+                                }
+                            }
+                        }
                         note_write(in.imm_u32, in.operands.empty() ? InvalidValue : in.operands[0]);
                         break;
+                    }
                     case Op::StoreImmSlot:
                     case Op::StoreBImmSlot:
                     case Op::StoreNSlot:
@@ -2232,7 +2243,7 @@ bool inline_aot_calls(const nari::bytecode::Chunk &chunk, uint32_t caller_fidx, 
         auto resolve_callee = [&](ValueId v) -> int64_t {
             for (int depth = 0; depth < 6 && v != InvalidValue; ++depth) {
                 const Inst &in = caller.inst(v);
-                if (in.op == Op::Dup && !in.operands.empty()) {
+                if ((in.op == Op::Dup || in.op == Op::CheckType) && !in.operands.empty()) {
                     v = in.operands[0];
                     continue;
                 }
@@ -2716,6 +2727,72 @@ bool inline_aot_calls(const nari::bytecode::Chunk &chunk, uint32_t caller_fidx, 
 
     if (any_inlined) {
         sort_blocks_rpo(caller);
+        // propagate read-only slot copies created by inlining
+        // so array and range analyses see the underlying local slot
+        auto is_self_check = [&](const Inst &in) -> bool {
+            if (in.op != Op::StoreSlot || in.operands.size() != 1) return false;
+            const Inst &v = caller.inst(in.operands[0]);
+            if (v.op != Op::CheckType || v.operands.size() != 1) return false;
+            const Inst &ld = caller.inst(v.operands[0]);
+            return ld.op == Op::LoadSlot && ld.imm_u32 == in.imm_u32;
+        };
+        std::vector<int> wcount(caller.num_slots, 0);
+        std::vector<ValueId> wval(caller.num_slots, InvalidValue);
+        for (const Block &b : caller.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = caller.inst(vid);
+                if (in.imm_u32 >= caller.num_slots) continue;
+                switch (in.op) {
+                    case Op::StoreSlot:
+                        if (is_self_check(in)) break;
+                        wcount[in.imm_u32]++;
+                        wval[in.imm_u32] = in.operands.empty() ? InvalidValue : in.operands[0];
+                        break;
+                    case Op::StoreImmSlot:
+                    case Op::StoreBImmSlot:
+                    case Op::StoreNSlot:
+                    case Op::StoreCSlot:
+                    case Op::CopySlot:
+                    case Op::StrAppendSlot:
+                        wcount[in.imm_u32]++;
+                        wval[in.imm_u32] = InvalidValue;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        auto is_uncap = [&](uint32_t s) {
+            return s < caller.num_slots && (s >= caller.captured_local_slots.size() || !caller.captured_local_slots[s]);
+        };
+        std::vector<uint32_t> alias(caller.num_slots, UINT32_MAX);
+        for (uint32_t dst = caller.num_params; dst < caller.num_slots; ++dst) {
+            if (wcount[dst] != 1 || wval[dst] == InvalidValue || !is_uncap(dst)) continue;
+            ValueId v = wval[dst];
+            for (int d = 0; d < 4 && v != InvalidValue; ++d) {
+                const Inst &vi = caller.inst(v);
+                if ((vi.op == Op::Dup || vi.op == Op::CheckType) && !vi.operands.empty()) {
+                    v = vi.operands[0];
+                    continue;
+                }
+                break;
+            }
+            if (v == InvalidValue) continue;
+            const Inst &src_in = caller.inst(v);
+            if (src_in.op == Op::LoadSlot && src_in.imm_u32 != dst && is_uncap(src_in.imm_u32) && wcount[src_in.imm_u32] == 1) {
+                alias[dst] = src_in.imm_u32;
+            }
+        }
+        // rewrite LoadSlot targets unless inside a self-check store
+        for (Inst &in : caller.insts) {
+            if (in.op == Op::LoadSlot && in.imm_u32 < alias.size() && alias[in.imm_u32] != UINT32_MAX) {
+                uint32_t target = alias[in.imm_u32];
+                for (int d = 0; d < 4 && target < alias.size() && alias[target] != UINT32_MAX; ++d) {
+                    target = alias[target];
+                }
+                in.imm_u32 = target;
+            }
+        }
     }
     return any_inlined;
 }

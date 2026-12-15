@@ -200,13 +200,21 @@ struct SlotWriteSummary {
     unsigned count = 0;
 };
 
+static inline bool is_self_check_store(const Func &f, const Inst &in) {
+    if (in.op != Op::StoreSlot || in.operands.size() != 1 || !valid_value(f, in.operands[0])) {
+        return false;
+    }
+    const Inst &val = f.inst(in.operands[0]);
+    return val.op == Op::CheckType && val.operands.size() == 1 && load_from_slot(f, val.operands[0], in.imm_u32);
+}
+
 static std::vector<SlotWriteSummary> collect_slot_write_summaries(const Func &f) {
     std::vector<SlotWriteSummary> writes(f.num_slots);
     for (const Block &b : f.blocks) {
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const ValueId id = b.insts[pos];
             const Inst &in = f.inst(id);
-            if (in.imm_u32 < writes.size() && is_slot_write_op(in.op)) {
+            if (in.imm_u32 < writes.size() && is_slot_write_op(in.op) && !is_self_check_store(f, in)) {
                 SlotWriteSummary &w = writes[in.imm_u32];
                 w.id = id;
                 w.block = b.id;
@@ -229,7 +237,7 @@ static std::vector<std::vector<LocatedSlotWrite>> collect_all_slot_writes(const 
     for (const Block &b : f.blocks) {
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const Inst &in = f.inst(b.insts[pos]);
-            if (in.imm_u32 < all_writes.size() && is_slot_write_op(in.op)) {
+            if (in.imm_u32 < all_writes.size() && is_slot_write_op(in.op) && !is_self_check_store(f, in)) {
                 all_writes[in.imm_u32].push_back({b.id, pos, b.insts[pos]});
             }
         }
@@ -1594,7 +1602,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                     nonneg_val[vid] = 1;
                 } else if (in.op == Op::LoadSlot && in.imm_u32 < f.num_slots && nonneg_slot[in.imm_u32]) {
                     nonneg_val[vid] = 1;
-                } else if (in.op == Op::Dup && !in.operands.empty() && in.operands[0] >= 0 && nonneg_val[in.operands[0]]) {
+                } else if ((in.op == Op::Dup || in.op == Op::CheckType) && !in.operands.empty() && in.operands[0] >= 0 && nonneg_val[in.operands[0]]) {
                     nonneg_val[vid] = 1;
                 } else if ((in.op == Op::DynAdd || in.op == Op::IAdd || in.op == Op::DynMul || in.op == Op::IMul) && in.operands.size() == 2 &&
                            in.operands[0] >= 0 && in.operands[1] >= 0 && nonneg_val[in.operands[0]] && nonneg_val[in.operands[1]]) {
@@ -1627,17 +1635,26 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                         bad_mod[s] = 1;
                     } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] >= 0) {
                         seen[s] = 1;
-                        const ValueId rhs_id = in.operands[0];
-                        if (!nonneg_val[rhs_id]) {
-                            bad_nn[s] = 1;
+                        ValueId rhs_id = in.operands[0];
+                        if (!nonneg_val[rhs_id]) bad_nn[s] = 1;
+                        while (valid_value(f, rhs_id) && (f.inst(rhs_id).op == Op::Dup || f.inst(rhs_id).op == Op::CheckType) &&
+                               f.inst(rhs_id).operands.size() == 1) {
+                            rhs_id = f.inst(rhs_id).operands[0];
                         }
                         const Inst &rhs = f.inst(rhs_id);
-                        int64_t c =
-                            ((rhs.op == Op::DynMod || rhs.op == Op::IMod) && rhs.operands.size() == 2 && rhs.operands[0] >= 0 && nonneg_val[rhs.operands[0]])
-                                ? pos_const_of(rhs.operands[1])
-                                : -1;
+                        int64_t c = ((rhs.op == Op::DynMod || rhs.op == Op::IMod) && rhs.operands.size() == 2 &&
+                                     rhs.operands[0] >= 0 && nonneg_val[rhs.operands[0]])
+                                        ? pos_const_of(rhs.operands[1])
+                                        : -1;
+                        if (c < 0 && rhs.op == Op::LoadSlot && rhs.imm_u32 < f.num_slots && mod_slot[rhs.imm_u32] > 0) {
+                            c = mod_slot[rhs.imm_u32];
+                        }
                         if (c > 0) {
                             next_mod[s] = (next_mod[s] < 0) ? c : std::max(next_mod[s], c);
+                        } else if (rhs.op == Op::IConst && rhs.imm_int >= 0 && rhs.imm_int < 0x7FFFFFFFLL) {
+                            // small non-negative constant init keeps the mod bound at least value plus one
+                            const int64_t bound = rhs.imm_int + 1;
+                            next_mod[s] = (next_mod[s] < 0) ? bound : std::max(next_mod[s], bound);
                         } else {
                             bad_mod[s] = 1;
                         }
