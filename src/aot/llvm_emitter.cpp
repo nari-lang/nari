@@ -262,6 +262,19 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret void\n"
        << "}\n\n";
 
+    ss << "define internal { ptr, i64 } @aot_f2d_grow(ptr %cur, i64 %cap, i64 %need) #0 noinline {\n"
+       << "  %dbl = shl i64 %cap, 1\n"
+       << "  %gt = icmp sgt i64 %dbl, %need\n"
+       << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
+       << "  %min_gt = icmp sgt i64 %ncap, 256\n"
+       << "  %fcap = select i1 %min_gt, i64 %ncap, i64 256\n"
+       << "  %bytes = shl i64 %fcap, 3\n"
+       << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
+       << "  %r1 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
+       << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %fcap, 1\n"
+       << "  ret { ptr, i64 } %r2\n"
+       << "}\n\n";
+
     ss << "define internal { ptr, i64, i64 } @aot_ua_store_slow(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, i64 %val, i64 %hole) #0 noinline {\n"
        << "  %nn = icmp sge i64 %idx, 0\n"
        << "  br i1 %nn, label %grow, label %neg\n"
@@ -1349,13 +1362,402 @@ bool LlvmModuleEmitter::emit_function(
         }
         return -1;
     };
+    // identify non-escaping flat 2D fixed-degree int arrays
+    struct Flat2DInfo {
+        uint32_t adj_slot = UINT32_MAX;
+        uint32_t row_slot = UINT32_MAX;
+        int64_t degree = 0;
+        std::vector<uint32_t> view_slots;
+    };
+    std::vector<Flat2DInfo> flat2d_infos;
+    std::unordered_map<uint32_t, size_t> flat2d_adj_map;
+    std::unordered_map<uint32_t, size_t> flat2d_row_map;
+    std::unordered_map<uint32_t, size_t> flat2d_view_map;
+    std::unordered_map<ValueId, size_t> flat2d_ma_adj;
+    std::unordered_map<ValueId, size_t> flat2d_ma_row;
+    std::unordered_map<ValueId, uint32_t> flat2d_li_view;
+    {
+        auto unwrap_dup = [&](ValueId v) -> ValueId {
+            for (int d = 0; d < 8 && v != InvalidValue; ++d) {
+                const Inst &di = f.inst(v);
+                if (di.op == Op::Dup && di.operands.size() == 1) v = di.operands[0];
+                else break;
+            }
+            return v;
+        };
+        auto is_slot_load = [&](ValueId v, uint32_t s) -> bool {
+            ValueId u = unwrap_dup(v);
+            return u != InvalidValue && f.inst(u).op == Op::LoadSlot && f.inst(u).imm_u32 == s;
+        };
+        std::unordered_map<ValueId, std::vector<ValueId>> users_of;
+        for (const Block &b : f.blocks) {
+            for (ValueId p : b.phis) {
+                for (ValueId op : f.inst(p).operands) {
+                    if (op != InvalidValue) users_of[op].push_back(p);
+                }
+            }
+            for (ValueId vid : b.insts) {
+                for (ValueId op : f.inst(vid).operands) {
+                    if (op != InvalidValue) users_of[op].push_back(vid);
+                }
+            }
+            if (b.terminator != InvalidValue) {
+                for (ValueId op : f.inst(b.terminator).operands) {
+                    if (op != InvalidValue) users_of[op].push_back(b.terminator);
+                }
+            }
+        }
+        auto slot_ok_base = [&](uint32_t s) -> bool {
+            if (s < f.num_params || s >= orig_slots) return false;
+            if (s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0) return false;
+            if (slot_unboxed_arr[s] || flat2d_adj_map.count(s) || flat2d_row_map.count(s) || flat2d_view_map.count(s)) return false;
+            return true;
+        };
+        // find row degree from the counted push loop
+        auto find_row_degree = [&](uint32_t adj_s, uint32_t row_s, ValueId &out_row_ma, int64_t &out_k) -> bool {
+            if (!slot_ok_base(row_s) || row_s == adj_s) return false;
+            out_row_ma = InvalidValue;
+            BlockId row_ma_blk = InvalidBlock;
+            std::vector<std::pair<BlockId, ValueId>> row_pushes;
+            std::vector<std::pair<BlockId, ValueId>> adj_pushes;
+            for (const Block &b : f.blocks) {
+                for (ValueId p : b.phis) {
+                    for (ValueId op : f.inst(p).operands) {
+                        if (is_slot_load(op, row_s)) return false;
+                    }
+                }
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if ((in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                         in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::StrAppendSlot) &&
+                        in.imm_u32 == row_s) return false;
+                    if (in.op == Op::CopySlot && (in.imm_u32 == row_s || static_cast<uint32_t>(in.imm_int) == row_s)) return false;
+                    if (in.op == Op::StoreSlot && in.imm_u32 == row_s) {
+                        ValueId rhs = unwrap_dup(in.operands[0]);
+                        const Inst &ri = f.inst(rhs);
+                        if (ri.op == Op::MakeArray && ri.operands.empty()) {
+                            if (out_row_ma != InvalidValue && out_row_ma != rhs) return false;
+                            out_row_ma = rhs;
+                            row_ma_blk = b.id;
+                            continue;
+                        }
+                        if (ri.op == Op::LoadSlot && ri.imm_u32 == row_s) continue;
+                        return false;
+                    }
+                    if (in.op == Op::Pop || in.op == Op::Dup) continue;
+                    if (in.op == Op::CallMethod && !in.operands.empty()) {
+                        if (is_slot_load(in.operands[0], row_s)) {
+                            if (in.imm_u32 == push_method_idx && in.imm_int == 1 && in.operands.size() == 2 &&
+                                f.inst(in.operands[1]).type == Ty::Int48 && !is_slot_load(in.operands[1], row_s)) {
+                                row_pushes.emplace_back(b.id, vid);
+                                continue;
+                            }
+                            return false;
+                        }
+                        for (size_t oi = 1; oi < in.operands.size(); ++oi) {
+                            if (is_slot_load(in.operands[oi], row_s)) {
+                                if (oi == 1 && in.operands.size() == 2 && in.imm_u32 == push_method_idx &&
+                                    in.imm_int == 1 && is_slot_load(in.operands[0], adj_s)) {
+                                    adj_pushes.emplace_back(b.id, vid);
+                                } else {
+                                    return false;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    for (ValueId op : in.operands) {
+                        if (is_slot_load(op, row_s)) return false;
+                    }
+                }
+                if (b.terminator != InvalidValue) {
+                    for (ValueId op : f.inst(b.terminator).operands) {
+                        if (is_slot_load(op, row_s)) return false;
+                    }
+                }
+            }
+            if (out_row_ma == InvalidValue || row_pushes.empty() || adj_pushes.size() != 1) return false;
+            auto uit = users_of.find(out_row_ma);
+            if (uit != users_of.end()) {
+                for (ValueId uid : uit->second) {
+                    const Inst &uin = f.inst(uid);
+                    if (uin.op == Op::Pop || (uin.op == Op::StoreSlot && uin.imm_u32 == row_s)) continue;
+                    return false;
+                }
+            }
+            // validate the counted loop that fills each row
+            if (row_pushes.size() == 1) {
+                const BlockId body_id = row_pushes[0].first;
+                const BlockId exit_id = adj_pushes[0].first;
+                const Block &pre = f.blocks[row_ma_blk];
+                if (pre.succs.size() != 1) return false;
+                const BlockId hdr_id = pre.succs[0];
+                const Block &hdr = f.blocks[hdr_id];
+                if (hdr.succs.size() != 2 || hdr.succs[0] != body_id || hdr.succs[1] != exit_id) return false;
+                if (hdr.terminator == InvalidValue) return false;
+                const Inst &tm = f.inst(hdr.terminator);
+                if (tm.op != Op::Branch || tm.operands.size() != 1) return false;
+                const Inst &cmp = f.inst(tm.operands[0]);
+                if (cmp.op != Op::ICmpLt || cmp.operands.size() != 2) return false;
+                const Inst &cl = f.inst(cmp.operands[0]);
+                const Inst &cr = f.inst(cmp.operands[1]);
+                if (cl.op != Op::LoadSlot || cr.op != Op::IConst) return false;
+                if (cr.imm_int < 1 || cr.imm_int > 16) return false;
+                const uint32_t ctr = cl.imm_u32;
+                if (ctr == adj_s || ctr == row_s) return false;
+                const Block &body = f.blocks[body_id];
+                if (body.succs.size() != 1 || body.succs[0] != hdr_id) return false;
+                // counter starts at 0 and increments by 1
+                bool init_zero = false;
+                for (ValueId vid : pre.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (in.op == Op::StoreImmSlot && in.imm_u32 == ctr && in.imm_int == 0) init_zero = true;
+                }
+                if (!init_zero) return false;
+                int ctr_writes_body = 0;
+                for (const Block &b : f.blocks) {
+                    for (ValueId vid : b.insts) {
+                        const Inst &in = f.inst(vid);
+                        bool writes_ctr = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                            in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                            in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                            in.op == Op::StrAppendSlot) && in.imm_u32 == ctr);
+                        if (!writes_ctr) continue;
+                        if (b.id == row_ma_blk && in.op == Op::StoreImmSlot && in.imm_int == 0) continue;
+                        if (b.id == body_id && in.op == Op::StoreSlot) {
+                            const Inst &add = f.inst(unwrap_dup(in.operands[0]));
+                            if (add.op == Op::IAdd && add.operands.size() == 2 &&
+                                is_slot_load(add.operands[0], ctr) &&
+                                f.inst(add.operands[1]).op == Op::IConst && f.inst(add.operands[1]).imm_int == 1) {
+                                ctr_writes_body++;
+                                continue;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                if (ctr_writes_body != 1) return false;
+                out_k = cr.imm_int;
+                return true;
+            }
+            return false;
+        };
+
+        for (uint32_t adj_s = f.num_params; adj_s < orig_slots; ++adj_s) {
+            if (!slot_ok_base(adj_s)) continue;
+            ValueId adj_ma = InvalidValue;
+            uint32_t row_s = UINT32_MAX;
+            std::vector<ValueId> adj_load_idxs;
+            std::unordered_set<uint32_t> view_set;
+            bool ok = true;
+            for (const Block &b : f.blocks) {
+                for (ValueId p : b.phis) {
+                    for (ValueId op : f.inst(p).operands) {
+                        if (is_slot_load(op, adj_s)) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) break;
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if ((in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                         in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::StrAppendSlot) &&
+                        in.imm_u32 == adj_s) { ok = false; break; }
+                    if (in.op == Op::CopySlot && (in.imm_u32 == adj_s || static_cast<uint32_t>(in.imm_int) == adj_s)) { ok = false; break; }
+                    if (in.op == Op::StoreSlot && in.imm_u32 == adj_s) {
+                        ValueId rhs = unwrap_dup(in.operands[0]);
+                        const Inst &ri = f.inst(rhs);
+                        if (ri.op == Op::MakeArray && ri.operands.empty()) {
+                            if (adj_ma != InvalidValue && adj_ma != rhs) { ok = false; break; }
+                            adj_ma = rhs;
+                            continue;
+                        }
+                        if (ri.op == Op::LoadSlot && ri.imm_u32 == adj_s) continue;
+                        ok = false; break;
+                    }
+                    if (in.op == Op::Pop || in.op == Op::Dup) continue;
+                    if (in.op == Op::CallMethod && !in.operands.empty()) {
+                        for (size_t oi = 1; oi < in.operands.size(); ++oi) {
+                            if (is_slot_load(in.operands[oi], adj_s)) { ok = false; break; }
+                        }
+                        if (!ok) break;
+                        if (is_slot_load(in.operands[0], adj_s)) {
+                            if (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
+                            if (in.imm_u32 == push_method_idx && in.imm_int == 1 && in.operands.size() == 2) {
+                                ValueId arg = unwrap_dup(in.operands[1]);
+                                if (f.inst(arg).op != Op::LoadSlot) { ok = false; break; }
+                                uint32_t rs = f.inst(arg).imm_u32;
+                                if (row_s == UINT32_MAX) row_s = rs;
+                                else if (row_s != rs) { ok = false; break; }
+                                continue;
+                            }
+                            ok = false; break;
+                        }
+                        continue;
+                    }
+                    if (in.op == Op::LoadProperty && !in.operands.empty() && is_slot_load(in.operands[0], adj_s)) {
+                        if (in.imm_u32 != length_method_idx) { ok = false; break; }
+                        continue;
+                    }
+                    if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
+                        if (is_slot_load(in.operands[1], adj_s)) { ok = false; break; }
+                        if (is_slot_load(in.operands[0], adj_s)) {
+                            adj_load_idxs.push_back(vid);
+                            continue;
+                        }
+                        continue;
+                    }
+                    for (ValueId op : in.operands) {
+                        if (is_slot_load(op, adj_s)) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) break;
+                if (b.terminator != InvalidValue) {
+                    for (ValueId op : f.inst(b.terminator).operands) {
+                        if (is_slot_load(op, adj_s)) { ok = false; break; }
+                    }
+                }
+                if (!ok) break;
+            }
+            if (!ok || adj_ma == InvalidValue || row_s == UINT32_MAX || adj_load_idxs.empty()) continue;
+            auto uit = users_of.find(adj_ma);
+            if (uit != users_of.end()) {
+                for (ValueId uid : uit->second) {
+                    const Inst &uin = f.inst(uid);
+                    if (uin.op == Op::Pop || (uin.op == Op::StoreSlot && uin.imm_u32 == adj_s)) continue;
+                    ok = false; break;
+                }
+            }
+            if (!ok) continue;
+            // every row load must flow into the view slot
+            std::unordered_map<ValueId, uint32_t> local_li_view;
+            for (ValueId lid : adj_load_idxs) {
+                uint32_t vs = UINT32_MAX;
+                auto lit = users_of.find(lid);
+                if (lit == users_of.end()) { ok = false; break; }
+                for (ValueId uid : lit->second) {
+                    const Inst &uin = f.inst(uid);
+                    if (uin.op == Op::Pop) continue;
+                    if (uin.op == Op::CallMethod && uin.operands.size() == 1 && uin.operands[0] == lid &&
+                        uin.imm_u32 == length_method_idx && uin.imm_int == 0) continue;
+                    if (uin.op == Op::LoadProperty && uin.operands.size() == 1 && uin.operands[0] == lid &&
+                        uin.imm_u32 == length_method_idx) continue;
+                    if (uin.op == Op::StoreSlot && uin.operands.size() == 1 && unwrap_dup(uin.operands[0]) == lid) {
+                        if (vs == UINT32_MAX) vs = uin.imm_u32;
+                        else if (vs != uin.imm_u32) { ok = false; break; }
+                        continue;
+                    }
+                    ok = false; break;
+                }
+                if (!ok || vs == UINT32_MAX || !slot_ok_base(vs) || vs == adj_s || vs == row_s) { ok = false; break; }
+                local_li_view[lid] = vs;
+                view_set.insert(vs);
+            }
+            if (!ok) continue;
+            ValueId row_ma = InvalidValue;
+            int64_t degree = 0;
+            if (!find_row_degree(adj_s, row_s, row_ma, degree)) continue;
+            // validate view slots read only length or indexed values
+            for (uint32_t vs : view_set) {
+                for (const Block &b : f.blocks) {
+                    for (ValueId p : b.phis) {
+                        for (ValueId op : f.inst(p).operands) {
+                            if (is_slot_load(op, vs)) { ok = false; break; }
+                        }
+                        if (!ok) break;
+                    }
+                    if (!ok) break;
+                    for (ValueId vid : b.insts) {
+                        const Inst &in = f.inst(vid);
+                        if ((in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                             in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::StrAppendSlot) &&
+                            in.imm_u32 == vs) { ok = false; break; }
+                        if (in.op == Op::CopySlot && (in.imm_u32 == vs || static_cast<uint32_t>(in.imm_int) == vs)) { ok = false; break; }
+                        if (in.op == Op::StoreSlot && in.imm_u32 == vs) {
+                            ValueId rhs = unwrap_dup(in.operands[0]);
+                            auto mit = local_li_view.find(rhs);
+                            if (mit != local_li_view.end() && mit->second == vs) continue;
+                            if (f.inst(rhs).op == Op::LoadSlot && f.inst(rhs).imm_u32 == vs) continue;
+                            ok = false; break;
+                        }
+                        if (in.op == Op::Pop || in.op == Op::Dup) continue;
+                        if (in.op == Op::CallMethod && !in.operands.empty()) {
+                            for (size_t oi = 1; oi < in.operands.size(); ++oi) {
+                                if (is_slot_load(in.operands[oi], vs)) { ok = false; break; }
+                            }
+                            if (!ok) break;
+                            if (is_slot_load(in.operands[0], vs)) {
+                                if (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
+                                ok = false; break;
+                            }
+                            continue;
+                        }
+                        if (in.op == Op::LoadProperty && !in.operands.empty() && is_slot_load(in.operands[0], vs)) {
+                            if (in.imm_u32 != length_method_idx) { ok = false; break; }
+                            continue;
+                        }
+                        if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
+                            if (is_slot_load(in.operands[1], vs)) { ok = false; break; }
+                            continue;
+                        }
+                        for (ValueId op : in.operands) {
+                            if (is_slot_load(op, vs)) { ok = false; break; }
+                        }
+                        if (!ok) break;
+                    }
+                    if (!ok) break;
+                    if (b.terminator != InvalidValue) {
+                        for (ValueId op : f.inst(b.terminator).operands) {
+                            if (is_slot_load(op, vs)) { ok = false; break; }
+                        }
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) break;
+            }
+            if (!ok) continue;
+
+            const size_t idx = flat2d_infos.size();
+            Flat2DInfo info;
+            info.adj_slot = adj_s;
+            info.row_slot = row_s;
+            info.degree = degree;
+            info.view_slots.assign(view_set.begin(), view_set.end());
+            flat2d_infos.push_back(std::move(info));
+            flat2d_adj_map[adj_s] = idx;
+            flat2d_row_map[row_s] = idx;
+            flat2d_ma_adj[adj_ma] = idx;
+            flat2d_ma_row[row_ma] = idx;
+            gc_root_slot[adj_ma] = UINT32_MAX;
+            gc_root_slot[row_ma] = UINT32_MAX;
+            slot_in_alloca[adj_s] = false;
+            slot_wt_alloca[adj_s] = false;
+            slot_in_alloca[row_s] = false;
+            slot_wt_alloca[row_s] = false;
+            for (uint32_t vs : view_set) {
+                flat2d_view_map[vs] = idx;
+                slot_in_alloca[vs] = false;
+                slot_wt_alloca[vs] = false;
+            }
+            for (const auto &kv : local_li_view) {
+                flat2d_li_view[kv.first] = kv.second;
+            }
+        }
+    }
     auto emit_ua_cleanup = [&]() {
-        if (!has_unboxed_arr) return;
-        for (uint32_t s = 0; s < orig_slots; ++s) {
-            if (!slot_unboxed_arr[s] || const_int_arr_global.count(s)) continue;
-            std::string p = tmp("uafp");
-            line("  " + p + " = load ptr, ptr %uap_" + std::to_string(s));
-            line("  call void @aot_ua_free(ptr " + p + ", ptr %uas_" + std::to_string(s) + ")");
+        if (has_unboxed_arr) {
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (!slot_unboxed_arr[s] || const_int_arr_global.count(s)) continue;
+                std::string p = tmp("uafp");
+                line("  " + p + " = load ptr, ptr %uap_" + std::to_string(s));
+                line("  call void @aot_ua_free(ptr " + p + ", ptr %uas_" + std::to_string(s) + ")");
+            }
+        }
+        for (const auto &fi : flat2d_infos) {
+            std::string p = tmp("f2fp");
+            line("  " + p + " = load ptr, ptr %f2p_" + std::to_string(fi.adj_slot));
+            line("  call void @free(ptr " + p + ")");
         }
     };
 
@@ -2467,6 +2869,23 @@ bool LlvmModuleEmitter::emit_function(
             line("  store i64 0, ptr %ual_" + ss_id);
             line("  %uac_" + ss_id + " = alloca i64");
             line("  store i64 64, ptr %uac_" + ss_id);
+        } else if (s < orig_slots && flat2d_adj_map.count(s)) {
+            const auto &fi = flat2d_infos[flat2d_adj_map[s]];
+            std::string id = std::to_string(s);
+            line("  %f2p_" + id + " = alloca ptr");
+            line("  store ptr null, ptr %f2p_" + id);
+            line("  %f2r_" + id + " = alloca i64");
+            line("  store i64 0, ptr %f2r_" + id);
+            line("  %f2c_" + id + " = alloca i64");
+            line("  store i64 0, ptr %f2c_" + id);
+            line("  %f2t_" + id + " = alloca [" + std::to_string(fi.degree) + " x i64], align 16");
+            line("  %f2rl_" + id + " = alloca i64");
+            line("  store i64 0, ptr %f2rl_" + id);
+        } else if (s < orig_slots && flat2d_view_map.count(s)) {
+            line("  %f2v_" + std::to_string(s) + " = alloca i64");
+            line("  store i64 -1, ptr %f2v_" + std::to_string(s));
+        } else if (s < orig_slots && flat2d_row_map.count(s)) {
+            // backed by the flat 2D table and row length allocas
         } else if (slot_in_alloca[s]) {
             const char *ty = llvm_ty_for(slot_alloca_ty[s]);
             line("  %slot_" + std::to_string(s) + " = alloca " + ty);
@@ -3132,7 +3551,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_load_var", {}, ", i32 " + std::to_string(s), true, in.type);
                         break;
                     }
-                    if (s < orig_slots && slot_unboxed_arr[s]) {
+                    if (s < orig_slots && (slot_unboxed_arr[s] || flat2d_adj_map.count(s) || flat2d_row_map.count(s) || flat2d_view_map.count(s))) {
                         vname[vid] = "0";
                         break;
                     }
@@ -3177,7 +3596,7 @@ bool LlvmModuleEmitter::emit_function(
                         emit_stack_helper("jit_store_var", { src }, ", i32 " + std::to_string(s), false, Ty::Unknown);
                         break;
                     }
-                    if (s < orig_slots && slot_unboxed_arr[s]) {
+                    if (s < orig_slots && (slot_unboxed_arr[s] || flat2d_adj_map.count(s) || flat2d_row_map.count(s) || flat2d_view_map.count(s))) {
                         break;
                     }
                     if (s < orig_slots && slot_in_alloca[s]) {
@@ -3894,6 +4313,83 @@ bool LlvmModuleEmitter::emit_function(
                             break;
                         }
                     }
+                    if (auto f2li = flat2d_li_view.find(vid); f2li != flat2d_li_view.end()) {
+                        const uint32_t vs = f2li->second;
+                        const auto &fi = flat2d_infos[flat2d_view_map[vs]];
+                        std::string id = std::to_string(fi.adj_slot);
+                        std::string rows = tmp("f2r"), ok = tmp("f2ok"), idx;
+                        if (f.inst(in.operands[1]).type == Ty::Int48) {
+                            idx = as_i64(in.operands[1]);
+                            line("  " + rows + " = load i64, ptr %f2r_" + id);
+                            line("  " + ok + " = icmp ult i64 " + idx + ", " + rows);
+                        } else {
+                            std::string ib = as_boxed(in.operands[1]);
+                            std::string ii = tmp("f2ii"), l_oki = "f2oi_" + std::to_string(tmp_id_++);
+                            std::string l_bad = "f2bi_" + std::to_string(tmp_id_++), l_dn = "f2di_" + std::to_string(tmp_id_++);
+                            line("  " + ii + " = call i1 @nb_is_int(i64 " + ib + ")");
+                            line("  br i1 " + ii + ", label %" + l_oki + ", label %" + l_bad + ", !prof !7");
+                            line(l_oki + ":");
+                            std::string ui = tmp("f2ui"), r2 = tmp("f2r2"), inb = tmp("f2ib"), sel = tmp("f2sl");
+                            line("  " + ui + " = call i64 @nb_unbox_int(i64 " + ib + ")");
+                            line("  " + r2 + " = load i64, ptr %f2r_" + id);
+                            line("  " + inb + " = icmp ult i64 " + ui + ", " + r2);
+                            line("  " + sel + " = select i1 " + inb + ", i64 " + ui + ", i64 -1");
+                            line("  store i64 " + sel + ", ptr %f2v_" + std::to_string(vs));
+                            line("  br label %" + l_dn);
+                            line(l_bad + ":");
+                            line("  store i64 -1, ptr %f2v_" + std::to_string(vs));
+                            line("  br label %" + l_dn);
+                            line(l_dn + ":");
+                            vname[vid] = "0";
+                            break;
+                        }
+                        std::string sel = tmp("f2sl");
+                        line("  " + sel + " = select i1 " + ok + ", i64 " + idx + ", i64 -1");
+                        line("  store i64 " + sel + ", ptr %f2v_" + std::to_string(vs));
+                        vname[vid] = "0";
+                        break;
+                    }
+                    if (f.inst(in.operands[0]).op == Op::LoadSlot && flat2d_view_map.count(f.inst(in.operands[0]).imm_u32)) {
+                        const uint32_t vs = f.inst(in.operands[0]).imm_u32;
+                        const auto &fi = flat2d_infos[flat2d_view_map[vs]];
+                        std::string id = std::to_string(fi.adj_slot);
+                        std::string rv = tmp("f2rv"), rok = tmp("f2rok"), idx = as_i64(in.operands[1]);
+                        std::string jok = tmp("f2jok"), ok = tmp("f2ok");
+                        std::string l_hit = "f2lh_" + std::to_string(tmp_id_++);
+                        std::string l_oob = "f2lo_" + std::to_string(tmp_id_++);
+                        std::string l_dn = "f2ld_" + std::to_string(tmp_id_++);
+                        line("  " + rv + " = load i64, ptr %f2v_" + std::to_string(vs));
+                        line("  " + rok + " = icmp sge i64 " + rv + ", 0");
+                        line("  " + jok + " = icmp ult i64 " + idx + ", " + std::to_string(fi.degree));
+                        line("  " + ok + " = and i1 " + rok + ", " + jok);
+                        line("  br i1 " + ok + ", label %" + l_hit + ", label %" + l_oob + ", !prof !7");
+                        line(l_hit + ":");
+                        std::string fp = tmp("f2fp"), base = tmp("f2bs"), pos = tmp("f2ps"), ep = tmp("f2ep"), val = tmp("f2vl");
+                        line("  " + fp + " = load ptr, ptr %f2p_" + id);
+                        line("  " + base + " = mul nuw nsw i64 " + rv + ", " + std::to_string(fi.degree));
+                        line("  " + pos + " = add nuw nsw i64 " + base + ", " + idx);
+                        line("  " + ep + " = getelementptr inbounds i64, ptr " + fp + ", i64 " + pos);
+                        line("  " + val + " = load i64, ptr " + ep);
+                        line("  br label %" + l_dn);
+                        line(l_oob + ":");
+                        line("  br label %" + l_dn);
+                        line(l_dn + ":");
+                        if (in.type == Ty::Int48) {
+                            std::string pr = tmp("f2pr");
+                            line("  " + pr + " = phi i64 [ " + val + ", %" + l_hit + " ], [ 0, %" + l_oob + " ]");
+                            vname[vid] = pr;
+                        } else {
+                            std::string pr = tmp("f2pr");
+                            line("  " + pr + " = phi i64 [ " + val + ", %" + l_hit + " ], [ -9223372036854775808, %" + l_oob + " ]");
+                            ua_raw_i64[vid] = pr;
+                            std::string bx = tmp("f2bx"), is_h = tmp("f2ih"), sel = tmp("f2sel");
+                            line("  " + is_h + " = icmp eq i64 " + pr + ", -9223372036854775808");
+                            line("  " + bx + " = call i64 @nb_box_int(i64 " + pr + ")");
+                            line("  " + sel + " = select i1 " + is_h + ", i64 " + std::to_string(nb.none_tag) + ", i64 " + bx);
+                            vname[vid] = convert_from_boxed(sel, in.type);
+                        }
+                        break;
+                    }
                     int ua_s = ua_slot_of(in.operands[0]);
                     if (ua_s >= 0) {
                         auto cit = const_int_arr_global.find(static_cast<uint32_t>(ua_s));
@@ -4356,6 +4852,44 @@ bool LlvmModuleEmitter::emit_function(
                     const uint32_t argc = static_cast<uint32_t>(in.imm_int);
                     // inline length calls
                     if (midx == length_method_idx && argc == 0 && in.operands.size() == 1) {
+                        const Inst &recv_i = f.inst(in.operands[0]);
+                        if (recv_i.op == Op::LoadSlot && flat2d_adj_map.count(recv_i.imm_u32)) {
+                            std::string ln = tmp("f2len");
+                            line("  " + ln + " = load i64, ptr %f2r_" + std::to_string(recv_i.imm_u32));
+                            vname[vid] = (in.type == Ty::Int48) ? ln : [&]() {
+                                std::string bx = tmp("f2lbx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + ln + ")");
+                                return convert_from_boxed(bx, in.type);
+                            }();
+                            break;
+                        }
+                        if (recv_i.op == Op::LoadSlot && flat2d_view_map.count(recv_i.imm_u32)) {
+                            const auto &fi = flat2d_infos[flat2d_view_map[recv_i.imm_u32]];
+                            std::string rv = tmp("f2vr"), ok = tmp("f2ok"), ln = tmp("f2vln");
+                            line("  " + rv + " = load i64, ptr %f2v_" + std::to_string(recv_i.imm_u32));
+                            line("  " + ok + " = icmp sge i64 " + rv + ", 0");
+                            line("  " + ln + " = select i1 " + ok + ", i64 " + std::to_string(fi.degree) + ", i64 0");
+                            vname[vid] = (in.type == Ty::Int48) ? ln : [&]() {
+                                std::string bx = tmp("f2lbx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + ln + ")");
+                                return convert_from_boxed(bx, in.type);
+                            }();
+                            break;
+                        }
+                        if (auto f2lv = flat2d_li_view.find(in.operands[0]); f2lv != flat2d_li_view.end()) {
+                            const uint32_t vs = f2lv->second;
+                            const auto &fi = flat2d_infos[flat2d_view_map[vs]];
+                            std::string rv = tmp("f2vr"), ok = tmp("f2ok"), ln = tmp("f2vln");
+                            line("  " + rv + " = load i64, ptr %f2v_" + std::to_string(vs));
+                            line("  " + ok + " = icmp sge i64 " + rv + ", 0");
+                            line("  " + ln + " = select i1 " + ok + ", i64 " + std::to_string(fi.degree) + ", i64 0");
+                            vname[vid] = (in.type == Ty::Int48) ? ln : [&]() {
+                                std::string bx = tmp("f2lbx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + ln + ")");
+                                return convert_from_boxed(bx, in.type);
+                            }();
+                            break;
+                        }
                         int ua_s = ua_slot_of(in.operands[0]);
                         if (ua_s >= 0) {
                             auto cit = const_int_arr_global.find(static_cast<uint32_t>(ua_s));
@@ -4489,6 +5023,53 @@ bool LlvmModuleEmitter::emit_function(
                     }
                     // inline unboxed array push
                     if (midx == push_method_idx && argc == 1 && in.operands.size() == 2) {
+                        const Inst &recv_i = f.inst(in.operands[0]);
+                        if (recv_i.op == Op::LoadSlot && flat2d_row_map.count(recv_i.imm_u32)) {
+                            const auto &fi = flat2d_infos[flat2d_row_map[recv_i.imm_u32]];
+                            std::string id = std::to_string(fi.adj_slot);
+                            std::string rl = tmp("f2rl"), ep = tmp("f2rep"), rl2 = tmp("f2rl2");
+                            std::string val = as_i64(in.operands[1]);
+                            line("  " + rl + " = load i64, ptr %f2rl_" + id);
+                            line("  " + ep + " = getelementptr inbounds [" + std::to_string(fi.degree) + " x i64], ptr %f2t_" + id + ", i64 0, i64 " + rl);
+                            line("  store i64 " + val + ", ptr " + ep);
+                            line("  " + rl2 + " = add nuw nsw i64 " + rl + ", 1");
+                            line("  store i64 " + rl2 + ", ptr %f2rl_" + id);
+                            vname[vid] = std::to_string(nb.none_tag);
+                            break;
+                        }
+                        if (recv_i.op == Op::LoadSlot && flat2d_adj_map.count(recv_i.imm_u32)) {
+                            const auto &fi = flat2d_infos[flat2d_adj_map[recv_i.imm_u32]];
+                            std::string id = std::to_string(fi.adj_slot);
+                            std::string k_str = std::to_string(fi.degree);
+                            std::string p = tmp("f2p"), rows = tmp("f2r"), cap = tmp("f2c");
+                            std::string off = tmp("f2off"), need = tmp("f2nd"), room = tmp("f2rm");
+                            std::string l_grow = "f2g_" + std::to_string(tmp_id_++);
+                            std::string l_wr = "f2w_" + std::to_string(tmp_id_++);
+                            line("  " + p + " = load ptr, ptr %f2p_" + id);
+                            line("  " + rows + " = load i64, ptr %f2r_" + id);
+                            line("  " + cap + " = load i64, ptr %f2c_" + id);
+                            line("  " + off + " = mul nuw nsw i64 " + rows + ", " + k_str);
+                            line("  " + need + " = add nuw nsw i64 " + off + ", " + k_str);
+                            line("  " + room + " = icmp ule i64 " + need + ", " + cap);
+                            line("  br i1 " + room + ", label %" + l_wr + ", label %" + l_grow + ", !prof !7");
+                            line(l_grow + ":");
+                            std::string gr = tmp("f2gr"), np = tmp("f2np"), nc = tmp("f2nc");
+                            line("  " + gr + " = call { ptr, i64 } @aot_f2d_grow(ptr " + p + ", i64 " + cap + ", i64 " + need + ") #0");
+                            line("  " + np + " = extractvalue { ptr, i64 } " + gr + ", 0");
+                            line("  " + nc + " = extractvalue { ptr, i64 } " + gr + ", 1");
+                            line("  store ptr " + np + ", ptr %f2p_" + id);
+                            line("  store i64 " + nc + ", ptr %f2c_" + id);
+                            line("  br label %" + l_wr);
+                            line(l_wr + ":");
+                            std::string wp = tmp("f2wp"), dstp = tmp("f2dp"), nr = tmp("f2nr");
+                            line("  " + wp + " = load ptr, ptr %f2p_" + id);
+                            line("  " + dstp + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + off);
+                            line("  call void @llvm.memcpy.p0.p0.i64(ptr " + dstp + ", ptr %f2t_" + id + ", i64 " + std::to_string(fi.degree * 8) + ", i1 false)");
+                            line("  " + nr + " = add nuw nsw i64 " + rows + ", 1");
+                            line("  store i64 " + nr + ", ptr %f2r_" + id);
+                            vname[vid] = std::to_string(nb.none_tag);
+                            break;
+                        }
                         int ua_s = ua_slot_of(in.operands[0]);
                         if (ua_s >= 0) {
                             std::string ss_id = std::to_string(ua_s);
@@ -5358,6 +5939,24 @@ bool LlvmModuleEmitter::emit_function(
                     vname[vid] = emit_stack_helper("jit_call_spread", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                     break;
                 case Op::MakeArray: {
+                    if (auto f2a = flat2d_ma_adj.find(vid); f2a != flat2d_ma_adj.end()) {
+                        const auto &fi = flat2d_infos[f2a->second];
+                        std::string id = std::to_string(fi.adj_slot);
+                        std::string cp = tmp("f2cp");
+                        line("  " + cp + " = load ptr, ptr %f2p_" + id);
+                        line("  call void @free(ptr " + cp + ")");
+                        line("  store ptr null, ptr %f2p_" + id);
+                        line("  store i64 0, ptr %f2r_" + id);
+                        line("  store i64 0, ptr %f2c_" + id);
+                        vname[vid] = "0";
+                        break;
+                    }
+                    if (auto f2r = flat2d_ma_row.find(vid); f2r != flat2d_ma_row.end()) {
+                        const auto &fi = flat2d_infos[f2r->second];
+                        line("  store i64 0, ptr %f2rl_" + std::to_string(fi.adj_slot));
+                        vname[vid] = "0";
+                        break;
+                    }
                     auto mit = make_array_ua_slot.find(vid);
                     if (mit != make_array_ua_slot.end()) {
                         if (const_int_arr_global.count(mit->second)) {
