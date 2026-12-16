@@ -1181,6 +1181,23 @@ bool LlvmModuleEmitter::emit_function(
                         continue;
                     }
                     if (in.op == Op::Pop || in.op == Op::Dup) continue;
+                    if (in.op == Op::CheckType && in.operands.size() == 1 && is_my_load(in.operands[0])) {
+                        // ignore a dead type check on a non-escaping local array
+                        bool only_pop = true;
+                        for (const Block &ub : f.blocks) {
+                            for (ValueId uvid : ub.insts) {
+                                const Inst &uin = f.inst(uvid);
+                                if (uin.op == Op::Pop) continue;
+                                for (ValueId op : uin.operands) {
+                                    if (op == vid) { only_pop = false; break; }
+                                }
+                                if (!only_pop) break;
+                            }
+                            if (!only_pop) break;
+                        }
+                        if (only_pop) continue;
+                        return false;
+                    }
                     if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
                         if (is_my_load(in.operands[1])) return false;
                         continue;
