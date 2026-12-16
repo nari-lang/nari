@@ -728,8 +728,33 @@ bool compile_chunk_to_elf(
     prepared.reserve(chunk.functions.size());
 
     std::unordered_set<uint32_t> immutable_targets;
+    ir::GlobalTypeMap global_func_return_types;
     for (const auto &kv : immutable_global_funcs) {
         immutable_targets.insert(kv.second);
+        ir::Func tmp_ir;
+        if (!ir::build(chunk, kv.second, tmp_ir)) continue;
+        ir::Ty ret_ty = ir::Ty::Bottom;
+        bool ok = true;
+        for (const auto &b : tmp_ir.blocks) {
+            if (b.terminator == ir::InvalidValue) continue;
+            const auto &tm = tmp_ir.inst(b.terminator);
+            if (tm.op != ir::Op::Return) continue;
+            if (tm.operands.empty() || tm.operands[0] == ir::InvalidValue) { ok = false; break; }
+            const auto &rv = tmp_ir.inst(tm.operands[0]);
+            if (rv.op != ir::Op::CheckType || rv.imm_u32 >= chunk.strings.size()) { ok = false; break; }
+            const std::string &tn = chunk.strings[rv.imm_u32];
+            ir::Ty t = (tn == "int") ? ir::Ty::Int48
+                     : (tn == "float") ? ir::Ty::Float
+                     : (tn == "bool") ? ir::Ty::Bool
+                     : (tn == "null") ? ir::Ty::None
+                                      : ir::Ty::Unknown;
+            if (t == ir::Ty::Unknown) { ok = false; break; }
+            if (ret_ty == ir::Ty::Bottom) ret_ty = t;
+            else if (ret_ty != t) { ok = false; break; }
+        }
+        if (ok && ret_ty != ir::Ty::Bottom) {
+            global_func_return_types[kv.first] = ret_ty;
+        }
     }
 
     auto run_ir_pipeline = [&](uint32_t idx, bool int48_params, ir::Func &irf, std::vector<ir::Ty> &slot_types) -> bool {
@@ -758,7 +783,7 @@ bool compile_chunk_to_elf(
 
         ir::infer_types(
             irf, slot_types, &global_const_types, nullptr, int48_params, nullptr, &global_const_ints,
-            UINT32_MAX, UINT32_MAX, nullptr, &chunk.strings
+            UINT32_MAX, UINT32_MAX, nullptr, &chunk.strings, &global_func_return_types
         );
         ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irf);
         ir::specialize_string_add(irf);
@@ -777,13 +802,13 @@ bool compile_chunk_to_elf(
         ir::IntArraySlots ro_int_arr_slots = ir::analyze_array_of_int_arrays_and_length_loops(irf, push_idx, length_idx);
         ir::infer_types(
             irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-            length_idx, char_code_at_idx, &string_slots, &chunk.strings
+            length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
         );
         for (int r = 0; r < 2; ++r) {
             ir::mark_bounded_mod_arith(irf, global_const_ints, char_code_at_idx, &int_arr_slots, push_idx);
             ir::infer_types(
                 irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings
+                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
             );
         }
         for (int it = 0; it < 8; ++it) {
@@ -794,7 +819,7 @@ bool compile_chunk_to_elf(
             ro_int_arr_slots = std::move(next_ro);
             ir::infer_types(
                 irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings
+                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
             );
         }
         ir::mark_bounded_binary_accumulators(irf, filled_slots, push_idx);
@@ -803,14 +828,14 @@ bool compile_chunk_to_elf(
             int_arr_slots = std::move(next);
             ir::infer_types(
                 irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings
+                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
             );
         }
         for (int r = 0; r < 3; ++r) {
             ir::mark_bounded_mod_arith(irf, global_const_ints, char_code_at_idx, &int_arr_slots, push_idx);
             ir::infer_types(
                 irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings
+                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
             );
         }
         ir::specialize_types(irf, &global_const_ints);

@@ -1001,7 +1001,8 @@ void infer_types(
     uint32_t length_method_name_idx,
     uint32_t char_code_at_name_idx,
     const StringSlots *string_slots,
-    const std::vector<std::string> *chunk_strings
+    const std::vector<std::string> *chunk_strings,
+    const GlobalTypeMap *global_func_return_types
 ) {
     // Optimistic init: non-param slots start Bottom (refined upward by their stores).
     // Params are dynamically typed at entry, so Unknown.
@@ -1061,6 +1062,17 @@ void infer_types(
                     break;
                 }
                 case Op::Call:
+                    nt = Ty::Unknown;
+                    if (global_func_return_types && !in.operands.empty()) {
+                        const Inst &callee = func.inst(in.operands[0]);
+                        if (callee.op == Op::LoadGlobal) {
+                            auto it = global_func_return_types->find(callee.imm_u32);
+                            if (it != global_func_return_types->end()) {
+                                nt = it->second;
+                            }
+                        }
+                    }
+                    break;
                 case Op::CallSpread:
                 case Op::LoadProperty:
                 case Op::LoadCapture:

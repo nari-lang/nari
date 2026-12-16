@@ -85,7 +85,8 @@ void infer_types(
     uint32_t length_method_name_idx = UINT32_MAX,
     uint32_t char_code_at_name_idx = UINT32_MAX,
     const StringSlots *string_slots = nullptr,
-    const std::vector<std::string> *chunk_strings = nullptr
+    const std::vector<std::string> *chunk_strings = nullptr,
+    const GlobalTypeMap *global_func_return_types = nullptr
 );
 
 // Changes dynamic numeric operations into typed operations when the lattice
