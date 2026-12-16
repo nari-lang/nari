@@ -4322,6 +4322,11 @@ bool LlvmModuleEmitter::emit_function(
                             idx = as_i64(in.operands[1]);
                             line("  " + rows + " = load i64, ptr %f2r_" + id);
                             line("  " + ok + " = icmp ult i64 " + idx + ", " + rows);
+                        } else if (!ua_raw_i64[in.operands[1]].empty()) {
+                            // INT64_MIN hole or out of bounds value fails the unsigned compare
+                            idx = ua_raw_i64[in.operands[1]];
+                            line("  " + rows + " = load i64, ptr %f2r_" + id);
+                            line("  " + ok + " = icmp ult i64 " + idx + ", " + rows);
                         } else {
                             std::string ib = as_boxed(in.operands[1]);
                             std::string ii = tmp("f2ii"), l_oki = "f2oi_" + std::to_string(tmp_id_++);

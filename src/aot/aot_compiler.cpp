@@ -798,6 +798,14 @@ bool compile_chunk_to_elf(
             );
         }
         ir::mark_bounded_binary_accumulators(irf, filled_slots, push_idx);
+        ir::mark_bounded_count_arrays(irf, filled_slots, push_idx);
+        if (ir::IntArraySlots next = ir::analyze_int_array_slots(irf, push_idx, length_idx); next != int_arr_slots) {
+            int_arr_slots = std::move(next);
+            ir::infer_types(
+                irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
+                length_idx, char_code_at_idx, &string_slots, &chunk.strings
+            );
+        }
         for (int r = 0; r < 3; ++r) {
             ir::mark_bounded_mod_arith(irf, global_const_ints, char_code_at_idx, &int_arr_slots, push_idx);
             ir::infer_types(

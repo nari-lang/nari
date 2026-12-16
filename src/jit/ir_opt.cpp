@@ -3184,6 +3184,126 @@ void mark_bounded_mod_arith(
     }
 }
 
+void mark_bounded_count_arrays(Func &f, const IntArraySlots &filled_array_slots, uint32_t push_method_name_idx) {
+    if (filled_array_slots.empty() || f.blocks.empty() || f.num_slots == 0) return;
+    static constexpr int64_t kMaxCountBound = (int64_t{ 1 } << 40);
+
+    auto unwrap_dup = [&](ValueId v) -> ValueId {
+        for (int d = 0; d < 8 && v != InvalidValue; ++d) {
+            const Inst &di = f.inst(v);
+            if (di.op == Op::Dup && di.operands.size() == 1) v = di.operands[0];
+            else break;
+        }
+        return v;
+    };
+    auto is_slot_load = [&](ValueId v, uint32_t s) -> bool {
+        v = unwrap_dup(v);
+        return v != InvalidValue && f.inst(v).op == Op::LoadSlot && f.inst(v).imm_u32 == s;
+    };
+
+    // map simple counted loop bodies to their trip count
+    std::unordered_map<BlockId, int64_t> body_trip_count;
+    for (const Block &hdr : f.blocks) {
+        if (hdr.succs.size() != 2 || hdr.terminator == InvalidValue) continue;
+        const Inst &tm = f.inst(hdr.terminator);
+        if (tm.op != Op::Branch || tm.operands.size() != 1) continue;
+        const Inst &cmp = f.inst(tm.operands[0]);
+        if ((cmp.op != Op::ICmpLt && cmp.op != Op::DynCmpLt) || cmp.operands.size() != 2) continue;
+        const Inst &cl = f.inst(cmp.operands[0]);
+        const Inst &cr = f.inst(cmp.operands[1]);
+        if (cl.op != Op::LoadSlot || cr.op != Op::IConst) continue;
+        if (cr.imm_int <= 0 || cr.imm_int > 100000000LL) continue;
+        const uint32_t ctr = cl.imm_u32;
+        const BlockId body_id = hdr.succs[0];
+        const Block &body = f.blocks[body_id];
+        if (body.succs.size() != 1 || body.succs[0] != hdr.id) continue;
+        bool has_init = false;
+        int writes = 0;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                 in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                 in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                 in.op == Op::StrAppendSlot) && in.imm_u32 == ctr);
+                if (!w) continue;
+                writes++;
+                if (in.op == Op::StoreImmSlot && in.imm_int == 0 && b.succs.size() == 1 && b.succs[0] == hdr.id) {
+                    has_init = true;
+                    continue;
+                }
+                if (b.id == body_id && in.op == Op::StoreSlot && in.operands.size() == 1) {
+                    const Inst &add = f.inst(unwrap_dup(in.operands[0]));
+                    if ((add.op == Op::IAdd || add.op == Op::DynAdd) && add.operands.size() == 2 &&
+                        is_slot_load(add.operands[0], ctr) &&
+                        f.inst(add.operands[1]).op == Op::IConst && f.inst(add.operands[1]).imm_int == 1) {
+                        continue;
+                    }
+                }
+                has_init = false;
+                writes = -1000;
+                break;
+            }
+            if (writes < 0) break;
+        }
+        if (has_init && writes == 2) {
+            body_trip_count[body_id] = cr.imm_int;
+        }
+    }
+    if (body_trip_count.empty()) return;
+
+    for (uint32_t s : filled_array_slots) {
+        if (s >= f.num_slots) continue;
+        if (s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0) continue;
+        std::vector<ValueId> adds_to_mark;
+        int64_t max_accum = 0;
+        bool ok = true;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                if (in.op == Op::CallMethod && !in.operands.empty() && is_slot_load(in.operands[0], s)) {
+                    if (in.imm_u32 == push_method_name_idx && in.imm_int == 1 && in.operands.size() == 2) {
+                        const Inst &av = f.inst(unwrap_dup(in.operands[1]));
+                        if (av.op == Op::IConst && av.imm_int == 0) continue;
+                    }
+                    ok = false;
+                    break;
+                }
+                if (in.op == Op::StoreIndex && in.operands.size() == 3 && is_slot_load(in.operands[0], s)) {
+                    const ValueId rhs_id = unwrap_dup(in.operands[2]);
+                    const Inst &rhs = f.inst(rhs_id);
+                    if (rhs.op == Op::IConst && rhs.imm_int == 0) continue;
+                    if ((rhs.op == Op::DynAdd || rhs.op == Op::IAdd) && rhs.operands.size() == 2) {
+                        auto tit = body_trip_count.find(b.id);
+                        if (tit == body_trip_count.end()) { ok = false; break; }
+                        const Inst &lhs_i = f.inst(unwrap_dup(rhs.operands[0]));
+                        const Inst &c_i = f.inst(unwrap_dup(rhs.operands[1]));
+                        if (lhs_i.op == Op::LoadIndex && lhs_i.proven_inbounds && lhs_i.operands.size() == 2 &&
+                            is_slot_load(lhs_i.operands[0], s) &&
+                            c_i.op == Op::IConst && c_i.imm_int >= 1 && c_i.imm_int <= 1024) {
+                            const int64_t inc = tit->second * c_i.imm_int;
+                            if (max_accum > kMaxCountBound - inc) { ok = false; break; }
+                            max_accum += inc;
+                            adds_to_mark.push_back(rhs_id);
+                            continue;
+                        }
+                    }
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) break;
+        }
+        if (ok && !adds_to_mark.empty()) {
+            for (ValueId aid : adds_to_mark) {
+                Inst &ain = f.inst(aid);
+                ain.proven_int48 = true;
+                ain.type = Ty::Int48;
+            }
+        }
+    }
+}
+
 } // namespace ir
 } // namespace jit
 } // namespace nari
