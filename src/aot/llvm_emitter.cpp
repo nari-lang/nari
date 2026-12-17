@@ -2312,6 +2312,9 @@ bool LlvmModuleEmitter::emit_function(
                     if (uas >= 0 && const_int_arr_global.count(static_cast<uint32_t>(uas))) {
                         reads_const_arr = true;
                     }
+                    if (f.inst(ci.operands[0]).op == Op::LoadSlot && flat2d_view_map.count(f.inst(ci.operands[0]).imm_u32)) {
+                        reads_const_arr = true;
+                    }
                 }
                 if (ci.op == Op::StoreSlot && ci.imm_u32 == iv_slot && !ci.operands.empty()) {
                     const Inst &rhs_i = f.inst(ci.operands[0]);
