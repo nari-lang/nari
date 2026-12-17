@@ -1,3 +1,5 @@
+import fs from "std/fs";
+import { JSON } from "std/serialization";
 func usage() {
     print("Usage: ffi_bindgen.nari --input <header.h> --output <bindings.nari> [options]")
     print("Options:")
