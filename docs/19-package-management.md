@@ -1,280 +1,55 @@
-# Package Management Prototype
+# Package Management
 
-> **Status: proposal, not implemented.** The global store, the manifest, the
-> lockfile and the `nari pkg` command described here do not exist yet. The
-> `import` forms shown (`import x from "..."`, `import { a } from "..."`,
-> `import { a as b } from "..."`, `import "...";`) *are* implemented and work
-> today against local files. Everything involving package resolution is design
-> only, so the examples below cannot run.
->
-> `acme/json` is a fictional example package used throughout. It is not a real
-> module. Do not confuse it with the real importable modules under `std/`,
-> which are: `archive`, `collections`, `date`, `encoding`, `hash`, `logger`,
-> `path`, `prelude`, `random`, `regex`, `url`, `uuid`. There is no `std/json`.
+Package management in Nari is split between two pieces of software:
 
-This document proposes a package-management design for Nari that avoids two common failure modes:
+| Piece | Lives in | Responsibility |
+|---|---|---|
+| **Interpreter import resolution** | this repository (`src/parser/module_resolver.cpp`, `src/parser/parse_util.cpp`) | At import time, turn a bare package specifier (`"vendor/json"`) into a file on disk, using the project's `nari.toml` + `nari.lock.toml` and the shared package store. Offline, read-only, no network, no registry access. |
+| **npkg** | [nari-lang/npkg](https://github.com/nari-lang/npkg) - a separate tool, written in Nari | Everything else: creating projects, editing manifests, resolving version graphs, downloading and verifying archives, populating the shared store, writing lockfiles, and publishing to a registry. |
 
-1. **Node-style duplication** where the same dependency is copied into many projects.
-2. **Python-style environment sprawl** where users accumulate many isolated interpreter/package environments.
+## Quick start
 
-The design favors a **global immutable package store** plus **per-project lockfiles**, with no per-project package copies.
-
-## Goals
-
-- One shared package store for all projects.
-- Reproducible builds via a lockfile.
-- Minimal parser changes.
-- Good support for pure `.nari` source packages.
-- Future support for precompiled `.naric` packages.
-- No requirement to create a full per-project environment.
-
-## Non-Goals for the First Prototype
-
-- Solving multi-version package isolation perfectly.
-- Supporting arbitrary install scripts.
-- Building a full central registry protocol.
-- Replacing the existing file-based `import` flow for local project code.
-
-## Key Idea
-
-Use three layers:
-
-1. **Manifest**: human-edited project metadata and dependency ranges.
-2. **Lockfile**: exact resolved versions and integrity hashes.
-3. **Global store**: immutable unpacked packages shared across all projects.
-
-That gives the reproducibility of Python lock-based workflows without the "one full environment per project" cost, and the deduplication Node generally lacks.
-
-## Store Layout
-
-A layout close to this is recommended:
-
-```text
-~/.nari/
-  store/
-    pkg/
-      <package-id>/
-        nari.toml
-        src/
-        naric/
-    src/
-      <archive-hash>/
-  cache/
-    registry/
-    downloads/
-  abi/
-    <abi-version>/
-      build/
-        <package-id>/
+```sh
+npkg init my-app vendor/my-app   # creates my-app/nari.toml + src/main.nari
+cd my-app
+npkg add vendor/json@^1.2.0      # edits nari.toml, resolves, installs
+npkg install                     # (re)install from nari.lock.toml
+nari src/main.nari               # run, bare imports resolve via the lockfile
 ```
 
-### Important Change from `~/.nari/<VERSION>/packages/...`
-
-Using the full interpreter version as the top-level directory will cause avoidable duplication.
-
-Instead, separate:
-
-- **Package store identity**: based on package contents.
-- **Language/package ABI**: used only for compiled artifacts.
-- **Interpreter release version**: mostly irrelevant for pure source packages.
-
-A better package path is:
-
-```text
-~/.nari/store/pkg/<name>@<version>-<sha256_digest>/
+```nari
+import json from "vendor/json";
+import { decode } from "vendor/json/decode";
+import "vendor/json/encode";     // side-effect import of a subpath export
 ```
 
-The store identity uses all 64 hexadecimal digits of the SHA-256 digest.
-Short hashes are for display only; the store has no legacy layout fallback.
+## Files
 
-Examples:
+### `nari.toml` - the manifest
 
-```text
-~/.nari/store/pkg/std-json@1.4.0-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4/
-~/.nari/store/pkg/acme-http@0.2.1-9f8e7d6c9f8e7d6c9f8e7d6c9f8e7d6c9f8e7d6c9f8e7d6c9f8e7d6c9f8e7d6c/
-```
+Serves three roles: root project manifest, published-package manifest, and workspace root.
 
-Then compiled caches can live under an ABI-scoped path:
-
-```text
-~/.nari/abi/1/build/std-json@1.4.0-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4/
-```
-
-This avoids reinstalling source packages every time Nari itself changes.
-
-## Package Identity
-
-Each installed package should be identified by:
-
-- package name
-- exact version
-- normalized source hash
-
-Recommended ID format:
-
-```text
-<name>@<version>-<short_hash>
-```
-
-Where `<short_hash>` is derived from the package archive or normalized file tree, not just the name.
-
-## Manifest Format
-
-TOML is a good choice for the prototype.
-
-Reasons:
-
-- easier to read and edit by hand than JSON
-- still straightforward to parse in C++
-- works well for manifests and lockfiles
-- avoids inventing a custom format too early
-
-Suggested filename:
-
-```text
-nari.toml
-```
-
-Example:
+**Root project manifest** (what `npkg init` writes, minus `[dependencies]`):
 
 ```toml
 packageFormat = 1
-name = "acme/my-app"
+name = "vendor/my-app"
 version = "0.1.0"
 entry = "src/main.nari"
-registries = ["https://packages.nari-lang.org/index.toml"]
 
 [dependencies]
-"acme/json" = { version = ^1.4.0 }
-"acme/http" = { version = ~0.2.0 }
-"local/util" = { path = "../util" }
+"vendor/json" = { version = "^1.2.0" }
+"vendor/util" = { path = "../util" }
 ```
 
-## Formal Schema: `nari.toml`
-
-The root project manifest and the published package manifest use the same file name, but they are validated in slightly different modes.
-
-### Common Top-Level Keys
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `packageFormat` | integer | yes | Schema version. Start with `1`. |
-| `name` | string | yes | Canonical package or project name. |
-| `version` | string | yes | Semantic version string like `0.1.0`. |
-| `dependencies` | table | no | Dependency declarations keyed by package name. |
-| `registries` | array of strings | no | Registry index URLs. Usually only needed in the root manifest. |
-
-### Root Project Keys
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `entry` | string | yes | Entry file for the application or package executable. |
-
-### Published Package Keys
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `exports` | table | yes | Export map from import subpath to source or compiled file. |
-
-### Name Rules
-
-For the MVP, package names should follow this shape:
-
-```text
-<namespace>/<name>
-```
-
-Examples:
-
-```text
-acme/json
-acme/http
-wearr/termui
-```
-
-Recommended restrictions:
-
-- lowercase ASCII only
-- allowed characters: `a-z`, `0-9`, `-`, `_`, `/`
-- exactly one `/` separator for the MVP
-- no leading or trailing `/`
-- no `.` or `..` path segments
-
-### Version Rules
-
-For the MVP, versions should use semantic versioning:
-
-```text
-MAJOR.MINOR.PATCH
-```
-
-Examples:
-
-```text
-1.0.0
-0.2.4
-12.1.3
-```
-
-Version requirement strings in dependencies may support a limited range syntax initially:
-
-- exact: `1.2.3`
-- compatible: `^1.2.3`
-- patch/minor constrained: `~1.2.3`
-
-### Dependency Entry Schema
-
-Each key in `[dependencies]` is a package name. Each value is an inline table.
-
-Allowed shapes:
-
-```toml
-[dependencies]
-"acme/json" = { version = ^1.4.0 }
-"acme/http" = { version = ~0.2.0 }
-"local/util" = { path = "../util" }
-```
-
-Formal rules:
-
-| Field | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `version` | string | conditional | Required for registry dependencies. |
-| `path` | string | conditional | Required for local path dependencies. |
-
-Validation rules:
-
-- exactly one of `version` or `path` must be present
-- the prototype parser accepts bare semver tokens like `0.1.0`, `^1.2.3`, and `~1.2.3` inside dependency inline tables
-- `path` must be relative in the MVP
-- dependency keys must be unique
-- a package cannot depend on itself
-
-### Root Manifest Example
+**Published package manifest** - same file, but `[exports]` is what consumers resolve through:
 
 ```toml
 packageFormat = 1
-name = "acme/my-app"
-version = "0.1.0"
-entry = "src/main.nari"
-registries = ["https://packages.nari-lang.org/index.toml"]
-
-[dependencies]
-"acme/json" = { version = ^1.4.0 }
-"acme/http" = { version = ~0.2.0 }
-"local/util" = { path = "../util" }
-```
-
-## Package Manifest
-
-Each published package should also contain a manifest.
-
-Example:
-
-```toml
-packageFormat = 1
-name = "acme/json"
+name = "vendor/json"
 version = "1.4.0"
+description = "JSON helpers"      # recommended for registry listings
+license = "MIT"                   # recommended
 
 [exports]
 "." = "src/json.nari"
@@ -282,567 +57,318 @@ encode = "src/encode.nari"
 decode = "src/decode.nari"
 
 [dependencies]
-"std/strings" = { version = "^1.0.0" }
+"vendor/text" = { version = "^2.0.0" }
 ```
 
-### Package Manifest Schema
+| Key | Where | Required | Notes |
+|---|---|---|---|
+| `packageFormat` | everywhere | yes | Integer, must be `1`. |
+| `name` | everywhere except a virtual workspace root | yes | See name rules below. |
+| `version` | everywhere except a virtual workspace root | yes | Strict semver `MAJOR.MINOR.PATCH` (prerelease/build suffixes allowed). |
+| `entry` | root manifest | yes for npkg | Entry file. npkg requires it for a root project, the interpreter never reads it. |
+| `registries` | root manifest | no | Registry index URLs (see Registry). Usually only set on the root. |
+| `[dependencies]` | anywhere | no | Inline tables only (below). |
+| `[exports]` | published packages | yes (for importers) | Subpath → file inside the package. The interpreter's whole world. |
+| `[workspace]` | workspace root | no | `members = [...]` glob list (below). |
+| `description`, `license`, … | anywhere | no | Free-form top-level scalars, `description`/`license`/a `README.md` are *recommended* at publish time (warnings only). |
 
-Published packages use `nari.toml` too.
-
-Required fields:
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `packageFormat` | integer | yes | Must currently be `1`. |
-| `name` | string | yes | Canonical package name. |
-| `version` | string | yes | Exact package version. |
-| `exports` | table | yes | Export map used by import resolution. |
-
-Optional fields:
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `dependencies` | table | no | Same schema as root dependencies. |
-| `registries` | array of strings | no | Usually omitted for published packages. |
-
-### `exports` Schema
-
-The `exports` table maps import subpaths to files inside the package.
-
-Example:
+Dependency entries must be inline tables with **exactly one** of `version`
+or `path` (npkg panics on both or neither):
 
 ```toml
-[exports]
-"." = "src/json.nari"
-encode = "src/encode.nari"
-decode = "src/decode.nari"
+[dependencies]
+"vendor/json" = { version = "^1.2.0" }
+"vendor/util" = { path = "../util" }
 ```
 
-Resolution rules:
+The version value may be bare (`^1.2.0`) or quoted (`"^1.2.0"`), both parse.
+`path` is resolved relative to the manifest's directory, and a path
+dependency's own `nari.toml` must agree with the dependency name.
 
-- `import "acme/json";` resolves through `exports["."]`
-- `import "acme/json/encode";` resolves through `exports["encode"]`
-- `import "acme/json/decode";` resolves through `exports["decode"]`
+**Name rules** At most 128 characters, one of `package`, `vendor/package`, or `@scope/package`.
+Each `/`-separated segment starts with a lowercase letter or digit followed
+by lowercase letters, digits, `.`, `_`, or `-`.
 
-Validation rules:
+### `nari.lock.toml` - the lockfile
 
-- every export target must be a relative path inside the package
-- export targets must not escape the package root
-- export targets should point to either `.nari` or `.naric`
-- `"."` must exist for any package intended to be imported by its bare name
-
-## Lockfile Format
-
-Suggested filename:
-
-```text
-nari.lock.toml
-```
-
-This file should be generated, not hand-edited.
-
-Example:
+Generated by npkg, never hand-edited. It pins the exact resolved graph so
+installs are reproducible and offline once the store is warm.
 
 ```toml
 lockfileVersion = 1
-root = "acme/my-app@0.1.0"
+root = "vendor/my-app@0.1.0"
 
-[packages."acme/json"]
+[packages."vendor/json"]
 version = "1.4.0"
-integrity = "sha256-..."
-storePath = "~/.nari/store/pkg/std-json@1.4.0-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
-
-[packages."acme/json".dependencies]
-"std/strings" = "1.0.2"
-
-[packages."std/strings"]
-version = "1.0.2"
-integrity = "sha256-..."
-storePath = "~/.nari/store/pkg/std-strings@1.0.2-f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3"
-```
-
-## Formal Schema: `nari.lock.toml`
-
-The lockfile is generated by tooling and should preserve exact resolution state.
-
-### Top-Level Keys
-
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `lockfileVersion` | integer | yes | Start with `1`. |
-| `root` | string | yes | Root project identity, usually `<name>@<version>`. |
-| `packages` | table | yes | Exact resolved package set keyed by package name. |
-
-### Package Entry Schema
-
-Each package entry is stored under:
-
-```toml
-[packages."<package-name>"]
-```
-
-Required fields:
-
-| Field | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `version` | string | yes | Exact resolved version. |
-| `integrity` | string | yes | Content hash, for example `sha256-...`. |
-| `storePath` | string | yes | Absolute or store-relative installed package path. |
-
-Optional fields:
-
-| Field | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `source` | string | no | Example values: `registry`, `path`. |
-
-Dependency pins are stored under a nested table:
-
-```toml
-[packages."acme/json".dependencies]
-"std/strings" = "1.0.2"
-```
-
-Validation rules:
-
-- every package listed in a dependency table must also exist under `[packages]`
-- dependency values in the lockfile are exact versions, not ranges
-- the flat-graph MVP means there is only one `[packages."name"]` entry per package name
-- `storePath` must point under `~/.nari/store/pkg/`
-
-### Lockfile Example
-
-```toml
-lockfileVersion = 1
-root = "acme/my-app@0.1.0"
-
-[packages."acme/json"]
-version = "1.4.0"
-integrity = "sha256-abc123..."
-storePath = "~/.nari/store/pkg/std-json@1.4.0-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
+integrity = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 source = "registry"
+storePath = "/home/you/.nari/store/pkg/vendor-json@1.4.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+registry = "https://npkg.org/registry/index.toml"
 
-[packages."acme/json".dependencies]
-"std/strings" = "1.0.2"
-
-[packages."std/strings"]
-version = "1.0.2"
-integrity = "sha256-def456..."
-storePath = "~/.nari/store/pkg/std-strings@1.0.2-f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3f0e1d2c3"
-source = "registry"
+[packages."vendor/json".dependencies]
+"vendor/text" = "2.0.1"
 ```
 
-## Import Design
+| Field | Meaning |
+|---|---|
+| `lockfileVersion` | `1` single-package, `2` workspace (below). |
+| `root` / `workspaceRoot` | `"<name>@<version>"` of the project (v1) or workspace (v2). For a virtual workspace root it is `"virtual:<abs path>"`. |
+| `[packages."<name>"]` | One entry per package name |
+| `version` | Exact resolved version. |
+| `integrity` | `sha256-<64 hex>`: the registry archive hash for registry packages, or the tree hash for path/workspace packages (see Integrity). |
+| `source` | `registry`, `path`, or `workspace`. |
+| `storePath` | Absolute install location **as recorded on the machine that ran npkg**. Machine-specific, see portability below. |
+| `registry` | Only for registry packages: the index URL it came from. |
+| `[packages."<name>".dependencies]` | That package's resolved dependency versions (exact, not ranges). |
 
-Import statements should not need a `pkg:` prefix.
+The interpreter reads only `version`, `integrity`, `storePath`, and the
+package names from the lockfile, it ignores `lockfileVersion`, `root`,
+`source`, and the dependency tables. npkg decides if the lockfile is stale.
 
-Nari already accepts string-based imports, so the resolver can distinguish local paths from package names without changing the surface syntax much.
+### The shared store
 
-However, the long-term direction should be a **proper language-level module syntax** rather than relying only on side-effect imports and globals.
-
-## Proposed Language-Level Import Syntax
-
-The package system should pair with a real import/export model.
-
-### Namespace Import
-
-This should import the module namespace as a single value:
-
-```nari
-import json from "acme/json";
-
-let value = json.decode("{\"ok\":true}");
-```
-
-Semantics:
-
-- `json` is a module namespace object
-- the object exposes all exported bindings from `acme/json`
-- the namespace object should be read-only from user code
-
-This fits well with the existing FFI-style `import name from "..."` syntax.
-
-### Named Imports
-
-This should import selected symbols directly:
-
-```nari
-import { json_decode } from "acme/json";
-
-let value = json_decode("{\"ok\":true}");
-```
-
-Aliasing should also be supported:
-
-```nari
-import { json_decode as decode, json_encode as encode } from "acme/json";
-```
-
-### Side-Effect Imports
-
-The current form should remain valid for modules that only need top-level execution:
-
-```nari
-import "./polyfills.nari";
-import "./config/bootstrap.nari";
-```
-
-### Suggested Import Forms
-
-For the MVP, these forms give a complete and coherent model:
-
-```nari
-import "./side_effect_only.nari";
-import json from "acme/json";
-import { json_decode } from "acme/json";
-import { json_decode as decode } from "acme/json";
-```
-
-## Proposed Export Syntax
-
-To support named imports cleanly, Nari should gain explicit export syntax.
-
-### Exported Declarations
-
-Recommended forms:
-
-```nari
-export func json_decode(text) {
-  // ...
-}
-
-export func json_encode(value) {
-  // ...
-}
-
-export let JSON_VERSION = "1.0";
-```
-
-### Export Lists
-
-It should also be possible to export existing bindings explicitly:
-
-```nari
-func json_decode(text) {
-  // ...
-}
-
-func json_encode(value) {
-  // ...
-}
-
-export { json_decode, json_encode };
-```
-
-Aliased exports may be useful later:
-
-```nari
-export { json_decode as decode };
-```
-
-### Module Namespace Semantics
-
-When a module is imported with:
-
-```nari
-import json from "acme/json";
-```
-
-the runtime should produce a namespace object roughly equivalent to:
+Installed packages live once, shared by every project:
 
 ```text
-{
-  json_decode: <function>,
-  json_encode: <function>,
-  JSON_VERSION: "1.0"
-}
+$NARI_HOME/store/pkg/<name>@<version>-<sha256 digest>/
+    nari.toml
+    src/...
+    .npkg-installed.json        ← {name, version, integrity} completeness marker
+$NARI_HOME/cache/npkg/          ← download/staging scratch space
+$NARI_HOME/npkg/credentials     ← npkg login state (POSIX: dir 0700, file 0600)
 ```
 
-except treated as an immutable module namespace rather than a normal mutable object.
+`$NARI_HOME` defaults to `~/.nari` (`%USERPROFILE%\.nari` on Windows when
+`HOME` is unset). `<name>` has `/` replaced with `-` (`vendor/json` →
+`vendor-json`, `@scope/json` → `@scope-json`).
 
-### Example Module
+## How the interpreter resolves a bare import
 
-```nari
-// acme/json/src/json.nari
-export func json_decode(text) {
-  // ...
-}
+1. **`std/<name>` takes priority** Anything under `std/` resolves to the
+   embedded stdlib module table. A user package cannot shadow `std/*`.
+2. **Path-like specifiers are files, not packages.** `./x`, `../x`, absolute
+   paths, and anything ending in `.nari`, `.naric`, `.so`, `.dll`, or
+   `.dylib` bypass package resolution entirely. (A path that points at a
+   *directory* resolves through that directory's `nari.toml` `"."` export.)
+3. **Otherwise it is a package import.** The resolver walks up from the
+   importing file to the nearest `nari.toml` (the *project root*), then
+   walks up from there to the nearest `nari.lock.toml` (which, in a workspace, is the workspace-root lockfile).
+4. **Match the package.** Candidate names are the manifest's
+   `[dependencies]` keys plus the lockfile's `[packages.*]` keys. The
+   specifier matches a candidate if it equals it or starts with
+   `"<candidate>/"`, the longest matching prefix wins. As a fallback, the
+   short name (last segment - `json` for `vendor/json`) also matches, but
+   only if it is unambiguous across both sets, an ambiguous alias is
+   silently disabled.
+5. **Pick the package root**, in order:
+   1. the lockfile's recorded `storePath`, if it exists and contains a
+      `nari.toml` on this machine.
+   2. the store location *derived* from the portable lockfile fields:
+      `$NARI_HOME/store/pkg/<name>@<version>-<integrity digest>`, this is
+      what makes a lockfile written on another machine work.
+   3. a `path` dependency from the manifest, resolved relative to the
+      project root.
+6. **Apply `[exports]`.** The remainder of the specifier after the matched
+   prefix is the export key (`"."` for the bare package, `"encode"` for
+   `"vendor/json/encode"`). The resolved file is
+   `<package root>/<exports[key]>`.
 
-export func json_encode(value) {
-  // ...
-}
+> Failure at any step is a hard parser error naming the specifier and the
+> likely cause (no enclosing `nari.toml`, package not listed in the manifest,
+> no installed package/`path` found, including the derived store path it
+> looked for, or no such export). 
 
-export let JSON_VERSION = "1.0";
+Notable consequences:
+
+- A package import with no enclosing `nari.toml` always fails, there is no global install mode.
+- The interpreter does **not** validate semver, manifest schema, export
+  targets staying inside the package, or that the store contents match the lockfile digest.
+- Named/namespace imports (`import { x } from "pkg"`, `import p from "pkg"`)
+  work for package imports from `.nari` sources. They are **not yet
+  supported from `.naric` modules**. Importing a compiled package must use the side-effect form (`import "pkg";`) for now.
+
+## How npkg resolves and installs
+
+`npkg install` (and `add`/`update`, which funnel into the same resolver in
+`lib/store.nari`):
+
+1. **Discover the workspace**, if any (below), otherwise the project is the
+   single manifest at the target directory.
+2. **Walk the dependency graph** from the root manifest(s). For each
+   dependency: a workspace member resolves locally, a `path` spec resolves
+   to the local directory (which must not contain `path` specs of its own
+   if it came from a registry), a `version` spec is looked up in the
+   registry index and the highest satisfying version wins.
+3. **The graph is flat**: one version per package name across the whole
+   project. Two requirements that resolve to different versions of the same
+   package are a hard conflict error, not a silent pick. Dependency cycles
+   are also an error.
+4. **Materialize into the store.** Registry packages are downloaded,
+   hash-verified, extracted, validated (manifest name/version must match
+   the resolution), and staged-then-renamed into place with a
+   `.npkg-installed.json` marker. Path and workspace packages are copied
+   the same way, keyed by tree hash. An already-complete store entry
+   (marker matches name+version+integrity) is reused with no network.
+5. **Write `nari.lock.toml`** only after every package materialized
+   successfully (`update` deliberately keeps the old lockfile until the new
+   resolution fully succeeds).
+
+`npkg install` on a project with an up-to-date lockfile whose packages are
+all in the store is a no-network no-op. If the lockfile is stale it
+re-resolves, if the lockfile is current but a store entry is missing or
+incomplete, it restores exactly the locked version+checksum from the
+registry and fails if the registry no longer supplies them.
+
+## Version requirements
+
+Syntax: `*` / `latest` / empty (any release version), exact `1.2.3`,
+compatible `^1.2.3`, patch/minor `~1.2.3`. Semantics (`lib/semver.nari`):
+
+| Requirement | Matches |
+|---|---|
+| `*`, `latest` | Highest non-prerelease version. |
+| `1.2.3` | Exactly `1.2.3` (prerelease suffix must match exactly too). |
+| `~1.2.3` | `>=1.2.3`, same major **and** minor (`<1.3.0`). |
+| `^1.2.3` | `>=1.2.3`, same major (`<2.0.0`). |
+| `^0.2.3` | `>=0.2.3`, same major+minor (`<0.3.0`). |
+| `^0.0.3` | Exactly `0.0.3`. |
+
+Prerelease versions are excluded unless the requirement itself names a
+prerelease of the same `MAJOR.MINOR.PATCH`. Build metadata (`+...`) is
+validated but ignored for ordering. `npkg add <name>[@<req>]` takes the
+same syntax (`@latest` = `*`), bare `<name>` means `*`.
+
+## Registry
+
+Dependency resolution reads a static TOML index (not the registry API):
+
+```text
+GET <registry base>/registry/index.toml
 ```
-
-Consumers could then write either:
-
-```nari
-import json from "acme/json";
-print(json.JSON_VERSION);
-```
-
-or:
-
-```nari
-import { json_decode } from "acme/json";
-let value = json_decode("{}");
-```
-
-## Package Specifiers
-
-Suggested package specifiers:
-
-```nari
-import "acme/json";
-import "acme/json/encode";
-```
-
-Local imports stay as they are:
-
-```nari
-import "./helpers.nari";
-import "../shared/config.nari";
-import "/usr/local/share/nari/site/init.nari";
-import "acme/json";
-```
-
-That means the parser can continue treating imports as strings while the resolver adds package-aware behavior.
-
-In practice, once real module syntax exists, the preferred forms should become:
-
-```nari
-import json from "acme/json";
-import { json_decode } from "acme/json";
-```
-
-## Resolution Rules
-
-For a first prototype:
-
-1. If the import starts with `./`, `../`, or `/`, treat it as a file path.
-2. Otherwise, treat it as a package import.
-3. Package exports are resolved through the package manifest's `exports` table.
-4. The resolved export points to a `.nari` or `.naric` file in the global store.
-
-This gives a clean rule:
-
-- path-like string => file import
-- bare specifier => package import
-
-For the language-level syntax, resolution should work like this:
-
-1. Resolve the string specifier to either a file module or package module.
-2. Load and execute the target module once.
-3. Construct the module namespace from explicit exports.
-4. Bind either:
-  - the whole namespace for `import name from "specifier";`
-  - selected bindings for `import { a, b as c } from "specifier";`
-
-This is a better long-term fit than the current global-export behavior.
-
-## Dependency Strategy
-
-### MVP Recommendation: Flat Graph
-
-If package management lands before the full import/export overhaul, the current module system still has these limitations:
-
-- no selective imports
-- no aliases
-- global export leakage
-
-So the first package manager should intentionally enforce:
-
-- **at most one resolved version per package name in an application graph**
-
-This is a major simplification, but it matches the current language better.
-
-If two packages require incompatible versions of the same dependency, installation should fail with a clear resolution error.
-
-That is much better than pretending side-by-side versions work before module isolation exists.
-
-### Later Upgrade Path
-
-After Nari gains namespaced exports or proper module objects, the resolver can support multiple versions in one graph by resolving dependencies relative to the importing package.
-
-In other words:
-
-- **phase 1**: flat graph, shared store, lockfile, basic package resolution
-- **phase 2**: explicit exports, namespace objects, named imports, eventually more flexible multi-version resolution
-
-## Registry Format
-
-A simple TOML index is enough for the prototype, but each package version now points
-to a signed `.tar.gz` instead of a loose file tree.
-
-Example:
 
 ```toml
 registryVersion = 1
 
-[packages."acme/json"."1.4.0"]
-url = "https://packages.nari-lang.org/archives/std-json-1.4.0.tar.gz"
-integrity = "sha256-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
-signatureUrl = "https://packages.nari-lang.org/archives/std-json-1.4.0.tar.gz.sig"
-publicKeyUrl = "https://packages.nari-lang.org/keys/std-json-signing.pem"
+[packages."vendor/json"."1.4.0"]
+url = "https://npkg.org/archives/vendor-json-1.4.0.tar.gz"
+integrity = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 ```
 
-## Formal Schema: Registry Index
+Only `url` and `integrity` are required (and used). Which registry is
+consulted, in order: `--registry` flag, `$NPKG_REGISTRY`, the manifest's
+`registries` list, the registry saved by `npkg login`, then the default
+`https://npkg.org`. A manifest entry may point straight at an `index.toml`.
+Remote registries must be HTTPS (plain HTTP only for `localhost`/`127.0.0.1`/`[::1]`).
+Responses are size-capped (16 MiB index, 64 MiB archive) with a 60s timeout, 
+and authenticated API calls never follow redirects.
 
-Registry indexes can stay intentionally small in the MVP.
+The account-facing commands (`login`, `publish`, `search`, `owner`, `unpublish`)
+talk to the registry's HTTP API instead (`/api/...` endpoints
+under the same base URL).
 
-### Top-Level Keys
+### Integrity
 
-| Key | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `registryVersion` | integer | yes | Start with `1`. |
-| `packages` | table | yes | Package/version metadata. |
+- **Registry packages:** `integrity` is the SHA-256 of the `.tar.gz`
+  archive. npkg verifies it before extraction, and the store directory is
+  named with that digest. Extraction is bounded (≤10,000 entries, ≤256 MiB)
+  and the archive must contain `nari.toml` at its root or inside a single
+  top-level directory. A locked registry package whose version or checksum
+  the registry no longer supplies fails the install.
+- **Path/workspace packages:** `integrity` is a tree hash: for every file
+  (sorted, symlinks rejected, `.git`/`nari.lock.toml`/`.npkg-installed.json` skipped)
+  a `"<len>:<relpath>:<file sha256>"` record, newline-joined and
+  hashed again. Editing a local dependency changes its store identity.
+- There are **no archive signatures**. The trust comes from TLS to the
+  registry plus integrity pinning in the lockfile: once locked, a package
+  version can never silently change content.
 
-### Version Entry Schema
+## Workspaces
 
-Each version entry lives at:
+A manifest may declare `[workspace] members = ["crates/*", "apps/cli"]`
+(globs relative to the workspace root). The root may be a *virtual* manifest
+with no `name`/`version`/`entry`, or a package in its own right (in which
+case it also participates as a member). Members must have `name`+`version`,
+duplicate member names are an error, nested workspaces are not supported.
+
+Everything collapses to **one lockfile at the workspace root** in v2 format:
 
 ```toml
-[packages."<package-name>"."<version>"]
+lockfileVersion = 2
+workspaceRoot = "vendor/my-app@0.1.0"     # or "virtual:/abs/path/to/root"
+
+[workspace]
+members = ["vendor/cli@0.1.0", "vendor/json@1.4.0"]
+
+[packages."vendor/json"]
+# ...identical to v1 entries...
 ```
 
-Required fields:
+Member-to-member dependencies resolve to the local member (version specs
+are checked against the member's version, `path` specs fall through to
+normal path resolution). Running npkg from inside a member directory finds
+the workspace root by walking up, and the interpreter finds the root
+lockfile the same way.
 
-| Field | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `url` | string | yes | Archive URL for the hosted `.tar.gz` package. |
-| `integrity` | string | yes | Archive integrity hash. The prototype uses `sha256-<hex>`. |
-| `signatureUrl` | string | yes | Detached signature for the archive. |
-| `publicKeyUrl` | string | yes | PEM-encoded public key used to verify the detached signature. |
+## npkg command reference
 
-Optional future fields:
+| Command | Description |
+|---|---|
+| `npkg init [project_dir] [package_name]` | Create `nari.toml` (`packageFormat = 1`, version `0.1.0`, `entry = "src/main.nari"`) and a starter `src/main.nari`. Refuses to overwrite an existing manifest. |
+| `npkg install [project_dir]` | Install from the lockfile: no-op if current and cached, restore missing entries at locked checksums, re-resolve if stale. |
+| `npkg install <pkg[@req]> ...` | Add **and** install named packages into the current project (resolves each spec to a concrete version and writes it into `nari.toml` first). |
+| `npkg add [project_dir] <name[@req]>` | Add one dependency (highest satisfying version) to the manifest, then install. |
+| `npkg update [project_dir]` | Re-resolve the complete graph within manifest constraints, replaces the lockfile only on full success, prints old → new versions. |
+| `npkg list [project_dir]` | Print the dependency tree from the lockfile (workspace-aware). |
+| `npkg clean [project_dir]` | **Currently a no-op by design:** reports that installed packages are preserved. The store is shared across projects and entries may belong to others or to a concurrent install, so nothing is garbage-collected yet (see Limitations). |
+| `npkg login [--registry URL]` | Browser CLI login, saves the API key + registry to `~/.nari/npkg/credentials`. `$NPKG_TOKEN` overrides the saved key. |
+| `npkg search <query> [--registry URL] [--page n]` | Search the registry. |
+| `npkg publish [project_dir] [--registry URL] [--token KEY] [--workspace] [--dry-run] [--allow-dirty]` | Publish to the registry (below). |
+| `npkg unpublish <name> [--version V] [--yes] ...` | Remove a package, or one version. Prompts unless `--yes`. |
+| `npkg owner ls/add/rm <package> [user] ...` | Manage package ownership. |
 
-- `publishedAt`
-- `yanked`
-- `size`
-- `signingKeyId`
-- mirrors
+Publishing builds a `tar.gz` of the project (≤10,000 files, ≤63 MiB,
+directory depth ≤64, symlinks refused) and uploads it with its SHA-256.
+Defaults always excluded, plus anything matched by `.gitignore` and
+`.npkgignore`: `.env*`, `.npmrc`, `.pypirc`, `.netrc`, `.ssh/`, `id_rsa`,
+`id_ed25519`, `*.key`, `*.pem`, `.git/`, `node_modules/`, swap/log/temp
+files, the lockfile, and install markers. Publishing with uncommitted git
+changes is refused unless `--allow-dirty`, `--dry-run` leaves the archive on disk for inspection.
+`--workspace` publishes every member in dependency order, rewriting workspace `path` dependencies to 
+pinned registry versions in the archived manifest. 
+Local `path` dependencies of a single-package
+publish must be rewritten to registry versions first, registry packages
+may not depend on local paths.
 
-Archive layout rules for the current prototype:
+## Limitations and known gaps
 
-- the extracted archive must contain `nari.toml` at its root, or inside a single top-level directory
-- installers verify integrity before extraction
-- installers verify the detached signature before copying files into the store
-- current prototype implementation shells out to `sha256sum`, `openssl`, and `tar`
+- **Flat graph only.** One version per package name per project (per
+  workspace). Incompatible requirements are an install-time error. This is
+  deliberate while modules are global-namespace based, side-by-side versions
+  would need per-package module isolation first.
+- **No archive signatures** (see Integrity). If signature support is ever
+  added it will be a new registry field, not the proposed
+  `signatureUrl`/`publicKeyUrl` pair.
+- **Compiled packages are second-class for imports.** Named and namespace
+  imports from `.naric` modules are rejected by the parser, only
+  side-effect imports work. The resolver itself is format-agnostic.
+- **`std/*` cannot be shadowed** by a package (interpreter checks the
+  embedded stdlib first).
+- **Short-name alias imports are best-effort.** `import "json"` only works
+  when exactly one candidate package ends in `/json`, ambiguity silently
+  falls back to "not listed" errors. Prefer full names.
+- **Manifest/lockfile parsing is a subset** on both sides (see Files).
+  Anything outside the shapes shown may be silently ignored by the
+  interpreter's deliberately forgiving reader, npkg's writer is the authority on format.
+- **The interpreter trusts the lockfile/store.** Digest-vs-content checks
+  happen in npkg at install time only. A hand-corrupted store entry with a
+  valid `.npkg-installed.json` marker will be imported as-is.
 
-### Registry Example
+## See also
 
-```toml
-registryVersion = 1
-
-[packages."acme/json"."1.4.0"]
-url = "https://packages.nari-lang.org/archives/std-json-1.4.0.tar.gz"
-integrity = "sha256-abc12345abc12345abc12345abc12345abc12345abc12345abc12345abc12345"
-signatureUrl = "https://packages.nari-lang.org/archives/std-json-1.4.0.tar.gz.sig"
-publicKeyUrl = "https://packages.nari-lang.org/keys/std-json-signing.pem"
-
-[packages."acme/json"."1.4.1"]
-url = "https://packages.nari-lang.org/archives/std-json-1.4.1.tar.gz"
-integrity = "sha256-def45678def45678def45678def45678def45678def45678def45678def45678"
-signatureUrl = "https://packages.nari-lang.org/archives/std-json-1.4.1.tar.gz.sig"
-publicKeyUrl = "https://packages.nari-lang.org/keys/std-json-signing.pem"
-```
-
-## Validation Summary
-
-For the MVP, tooling should reject manifests or lockfiles when any of the following is true:
-
-- required keys are missing
-- unknown top-level schema versions are used
-- a dependency uses both `version` and `path`
-- a package import cannot be matched through `exports`
-- an export path escapes the package root
-- two dependencies resolve to incompatible versions of the same package name
-- the lockfile disagrees with the root manifest after resolution
-
-This can evolve later into key rotation, signed registry metadata, mirrors, and incremental indexes.
-
-## Project Workflow
-
-Suggested commands:
-
-```text
-nari pkg init
-nari pkg add acme/json
-nari pkg install
-nari pkg update
-nari pkg clean
-```
-
-Behavior:
-
-- `init`: create `nari.toml`
-- `add`: update manifest dependency ranges
-- `install`: resolve graph, fetch packages, write lockfile
-- `update`: refresh selected dependency versions
-- `clean`: remove unused cached artifacts
-
-## Compiler / Runtime Integration
-
-The compiler should:
-
-1. load `nari.lock.toml` from the current project root
-2. resolve every bare package import to a store path
-3. parse `.nari` packages normally
-4. load `.naric` packages directly when available
-5. optionally populate an ABI-scoped compiled cache
-
-This fits the current source-import model reasonably well.
-
-## Why This Avoids Node and Python Problems
-
-### Avoids Node-style duplication
-
-- packages live once in a global content-addressed store
-- projects only reference packages through the lockfile
-- no giant per-project dependency trees
-
-### Avoids Python-style environment sprawl
-
-- no full interpreter copy per project
-- no mandatory virtual environment directory per app
-- project isolation comes from the lockfile, not from copying everything
-
-## Recommended MVP Decisions
-
-If Nari implements package management soon, the simplest good prototype is:
-
-- `nari.toml` for the manifest
-- `nari.lock.toml` for exact resolution
-- bare package imports like `import "acme/json";`
-- one global immutable package store
-- one ABI-scoped compiled cache
-- flat dependency graph with one version per package name
-
-## Concrete Recommendation
-
-A slightly revised form of the original idea is likely the best starting point:
-
-```text
-~/.nari/store/pkg/<name>@<version>-<sha256_digest>/
-~/.nari/abi/<abi-version>/build/<name>@<version>-<sha256_digest>/
-```
-
-Not:
-
-```text
-~/.nari/<interpreter-version>/packages/name-<small_hash>/
-```
-
-The first form deduplicates better and keeps package storage stable across interpreter updates.
-
-## Suggested Next Step
-
-Before implementing networking or a registry, add local-manifest support only:
-
-1. support `nari.toml`
-2. support `nari.lock.toml`
-3. support bare package imports resolved from a local cache/store
-4. support path dependencies
-5. enforce flat dependency resolution
-
-That would be enough to validate the package model before committing to a full ecosystem design.
+- [Modules](09-modules.md) - `import`/`export` syntax, named and namespace
+  imports.
+- [Bytecode](19-bytecode.md) - `.naric` compiled modules.
+- [C FFI](17-ffi.md) - `ffi_bindgen --npkg` emits npkg-compatible packages.
+- npkg itself: <https://github.com/nari-lang/npkg> (CLI, store, registry
+  client), toolchain installation via
+  [nariup](https://github.com/nari-lang/nariup).

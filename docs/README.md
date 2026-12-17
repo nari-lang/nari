@@ -28,6 +28,7 @@ Welcome to the Nari language documentation! Nari is a lightweight, dynamically-t
 - [**Stdlib API Reference**](stdlib-reference.md) - Auto-generated reference for every prelude global and `std/*` module (regenerate with `tools/gen_stdlib_reference.py docs/stdlib-reference.md src/stdlib/std`)
 
 ### Tooling
+- [**Package Management**](19-package-management.md) - `nari.toml` manifests, lockfiles, the shared store, and the separate `npkg` tool
 - [**Code Formatter**](20-formatter.md) - `nari fmt` usage, style rules, and limitations
 
 ### Reference

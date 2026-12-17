@@ -4300,7 +4300,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 // Fast path for non-negative 32-bit boxed Int48 + small positive const
                                 // (e.g. `head + 1`, `tail + 1`, `seen + 1`): checking `(er >> 32) == (tag._int << 16)`
                                 // proves `0 <= er <= UINT32_MAX`, so `er + rb.cval <= UINT32_MAX + INT32_MAX << INT48_MAX`
-                                // cannot overflow Int48 or touch the tag bits — eliminating the post-add check.
+                                // cannot overflow Int48 or touch the tag bits, eliminating the post-add check.
                                 if (is_add && !re_raw(ra) && !ra.is_const && rb.is_const && rb.cval > 0 && rb.cval <= INT32_MAX &&
                                     rty != ir::Ty::Int48) {
                                     arch::Gp er = reg_of(ra);
@@ -6049,7 +6049,7 @@ static bool emit_leaf_method_body(
                     const bool res_nn = is_add && a_nn && b_nn;
                     uint64_t res_up = UINT64_MAX;
                     if (res_nn && a_up <= kInt48MaxU && b_up <= kInt48MaxU - a_up) {
-                        res_up = a_up + b_up; // statically proven in [0, Int48Max] — no overflow check!
+                        res_up = a_up + b_up; // statically proven in [0, Int48Max]
                     } else if (res_nn) {
                         arch::Gp chk = lcc.new_gp64("l_achk");
                         arch::mov_reg(lcc, chk, res);

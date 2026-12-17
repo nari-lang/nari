@@ -754,8 +754,7 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                     advance();
                 }
             }
-            // Exponent: [eE][+-]?digits — only consume when digits follow,
-            // so an identifier starting with e/E after a number is not eaten.
+            // Exponent: [eE][+-]?digits
             if (cur() == 'e' || cur() == 'E') {
                 char after = peek();
                 bool has_digits = (after >= '0' && after <= '9') || ((after == '+' || after == '-') && peek(2) >= '0' && peek(2) <= '9');
