@@ -1,3 +1,6 @@
+export func getenv(var) {
+    return __platform_getenv(var);
+}
 export const argc = __process_argc();
 export const argv = __process_argv();
 export const stdin = {
@@ -10,3 +13,4 @@ export func exec(command) {
 export func exit(code) {
     __process_exit(code);
 }
+

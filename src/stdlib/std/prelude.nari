@@ -582,10 +582,7 @@ func __stdlib_init__() {
         os: __platform_os(),
         endianness: __platform_endianness(),
         jit: __platform_jit(),
-        hostname: __platform_hostname(),
-        getenv: func(var) {
-            return __platform_getenv(var);
-        }
+        hostname: __platform_hostname()
     };
 
     // accepts either a plain URL string or an options object: { url, method?, headers?, body? }
