@@ -588,34 +588,14 @@ func __stdlib_init__() {
         }
     };
 
-    global process = {
-        argc: __process_argc(),
-        argv: __process_argv(),
-        stdin: {
-            read: read_all,
-            read_line: read_line
-        },
-        exec: func(command) {
-            return __process_exec(command);
-        },
-        exit: func(code) {
-            __process_exit(code);
+    // accepts either a plain URL string or an options object: { url, method?, headers?, body? }
+    // returns a handle
+    global http = {
+        fetch: func(url, options) {
+            if (platform.os == "emscripten") {
+                return Err("HTTP requests not supported in Emscripten environment!");
+            }
+            return __http_fetch(url, options);
         },
     };
-
-    if (platform.os == "emscripten") {
-        global http = {
-            fetch: func(url, options) {
-                panic("HTTP requests not supported in Emscripten environment!");
-            },
-        };
-    } else {
-        // accepts either a plain URL string or an options object: { url, method?, headers?, body? }
-        // returns a handle
-        global http = {
-            fetch: func(url, options) {
-                return __http_fetch(url, options);
-            },
-        };
-    }
 }

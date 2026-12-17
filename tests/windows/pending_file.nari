@@ -1,3 +1,4 @@
+import process from "std/process";
 let path = platform.getenv("NARI_TEST_PIPE");
 let operation = platform.getenv("NARI_TEST_FILE_OP");
 let pending = null;

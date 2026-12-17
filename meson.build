@@ -230,6 +230,7 @@ std_module_names = [
     'logger',
     'net',
     'path',
+    'process',
     'random',
     'regex',
     'serialization',

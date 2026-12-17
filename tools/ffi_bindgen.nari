@@ -1,3 +1,4 @@
+import process from "std/process";
 import fs from "std/fs";
 import { JSON } from "std/serialization";
 func usage() {
