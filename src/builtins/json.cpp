@@ -1,4 +1,4 @@
-// JSON builtins (split out of collections.cpp).
+// JSON builtins
 #include "common.h"
 #include "json_dom.h"
 

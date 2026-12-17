@@ -1,4 +1,4 @@
-// VM call/dispatch helpers (split out of bytecode.cpp).
+// VM call/dispatch helpers
 #include "ast.h"
 #include "bytecode.h"
 #include "compiler_support.h"

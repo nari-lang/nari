@@ -1,4 +1,4 @@
-// JIT-callable shared op bodies (split out of bytecode.cpp).
+// JIT-callable shared op bodies
 #include "ast.h"
 #include "bytecode.h"
 #include "compiler_support.h"

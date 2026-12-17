@@ -1,4 +1,4 @@
-// JIT asm-dump helpers (split out of asmjit_jit.cpp).
+// JIT asm-dump helpers
 #ifndef DISABLE_JIT
 #include "asmjit_dump.h"
 #include "jit_helpers.h"

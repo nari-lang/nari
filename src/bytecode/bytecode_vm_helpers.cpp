@@ -1,4 +1,4 @@
-// VM setup/registration/call helpers (split out of bytecode.cpp).
+// VM setup/registration/call helpers
 #include "ast.h"
 #include "bytecode.h"
 #include "compiler_support.h"

@@ -1,4 +1,4 @@
-// String builtins (split out of collections.cpp).
+// String builtins
 #include "common.h"
 
 #include <climits>

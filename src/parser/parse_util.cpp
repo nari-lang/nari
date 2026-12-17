@@ -1,4 +1,4 @@
-// Include resolution + error context helpers (split out of parser.cpp).
+// Include resolution + error context helpers
 #include "module_resolver.h"
 #include "nari_fs.h"
 #include "parser_api.h"

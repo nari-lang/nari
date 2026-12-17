@@ -2,9 +2,7 @@
 
 #include <string>
 
-// Package / module path resolution for the parser's import machinery.
-// These were split out of parser.cpp; they are pure path/TOML helpers with no
-// dependency on the parser's token stream or AST.
+// Package / module path resolution for the parser's import handlers.
 namespace Parser {
 
 // True if `inc` is a bare package import spec, i.e. not a relative ("./", "../")

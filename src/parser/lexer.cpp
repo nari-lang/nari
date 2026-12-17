@@ -1,6 +1,6 @@
 /*
   parser/lexer.cpp
-  The tokenizer, split out of parser.cpp. Turns source text into a Token stream
+  The tokenizer. Turns source text into a Token stream
   for the precedence-climbing parser. Handles comments, multi-char operators,
   string + backtick-interpolated-string literals, regex literals, numbers and
   identifiers.

@@ -345,7 +345,6 @@ print(output);  // "Success: 42"
 ```
 
 See [Generics and Enums](16-generics-enums.md) for more on pattern matching.
-```
 
 ## Control Flow Best Practices
 

@@ -1,4 +1,4 @@
-// Network builtins: TCP/UDP sockets (split out of core.cpp).
+// Network builtins: TCP/UDP sockets
 #include "common.h"
 
 namespace chrono = std::chrono;

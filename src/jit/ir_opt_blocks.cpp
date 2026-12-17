@@ -1,4 +1,4 @@
-// Block-level IR optimization passes (split out of ir_opt.cpp).
+// Block-level IR optimization passes
 #ifndef DISABLE_JIT
 #include "ir_opt_internal.h"
 

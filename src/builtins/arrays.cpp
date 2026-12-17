@@ -1,4 +1,4 @@
-// Array builtins (split out of collections.cpp).
+// Array builtins
 #include "common.h"
 
 Value ScriptRuntime::builtin_push(Value *argvals, size_t argc, const nari::CallExpr *call) {

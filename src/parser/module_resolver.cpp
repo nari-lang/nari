@@ -1,9 +1,6 @@
 /*
   parser/module_resolver.cpp
-  Package / module import path resolution, split out of parser.cpp.
-  These are pure path + TOML helpers: they walk the filesystem for nari.toml /
-  nari.lock.toml manifests and resolve a bare package spec to a file path. They
-  have no dependency on the token stream or AST.
+  Package / module import path resolution.
 */
 
 #include "module_resolver.h"

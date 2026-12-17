@@ -1,6 +1,5 @@
 #pragma once
-// Inline method definitions for core_types.h (split out verbatim).
-// Included at the bottom of core_types.h; safe to include directly.
+// Inline method definitions for core_types.h
 #include "core_types.h"
 
 inline ObjectShapeRegistry::ObjectShapeRegistry() {

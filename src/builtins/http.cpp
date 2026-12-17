@@ -1,4 +1,4 @@
-// HTTP builtins (split out of core.cpp).
+// HTTP builtins
 #include "common.h"
 
 #include <climits>

@@ -18,12 +18,12 @@ skip_sanity_check = true
 [built-in options]
 c_args = [
     '-fdiagnostics-absolute-paths',
-    '-O3',
+    '-Oz',
     '-Wno-unused-command-line-argument']
 
 cpp_args = [
     '-fdiagnostics-absolute-paths',
-    '-O3',
+    '-Oz',
     '-Wno-unused-variable',
     '-Wno-unused-lambda-capture',
     '-Wno-unused-command-line-argument']
@@ -31,14 +31,14 @@ cpp_args = [
 c_link_args = [
     '-sALLOW_MEMORY_GROWTH=1',
     '-sEXPORTED_RUNTIME_METHODS=["FS","callMain"]',
-    '-sEXPORTED_FUNCTIONS=["_main"]',
+    '-sEXPORTED_FUNCTIONS=["_main","_malloc","_free"]',
     '-sNO_EXIT_RUNTIME=1',
     '-sINVOKE_RUN=0']
 
 cpp_link_args = [
     '-sALLOW_MEMORY_GROWTH=1',
     '-sEXPORTED_RUNTIME_METHODS=["FS","callMain"]',
-    '-sEXPORTED_FUNCTIONS=["_main"]',
+    '-sEXPORTED_FUNCTIONS=["_main","_malloc","_free"]',
     '-sNO_EXIT_RUNTIME=1',
     '-sINVOKE_RUN=0']
 

@@ -1,6 +1,5 @@
 #pragma once
-// JIT asm-dump helpers (split out of asmjit_jit.cpp).
-// Pure string processing over disassembly text; no AsmJit dependency.
+// JIT asm-dump helpers
 #include <cstdint>
 #include <string>
 #include <unordered_map>

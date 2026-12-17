@@ -1,4 +1,4 @@
-// Regex builtins (split out of collections.cpp).
+// Regex builtins
 #include "common.h"
 
 #ifdef __EMSCRIPTEN__
@@ -45,7 +45,7 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     int matched = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
                 return re.test(UTF8ToString($2)) ? 1 : 0;
             } catch (e) {
                 return 0;
@@ -71,16 +71,16 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     int count = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
                 var m = re.exec(UTF8ToString($2));
                 if (!m) {
-                    window.__nari_re_m = null;
+                    globalThis.__nari_re_m = null;
                     return -1;
                 }
-                window.__nari_re_m = m;
+                globalThis.__nari_re_m = m;
                 return m.length;
             } catch (e) {
-                window.__nari_re_m = null;
+                globalThis.__nari_re_m = null;
                 return -1;
             }
         },
@@ -89,12 +89,12 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     if (count < 0) {
         return Value::none();
     }
-    int idx = EM_ASM_INT({ return window.__nari_re_m ? window.__nari_re_m.index : 0; });
+    int idx = EM_ASM_INT({ return globalThis.__nari_re_m ? globalThis.__nari_re_m.index : 0; });
     auto get_group = [](int i) -> Value {
         char *ptr = reinterpret_cast<char *>(EM_ASM_INT(
             {
-                var m = window.__nari_re_m;
-                if (!m || m[$0] == = undefined) {
+                var m = globalThis.__nari_re_m;
+                if (!m || m[$0] === undefined) {
                     return 0;
                 }
                 var s = String(m[$0]);
@@ -124,7 +124,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
         arr.push_back(get_group(i));
     }
     res_oobj->set_field("groups", groups);
-    EM_ASM({ window.__nari_re_m = null; });
+    EM_ASM({ globalThis.__nari_re_m = null; });
     return result;
 }
 
@@ -152,8 +152,8 @@ static srell::regex_constants::syntax_option_type srell_flags_from_string(const 
     return opts;
 }
 
-// Regex.new(pattern, flags?) -> Result<regex, string>. Validates pattern by
-// attempting to compile it; returns Err(RegexError message) on malformed input.
+// Regex.new(pattern, flags?) -> Result<regex, string>. 
+// Validates pattern by attempting to compile it. Returns Err(RegexError message) on malformed input.
 Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 1 || !argvals[0].is_string()) {
         return runtime_fatal("TypeError: 'Regex.new' expects a pattern string", call);
@@ -185,8 +185,7 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
-    // srell is built with SRELL_NO_THROW and patterns are validated at
-    // construction, so compile/search here cannot throw.
+    // srell is built with SRELL_NO_THROW
     srell::u8cregex re(re_obj->pattern, srell_flags_from_string(re_obj->flags));
     srell::u8csmatch m;
     return Value::make_bool(srell::regex_search(subject, m, re));
@@ -205,27 +204,26 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
-    // srell is built with SRELL_NO_THROW and patterns are validated at
-    // construction, so compile/search here cannot throw.
+    // srell is built with SRELL_NO_THROW
     srell::u8cregex re(re_obj->pattern, srell_flags_from_string(re_obj->flags));
-    srell::u8csmatch m;
+    srell::u8csmatch match;
     srell::regex_constants::match_flag_type mflags = srell::regex_constants::match_default;
     if (argc >= 3 && argvals[2].is_bool() && argvals[2].get_bool()) {
         mflags = mflags | srell::regex_constants::match_not_bol;
     }
-    if (!srell::regex_search(subject, m, re, mflags)) {
+    if (!srell::regex_search(subject, match, re, mflags)) {
         return Value::none();
     }
     // build result object: { value: str, index: n, groups: [...] }
     Value result = Value::make_object();
     ObjectObj *res_oobj = result.get_obj_ptr();
-    res_oobj->set_field("value", Value::make_string(m[0].str()));
-    res_oobj->set_field("index", Value::make_int(static_cast<int64_t>(m.position(0))));
+    res_oobj->set_field("value", Value::make_string(match[0].str()));
+    res_oobj->set_field("index", Value::make_int(static_cast<int64_t>(match.position(0))));
     Value groups = Value::make_array();
     auto &arr = groups.get_array();
-    for (size_t i = 0; i < m.size(); i++) {
-        if (m[i].matched) {
-            arr.push_back(Value::make_string(m[i].str()));
+    for (size_t i = 0; i < match.size(); i++) {
+        if (match[i].matched) {
+            arr.push_back(Value::make_string(match[i].str()));
         } else {
             arr.push_back(Value::none());
         }

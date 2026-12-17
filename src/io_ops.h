@@ -1,6 +1,5 @@
 #pragma once
-// I/O operation structs (split out of io.h).
-// Included by io.h; safe to include directly (brings StringMap via core_types.h).
+// I/O operation structs
 #include "core_types.h"
 #include "nari_platform.h"
 

@@ -1,4 +1,4 @@
-// VM instruction dispatch (split out of bytecode.cpp).
+// VM instruction dispatch
 #include "ast.h"
 #include "bytecode.h"
 #include "compiler_support.h"

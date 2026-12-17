@@ -1,4 +1,4 @@
-// Interp-block pre-resolution (split out of parser.cpp).
+// Interp-block pre-resolution
 #include "ast.h"
 #include "parser_api.h"
 #include "parser_internal.h"

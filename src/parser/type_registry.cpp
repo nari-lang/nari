@@ -1,4 +1,4 @@
-// Token descriptions + type/enum/class registries (split out of parser.cpp).
+// Token descriptions + type/enum/class registries
 #include "ast.h"
 #include "parser_api.h"
 #include "parser_internal.h"
