@@ -1073,8 +1073,10 @@ void infer_types(
                         }
                     }
                     break;
-                case Op::CallSpread:
                 case Op::LoadProperty:
+                    nt = in.proven_int48 ? Ty::Int48 : Ty::Unknown;
+                    break;
+                case Op::CallSpread:
                 case Op::LoadCapture:
                 case Op::LoadBuiltin:
                 case Op::VariantTag:

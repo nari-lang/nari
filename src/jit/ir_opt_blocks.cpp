@@ -1058,6 +1058,64 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
     }
+    // unbox for-in loop counters because array lengths fit in Int48
+    if (length_method_name_idx != UINT32_MAX) {
+        for (const Block &hdr : f.blocks) {
+            if (hdr.terminator == InvalidValue || hdr.succs.size() != 2) continue;
+            const Inst &tm = f.inst(hdr.terminator);
+            if (tm.op != Op::Branch || tm.operands.size() != 1) continue;
+            const Inst &cmp = f.inst(tm.operands[0]);
+            if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) continue;
+            const Inst &inc = f.inst(cmp.operands[0]);
+            const Inst &len_inst = f.inst(cmp.operands[1]);
+            if ((inc.op != Op::DynAdd && inc.op != Op::IAdd) || inc.operands.size() != 2) continue;
+            if (len_inst.op != Op::LoadProperty || len_inst.imm_u32 != length_method_name_idx || len_inst.operands.size() != 1) continue;
+            const Inst &arr_ld = f.inst(len_inst.operands[0]);
+            if (arr_ld.op != Op::LoadSlot) continue;
+            const uint32_t arr_s = arr_ld.imm_u32;
+            const Inst &ctr_ld = f.inst(inc.operands[0]);
+            const Inst &one_i = f.inst(inc.operands[1]);
+            if (ctr_ld.op != Op::LoadSlot || one_i.op != Op::IConst || one_i.imm_int != 1) continue;
+            const uint32_t ctr_s = ctr_ld.imm_u32;
+            if (!is_uncaptured_local(f, ctr_s) || !is_uncaptured_local(f, arr_s)) continue;
+            // require arr_s written only by IterArray and ctr_s only by init and increment
+            bool arr_ok = false, ctr_init = false, ok = true;
+            int ctr_writes = 0;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (is_slot_write_op(in.op) && in.imm_u32 == arr_s) {
+                        if (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::IterArray) {
+                            arr_ok = true;
+                        } else {
+                            ok = false; break;
+                        }
+                    }
+                    if (is_slot_write_op(in.op) && in.imm_u32 == ctr_s) {
+                        ctr_writes++;
+                        if (in.op == Op::StoreImmSlot && in.imm_int == -1) {
+                            ctr_init = true;
+                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 &&
+                                   f.inst(in.operands[0]).op == Op::INeg &&
+                                   f.inst(in.operands[0]).operands.size() == 1 &&
+                                   f.inst(f.inst(in.operands[0]).operands[0]).op == Op::IConst &&
+                                   f.inst(f.inst(in.operands[0]).operands[0]).imm_int == 1) {
+                            ctr_init = true;
+                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] == inc.result) {
+                            // the loop increment
+                        } else {
+                            ok = false; break;
+                        }
+                    }
+                }
+                if (!ok) break;
+            }
+            if (ok && arr_ok && ctr_init && ctr_writes == 2) {
+                f.inst(inc.result).proven_int48 = true;
+                f.inst(len_inst.result).proven_int48 = true;
+            }
+        }
+    }
 }
 
 /*
