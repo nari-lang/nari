@@ -227,6 +227,7 @@ std_module_names = [
     'encoding',
     'fs',
     'hash',
+    'http',
     'logger',
     'net',
     'path',

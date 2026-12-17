@@ -577,14 +577,4 @@ func __stdlib_init__() {
         ceil: __math_ceil
     };
 
-    // accepts either a plain URL string or an options object: { url, method?, headers?, body? }
-    // returns a handle
-    global http = {
-        fetch: func(url, options) {
-            if (__platform_os() == "emscripten") {
-                return Err("HTTP requests not supported in Emscripten environment!");
-            }
-            return __http_fetch(url, options);
-        },
-    };
 }

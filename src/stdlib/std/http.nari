@@ -1,0 +1,8 @@
+// accepts either a plain URL string or an options object: { url, method?, headers?, body? }
+// returns a handle
+export func fetch(url, options) {
+    if (__platform_os() == "emscripten") {
+        return Err("HTTP requests not supported in Emscripten environment!");
+    }
+    return __http_fetch(url, options);
+}

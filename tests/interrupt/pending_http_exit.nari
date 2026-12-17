@@ -1,3 +1,4 @@
+import http from "std/http";
 import process from "std/process";
 import net from "std/net";
 // process.exit bypasses the runtime destructor. The dispatcher must still stop
