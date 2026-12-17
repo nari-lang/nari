@@ -2569,7 +2569,8 @@ bool LlvmModuleEmitter::emit_function(
                                     // must be the last instruction before Return, ignoring Pop
                                     bool only_pop_after = true;
                                     for (size_t tj = ti + 1; tj < tb.insts.size(); ++tj) {
-                                        if (f.inst(tb.insts[tj]).op != Op::Pop) {
+                                        const Op top = f.inst(tb.insts[tj]).op;
+                                        if (top != Op::Pop && top != Op::CheckType) {
                                             only_pop_after = false;
                                             break;
                                         }
@@ -2611,7 +2612,15 @@ bool LlvmModuleEmitter::emit_function(
                         for (const Block &tb : f.blocks) {
                             for (size_t ti = 0; ti < tb.insts.size(); ++ti) {
                                 if (&f.inst(tb.insts[ti]) == &in) {
-                                    if (ti + 1 == tb.insts.size() && tb.terminator != InvalidValue && f.inst(tb.terminator).op == Op::Return) {
+                                    bool only_trivial_after = true;
+                                    for (size_t tj = ti + 1; tj < tb.insts.size(); ++tj) {
+                                        const Op top = f.inst(tb.insts[tj]).op;
+                                        if (top != Op::Pop && top != Op::CheckType) {
+                                            only_trivial_after = false;
+                                            break;
+                                        }
+                                    }
+                                    if (only_trivial_after && tb.terminator != InvalidValue && f.inst(tb.terminator).op == Op::Return) {
                                         tail_safe = true;
                                     }
                                 }
