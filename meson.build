@@ -225,6 +225,7 @@ std_module_names = [
     'collections',
     'date',
     'encoding',
+    'fs',
     'hash',
     'logger',
     'path',

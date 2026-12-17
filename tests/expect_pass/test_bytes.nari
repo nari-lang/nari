@@ -1,8 +1,5 @@
-let assert = func(cond, msg) {
-    if (!cond) {
-        panic("assertion failed: " + msg);
-    }
-};
+import fs from "std/fs";
+import { assert } from "../lib/assert.nari";
 
 // construction
 let empty = bytes();
@@ -102,6 +99,7 @@ assert(JSON.stringify(bytes([1, 2])).unwrap() == "[1,2]", "JSON stringify bytes"
 // binary-safe file round-trip (includes 0 and 255)
 let path = "/tmp/__nari_bytes_test__.bin";
 let payload = bytes([0, 255, 72, 10, 0]);
+
 fs.write_file(path, payload).await.unwrap();
 let back = fs.read_file_bytes(path).await.unwrap();
 

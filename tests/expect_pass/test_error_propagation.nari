@@ -1,3 +1,4 @@
+import fs from "std/fs";
 import { assert } from "../lib/assert.nari";
 
 global state = { 

@@ -2,6 +2,6 @@
 
 export func assert(cond, msg) {
     if (!cond) {
-        panic(msg);
+        panic("assertion failed: " + msg);
     }
 }

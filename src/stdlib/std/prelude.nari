@@ -603,45 +603,6 @@ func __stdlib_init__() {
         },
     };
 
-    global fs = {
-        read_file: func(path) {
-            return __fs_readFile(path);
-        },
-        read_file_bytes: func(path) {
-            return __fs_readFileBytes(path);
-        },
-        write_file: func(path, content) {
-            return __fs_writeFile(path, content);
-        },
-        append_file: func(path, content) {
-            return __fs_appendFile(path, content);
-        },
-        exists: func(path) {
-            return __fs_fileExists(path);
-        },
-        file_exists: func(path) {
-            return __fs_fileExists(path);
-        },
-        is_directory: func(path) {
-            return __fs_isDirectory(path);
-        },
-        is_symlink: func(path) {
-            return __fs_isSymlink(path);
-        },
-        rename: func(source, destination) {
-            return __fs_rename(source, destination);
-        },
-        mkdir_all: func(path) {
-            return __fs_mkdirAll(path);
-        },
-        delete_file: func(path) {
-            return __fs_deleteFile(path);
-        },
-        list_dir: func(path) {
-            return __fs_listDir(path);
-        }
-    };
-
     global net = {
         // Schedule the listener; active servers keep the runtime event loop
         // alive after the script finishes its top-level work.
