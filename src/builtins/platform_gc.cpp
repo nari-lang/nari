@@ -122,7 +122,6 @@ Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::Ca
     return Value::make_string(ENDIAN_STRING);
 }
 
-
 Value ScriptRuntime::builtin_stdlib_version(Value *, size_t, const nari::CallExpr *) {
     return Value::make_string(NARI_VERSION_STR);
 }

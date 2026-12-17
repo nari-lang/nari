@@ -495,29 +495,27 @@ struct TypeInfo {
     std::string alias_target; // non-empty if this is a type alias
 };
 
+typedef std::vector<Parser::ModuleExportBinding> ModExportBindingList;
+
 // bytecode chunk (compilation unit, script, or module)
 struct Chunk {
-    // deque, not vector: eval() appends functions to a chunk that is already running,
-    // and live CallFrames hold FunctionMeta* into this container. deque::push_back
-    // never invalidates references to existing elements; vector reallocation would
-    // dangle the currently-executing frame's `function` pointer.
+    // deque because eval() appends functions to a chunk that is already running,
+    // and live CallFrames hold FunctionMeta* into this container
     std::deque<FunctionMeta> functions; // all functions in this chunk
     std::vector<std::string> strings;
     std::vector<TypeInfo> types; // FFI type decls
+    // Module export LUT
+    ModExportBindingList module_exports;
+    std::string module_namespace_global;
     uint32_t main_func_idx;
 
-    // Compiled class methods and initializers. Keyed by AST pointer, not name:
-    // ClassDecls live in the parser registry for the whole process, and
-    // bc_find_method already hands back the *defining* class's ClassMethod, so a
-    // pointer key gets inherited-method dispatch for free with no name mangling.
-    // Not serialized: .naric has no class support (see BytecodeSerializer).
+    // Compiled class methods and initializers, keyed by AST pointer.
+    // TODO: not yet serialized
     std::unordered_map<const nari::ClassMethod *, uint32_t> method_func_idx;
     std::unordered_map<const nari::ClassDecl *, uint32_t> class_init_idx;        // field defaults + ctor forward
     std::unordered_map<const nari::ClassDecl *, uint32_t> class_static_init_idx; // static field defaults
 
-    // Lazily-materialized shared immutable Value for each string-table entry, so a
-    // string-literal LOAD_CONST in a loop reuses one StringObj instead of
-    // re-allocating + copying every iteration. Indexed by string-table index.
+    // Lazy init shared immutable Value for each string-table entry
     mutable std::vector<Value> const_string_cache;
     mutable std::vector<uint8_t> const_string_valid;
 
@@ -1076,6 +1074,11 @@ struct AppendedCode {
     std::vector<uint32_t> toplevel_idxs; // module top-levels from eval'd imports, in source order
     bool ok = true;                      // false when compilation failed (no exceptions thrown)
 };
+
+// Merge a deserialized .naric module chunk into `dest`, remapping strings and function indices
+bool merge_naric_into_chunk(
+    Chunk *dest, Chunk *src, const std::string &module_main_name, const std::vector<std::pair<std::string, std::string>> &renames = {}
+);
 
 // Compile extra functions into an already-running chunk, for eval().
 // Safe because calls resolve by name at runtime (OP_CALL carries a name label)

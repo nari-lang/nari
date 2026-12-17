@@ -52,7 +52,7 @@ expect_status 0 "$INTERP" "$TEST_TMP/source.naric"
 # A malformed imported module must stop execution before any script code runs.
 printf 'BAD' > "$TEST_TMP/bad.naric"
 printf 'import "./bad.naric"; print("should not run");\n' > "$TEST_TMP/import.nari"
-expect_status 7 "$INTERP" "$TEST_TMP/import.nari"
+expect_status 3 "$INTERP" "$TEST_TMP/import.nari"
 test ! -s "$TEST_TMP/stdout"
 
 # File readers must work without a seekable input or a reliable file size.

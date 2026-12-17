@@ -120,6 +120,53 @@ int main(int argc, char **argv) {
         return 4;
     }
 
+    // preserve this module's export LUT in the chunk so importers can resolve named imports from the compiled file alone
+    {
+        const auto &exports = Parser::get_module_exports(input_path);
+        std::string namespace_global = Parser::get_module_namespace_global_name(input_path);
+        if (!exports.empty() && !namespace_global.empty()) {
+            chunk->module_namespace_global = namespace_global;
+            for (const auto &binding : exports) {
+                std::string internal = Parser::get_module_function_internal_name(input_path, binding.local_name);
+                chunk->module_exports.push_back(Parser::ModuleExportBinding{ binding.export_name, binding.local_name, internal,
+                                                                             !internal.empty() });
+            }
+        }
+    }
+
+    // Merge any .naric modules this file imports so the output is self-contained.
+    for (const auto &naric_import : Parser::get_pending_naric_imports()) {
+        std::string module_src;
+        if (!nari::read_file(naric_import.path, module_src, file_error)) {
+            fprintf(stderr, "Error: failed to read naric module '%s': %s\n", naric_import.path.c_str(), file_error.message().c_str());
+            return 4;
+        }
+        std::unique_ptr<nari::bytecode::Chunk> mod_chunk(
+            nari::bytecode::BytecodeSerializer::deserialize(reinterpret_cast<const uint8_t *>(module_src.data()), module_src.size())
+        );
+        if (!mod_chunk) {
+            fprintf(stderr, "Error: failed to deserialize naric module '%s'\n", naric_import.path.c_str());
+            return 4;
+        }
+        for (const auto &ti : mod_chunk->types) {
+            bool present = false;
+            for (const auto &existing : chunk->types) {
+                if (existing.name == ti.name) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) {
+                chunk->types.push_back(ti);
+            }
+        }
+        if (!nari::bytecode::merge_naric_into_chunk(chunk.get(), mod_chunk.get(), naric_import.init_name, naric_import.renames)) {
+            fprintf(stderr, "Error: failed to merge naric module '%s'\n", naric_import.path.c_str());
+            return 4;
+        }
+    }
+    Parser::clear_pending_naric_imports();
+
     if (dump_mode) {
         nari::bytecode::dump_chunk(*chunk);
         return 0;

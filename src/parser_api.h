@@ -15,6 +15,9 @@ namespace Parser {
 struct ModuleExportBinding {
     std::string export_name;
     std::string local_name;
+    // the mangled name the defining module compiled the function under ("__module_export_N__<local>")
+    std::string internal_name;
+    bool is_function = false;
 };
 
 struct ParseError {
@@ -64,8 +67,14 @@ const std::map<std::string, const nari::TypeDecl *> &get_all_registered_types();
 void clear_type_registry();
 
 // pre-compiled (.naric) module imports
-// Returns list of {init_func_name, file_path} pairs collected during the last parse
-const std::vector<std::pair<std::string, std::string>> &get_pending_naric_imports();
+// One pending import collected during the last parse. `renames` maps mangled
+// names stored in the .naric to fresh names allocated for this parse session.
+struct NaricImport {
+    std::string init_name;
+    std::string path;
+    std::vector<std::pair<std::string, std::string>> renames; // old name -> fresh name
+};
+const std::vector<NaricImport> &get_pending_naric_imports();
 void clear_pending_naric_imports();
 
 // module exports / aliases

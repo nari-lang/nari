@@ -45,7 +45,7 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     int matched = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
                 return re.test(UTF8ToString($2)) ? 1 : 0;
             } catch (e) {
                 return 0;
@@ -71,7 +71,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     int count = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
                 var m = re.exec(UTF8ToString($2));
                 if (!m) {
                     globalThis.__nari_re_m = null;
@@ -94,7 +94,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
         char *ptr = reinterpret_cast<char *>(EM_ASM_INT(
             {
                 var m = globalThis.__nari_re_m;
-                if (!m || m[$0] === undefined) {
+                if (!m || m[$0] == = undefined) {
                     return 0;
                 }
                 var s = String(m[$0]);
@@ -152,7 +152,7 @@ static srell::regex_constants::syntax_option_type srell_flags_from_string(const 
     return opts;
 }
 
-// Regex.new(pattern, flags?) -> Result<regex, string>. 
+// Regex.new(pattern, flags?) -> Result<regex, string>.
 // Validates pattern by attempting to compile it. Returns Err(RegexError message) on malformed input.
 Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 1 || !argvals[0].is_string()) {

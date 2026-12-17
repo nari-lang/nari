@@ -429,8 +429,12 @@ import "validation.nari";
 
 Current module system limitations:
 
-1. **No aliases**: Can't rename imports
-2. **No dynamic imports**: Must be static at top level
+1. **No dynamic imports**: Imports must be static and at the top level.
+   (Inside a function, only the FFI form `import name from "library.so"` is supported.)
+2. **Compiled modules must match the interpreter version**: Named and
+   namespace imports from a `.naric` module read the module-export LUT
+   preserved by `naric` (format v13+), so the file must have been compiled
+   by the matching `naric` version or it is rejected.
 
 ## Next Steps
 

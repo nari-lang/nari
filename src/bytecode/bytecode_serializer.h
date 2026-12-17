@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace nari {
@@ -20,7 +21,17 @@ Nari Bytecode file format (.naric)
 Header:
     magic:   4 bytes   "NARI"
     version: 2 bytes   u16 (currently 13)
-    flags:   2 bytes   u16 (reserved)
+    flags:   2 bytes   u16 (bit 0: class table present at end of file;
+                            bit 1: module-export LUT follows the header)
+
+Module-export LUT (present when header flags bit 1 is set):
+    namespace_global:     string (mangled "__module_namespace_N__" name)
+    count:                ULEB128
+    for each binding:
+        export_name:      string
+        local_name:       string
+        internal_name:    string (mangled function alias, empty for vars)
+        is_function:      1 byte  u8
 
 String table:
     count:  ULEB128
@@ -58,7 +69,7 @@ Class table (present when header flags bit 0 is set):
 */
 
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
-static constexpr uint16_t FORMAT_VERSION = 12;
+static constexpr uint16_t FORMAT_VERSION = 13;
 
 class BytecodeSerializer {
   public:
@@ -69,8 +80,24 @@ class BytecodeSerializer {
         // header
         write_bytes(buf, MAGIC, 4);
         write_u16(buf, FORMAT_VERSION);
-        const uint16_t flags = chunk.class_init_idx.empty() ? 0u : 1u;
+        uint16_t flags = chunk.class_init_idx.empty() ? 0u : 1u;
+        const bool has_exports = !chunk.module_exports.empty() && !chunk.module_namespace_global.empty();
+        if (has_exports) {
+            flags |= 2u;
+        }
         write_u16(buf, flags);
+
+        // module-export LUT (importers read just this section at parse time)
+        if (has_exports) {
+            write_string(buf, chunk.module_namespace_global);
+            write_varuint(buf, chunk.module_exports.size());
+            for (const auto &binding : chunk.module_exports) {
+                write_string(buf, binding.export_name);
+                write_string(buf, binding.local_name);
+                write_string(buf, binding.internal_name);
+                write_u8(buf, binding.is_function ? 1 : 0);
+            }
+        }
 
         // string table
         write_varuint(buf, chunk.strings.size());
@@ -228,6 +255,13 @@ class BytecodeSerializer {
 
         // sanity bound for container counts to prevent huge pre-allocation from a crafted file.
         constexpr uint32_t MAX_COUNT = 1u << 20;
+
+        // module-export LUT (flags bit 1)
+        if (flags & 2u) {
+            if (!read_export_section(d, chunk->module_namespace_global, chunk->module_exports)) {
+                return malformed();
+            }
+        }
 
         // string table
         uint32_t string_count = d.varuint32();
@@ -482,7 +516,27 @@ class BytecodeSerializer {
         return chunk.release();
     }
 
+    // read only the header + module-export LUT of a .naric buffer, without deserializing the whole chunk.
+    static bool read_module_export_lut(const uint8_t *data, size_t len, std::string &namespace_global, ModExportBindingList &exports) {
+        namespace_global.clear();
+        exports.clear();
+        if (len < 8 || memcmp(data, MAGIC, 4) != 0) {
+            return false;
+        }
+        Decode d{ data, len, 4, true };
+        uint16_t version = d.u16();
+        uint16_t flags = d.u16();
+        if (!d.ok || version != FORMAT_VERSION) {
+            return false;
+        }
+        if (!(flags & 2u)) {
+            return true;
+        }
+        return read_export_section(d, namespace_global, exports);
+    }
+
   private:
+    // Reads one module-export LUT section.
     static bool has_compact_u16_alias(OpCode op) {
         if (opcode_operand_size(op) != 2) {
             return false;
@@ -615,8 +669,7 @@ class BytecodeSerializer {
         write_bytes(buf, reinterpret_cast<const uint8_t *>(s.data()), s.size());
     }
 
-    // No-exception decoder: every read bounds-checks and latches `ok=false`
-    // instead of throwing. Callers bail to a nullptr return on `!ok`.
+    // every read has bounds checking
     struct Decode {
         const uint8_t *data = nullptr;
         size_t length = 0;
@@ -717,6 +770,32 @@ class BytecodeSerializer {
             return s;
         }
     };
+
+    static bool read_export_section(Decode &d, std::string &namespace_global, ModExportBindingList &exports) {
+        namespace_global = d.str();
+        uint32_t count = d.varuint32();
+        if (!d.ok || count == 0 || count > (1u << 20) || namespace_global.empty()) {
+            return false;
+        }
+        exports.clear();
+        std::unordered_set<std::string> seen;
+        seen.reserve(count);
+        for (uint32_t i = 0; i < count; i++) {
+            Parser::ModuleExportBinding binding;
+            binding.export_name = d.str();
+            binding.local_name = d.str();
+            binding.internal_name = d.str();
+            binding.is_function = d.u8() != 0;
+            if (!d.ok || binding.export_name.empty() || binding.local_name.empty()) {
+                return false;
+            }
+            if (!seen.insert(binding.export_name).second) {
+                return false;
+            }
+            exports.push_back(std::move(binding));
+        }
+        return d.ok;
+    }
 };
 
 } // namespace bytecode

@@ -201,7 +201,7 @@ thread_local std::unordered_set<std::string> g_visited_files;
 
 // pending pre-compiled .naric module imports collected during parse.
 // each entry is { init_func_name, resolved_file_path }.
-thread_local std::vector<std::pair<std::string, std::string>> g_pending_naric_imports;
+thread_local std::vector<NaricImport> g_pending_naric_imports;
 thread_local int g_naric_import_counter = 0;
 thread_local std::string g_last_import_resolution_error;
 

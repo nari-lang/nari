@@ -3,6 +3,7 @@
   Parser class methods split verbatim from parser.cpp.
 */
 
+#include "bytecode_serializer.h"
 #include "file_io.h"
 #include "parser/parser.h"
 #include "stdio_utils.h"
@@ -153,13 +154,55 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
             return {};
         }
 
-        bool is_naric_file = (inc_name.size() >= 6 && inc_name.substr(inc_name.size() - 6) == ".naric");
+        // Compiled modules are recognized by the resolved path, not the
+        // specifier as written. A bare package import ("vendor/json") may
+        // resolve to a .naric file through the package's [exports].
+        auto ends_with_naric = [](const std::string &s) { return s.size() >= 6 && s.compare(s.size() - 6, 6, ".naric") == 0; };
+        bool is_naric_file = ends_with_naric(inc_path) || ends_with_naric(inc_name);
         if (is_naric_file) {
             if (g_visited_files.find(inc_path) == g_visited_files.end()) {
                 g_visited_files.insert(inc_path);
-                std::string init_func = "__init_naric_import_" + std::to_string(g_naric_import_counter++) + "__";
-                g_pending_naric_imports.push_back({ init_func, inc_path });
-                auto call_expr = std::make_unique<nari::CallExpr>(std::make_unique<nari::IdentExpr>(init_func));
+
+                // Read the module-export LUT preserved in the .naric header and register it exactly like a source mod's exports, so named
+                // imports work.
+                std::string module_src;
+                std::error_code read_error;
+                if (!nari::read_file(inc_path, module_src, read_error)) {
+                    error_and_exit("Failed to read naric module '" + inc_path + "': " + read_error.message());
+                    return {};
+                }
+                std::string stored_namespace;
+                std::vector<ModuleExportBinding> stored_exports;
+                if (!nari::bytecode::BytecodeSerializer::read_module_export_lut(
+                        reinterpret_cast<const uint8_t *>(module_src.data()), module_src.size(), stored_namespace, stored_exports
+                    )) {
+                    error_and_exit(
+                        "Failed to read module exports from naric module '" + inc_path + "' (malformed file or unsupported format version)"
+                    );
+                    return {};
+                }
+
+                NaricImport import;
+                import.init_name = "__init_naric_import_" + std::to_string(g_naric_import_counter++) + "__";
+                import.path = inc_path;
+                if (!stored_exports.empty()) {
+                    std::string fresh_namespace = "__module_namespace_" + std::to_string(g_module_namespace_counter++) + "__";
+                    module_namespace_registry[inc_path] = fresh_namespace;
+                    import.renames.push_back({ stored_namespace, fresh_namespace });
+                    for (const auto &binding : stored_exports) {
+                        module_export_registry[inc_path].push_back(binding);
+                        if (binding.is_function && !binding.internal_name.empty()) {
+                            std::string fresh_internal =
+                                "__module_export_" + std::to_string(g_module_export_counter++) + "__" + binding.local_name;
+                            module_function_alias_registry[inc_path][binding.local_name] = fresh_internal;
+                            import.renames.push_back({ binding.internal_name, fresh_internal });
+                        }
+                    }
+                }
+                std::string init_name = import.init_name;
+                g_pending_naric_imports.push_back(std::move(import));
+
+                auto call_expr = std::make_unique<nari::CallExpr>(std::make_unique<nari::IdentExpr>(init_name));
                 top_block->stmts.push_back(std::make_unique<nari::ExprStmt>(std::move(call_expr)));
             }
             return inc_path;
@@ -408,10 +451,6 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
 
                 Token path_tok = next();
                 std::string inc_name = path_tok.text;
-                if (inc_name.size() >= 6 && inc_name.substr(inc_name.size() - 6) == ".naric") {
-                    error_and_exit("Named imports from .naric modules are not supported yet");
-                    return false;
-                }
 
                 std::string inc_path = include_source_import(path_tok, inc_name);
                 std::string namespace_global = get_module_namespace_global_name(inc_path);
@@ -464,11 +503,6 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 std::string lib_path = path_tok.text;
 
                 if (!is_probable_ffi_library_path(lib_path)) {
-                    if (lib_path.size() >= 6 && lib_path.substr(lib_path.size() - 6) == ".naric") {
-                        error_and_exit("Namespace imports from .naric modules are not supported yet");
-                        return false;
-                    }
-
                     std::string inc_path = include_source_import(path_tok, lib_path);
                     std::string namespace_global = get_module_namespace_global_name(inc_path);
                     if (namespace_global.empty()) {

@@ -17,6 +17,8 @@ Current policy:
 
 - `.naric` files are expected to be produced by the matching `naric` binary.
 - Older or newer bytecode may be rejected by the deserializer or verifier.
+  The current format version is **13**, which added the module-export LUT described below
+  version 12 and earlier files are rejected and must be recompiled.
 - The verifier checks structural safety before execution, but does not make untrusted bytecode safe to run with unrestricted runtime capabilities.
 
 ## High-Level Structure
@@ -24,9 +26,14 @@ Current policy:
 A bytecode file contains:
 
 1. A magic header and format version.
-2. A string table.
-3. A function table.
-4. Per-function metadata:
+2. When header flag bit 1 is set, a module-export LUT: the module namespace
+   global name plus one entry per explicit export (export name, local name,
+   mangled internal name for functions, and whether it is a function). This
+   is what lets importers resolve named/namespace imports from compiled
+   modules without the source.
+3. A string table.
+4. A function table.
+5. Per-function metadata:
    - name,
    - source file,
    - bytecode instruction stream,
@@ -35,8 +42,8 @@ A bytecode file contains:
    - source line map,
    - parameter/capture counts,
    - strict-mode/type metadata.
-5. Serialized type declarations used by runtime introspection and FFI struct metadata.
-6. The main function index.
+6. Serialized type declarations used by runtime introspection and FFI struct metadata.
+7. The main function index.
 
 All multi-byte bytecode operands in instruction streams are encoded big-endian: high byte first, low byte second. The VM reads them as `(a << 8) | b`.
 
@@ -102,6 +109,18 @@ During merge:
 - and the merge fails atomically if an unknown/truncated/unmappable opcode is encountered.
 
 This keeps partially remapped functions out of the destination chunk.
+
+Named and namespace imports from compiled modules work through the
+module-export LUT (format v13+). At parse time the importer reads the LUT
+from the `.naric` header and registers the exports exactly like a source
+module's. Because the mangled names stored in the file (the namespace
+global and exported-function aliases) are only unique within the session
+that compiled the module, the importer allocates fresh ones and the merge
+renames the old names to the fresh ones in both the string table and
+function names — so importing two separately compiled modules that both
+export a function named `answer` keeps them distinct. When `naric` itself
+compiles a file that imports `.naric` modules, it performs the same merge
+at compile time so the output `.naric` is self-contained.
 
 ## Future Work
 

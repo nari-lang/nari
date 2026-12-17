@@ -8,7 +8,7 @@ namespace Parser {
 
 static const std::vector<ModuleExportBinding> kEmptyModuleExports;
 
-const std::vector<std::pair<std::string, std::string>> &get_pending_naric_imports() {
+const std::vector<NaricImport> &get_pending_naric_imports() {
     return g_pending_naric_imports;
 }
 

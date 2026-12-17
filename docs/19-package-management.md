@@ -184,8 +184,10 @@ Notable consequences:
 - The interpreter does **not** validate semver, manifest schema, export
   targets staying inside the package, or that the store contents match the lockfile digest.
 - Named/namespace imports (`import { x } from "pkg"`, `import p from "pkg"`)
-  work for package imports from `.nari` sources. They are **not yet
-  supported from `.naric` modules**. Importing a compiled package must use the side-effect form (`import "pkg";`) for now.
+  work for package imports from `.nari` sources and from `.naric` modules:
+  the compiled file's export LUT (format v13+) is read at import time and
+  the module's mangled namespace/function globals are renamed to fresh
+  session-unique names during the merge, so separately compiled packages cannot collide.
 
 ## How npkg resolves and installs
 
@@ -348,9 +350,10 @@ may not depend on local paths.
 - **No archive signatures** (see Integrity). If signature support is ever
   added it will be a new registry field, not the proposed
   `signatureUrl`/`publicKeyUrl` pair.
-- **Compiled packages are second-class for imports.** Named and namespace
-  imports from `.naric` modules are rejected by the parser, only
-  side-effect imports work. The resolver itself is format-agnostic.
+- **Compiled packages must match the interpreter version.** `.naric` format
+  is version-tied (currently v13, which preserves the module-export LUT
+  named/namespace imports need); a package compiled with a different
+  `naric` must be recompiled before it can be imported.
 - **`std/*` cannot be shadowed** by a package (interpreter checks the
   embedded stdlib first).
 - **Short-name alias imports are best-effort.** `import "json"` only works

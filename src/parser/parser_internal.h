@@ -22,7 +22,7 @@ extern thread_local std::map<std::string, StringMap> module_function_alias_regis
 extern thread_local StringMap module_namespace_registry;
 extern thread_local int g_module_export_counter;
 extern thread_local int g_module_namespace_counter;
-extern thread_local std::vector<std::pair<std::string, std::string>> g_pending_naric_imports;
+extern thread_local std::vector<NaricImport> g_pending_naric_imports;
 extern thread_local int g_naric_import_counter;
 extern thread_local std::unordered_set<std::string> g_visited_files;
 extern thread_local std::string g_last_import_resolution_error;
