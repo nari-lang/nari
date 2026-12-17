@@ -824,6 +824,7 @@ bool compile_chunk_to_elf(
         }
         ir::mark_bounded_binary_accumulators(irf, filled_slots, push_idx);
         ir::mark_bounded_count_arrays(irf, filled_slots, push_idx);
+        ir::mark_bounded_worklist_counters(irf, filled_slots);
         if (ir::IntArraySlots next = ir::analyze_int_array_slots(irf, push_idx, length_idx); next != int_arr_slots) {
             int_arr_slots = std::move(next);
             ir::infer_types(

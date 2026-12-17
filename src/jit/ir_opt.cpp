@@ -3318,6 +3318,206 @@ void mark_bounded_count_arrays(Func &f, const IntArraySlots &filled_array_slots,
     }
 }
 
+void mark_bounded_worklist_counters(Func &f, const IntArraySlots &filled_array_slots) {
+    if (filled_array_slots.empty() || f.blocks.empty() || f.num_slots == 0) return;
+
+    auto is_uncaptured_local = [&](const Func &fn, uint32_t s) -> bool {
+        if (s < fn.num_params || s >= fn.num_slots) return false;
+        return s >= fn.captured_local_slots.size() || fn.captured_local_slots[s] == 0;
+    };
+    auto unwrap_dup = [&](ValueId v) -> ValueId {
+        for (int d = 0; d < 8 && v != InvalidValue; ++d) {
+            const Inst &di = f.inst(v);
+            if (di.op == Op::Dup && di.operands.size() == 1) v = di.operands[0];
+            else break;
+        }
+        return v;
+    };
+    auto slot_of_load = [&](ValueId v) -> uint32_t {
+        v = unwrap_dup(v);
+        if (v == InvalidValue || f.inst(v).op != Op::LoadSlot) return UINT32_MAX;
+        return f.inst(v).imm_u32;
+    };
+    auto is_slot_add1 = [&](ValueId v, uint32_t s) -> bool {
+        v = unwrap_dup(v);
+        if (v == InvalidValue) return false;
+        const Inst &in = f.inst(v);
+        if ((in.op != Op::DynAdd && in.op != Op::IAdd) || in.operands.size() != 2) return false;
+        if (slot_of_load(in.operands[0]) != s) return false;
+        const Inst &rhs = f.inst(unwrap_dup(in.operands[1]));
+        return rhs.op == Op::IConst && rhs.imm_int == 1;
+    };
+
+    for (const Block &hdr : f.blocks) {
+        if (hdr.succs.size() != 2 || hdr.terminator == InvalidValue) continue;
+        const Inst &tm = f.inst(hdr.terminator);
+        if (tm.op != Op::Branch || tm.operands.size() != 1) continue;
+        const Inst &cmp = f.inst(tm.operands[0]);
+        if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) continue;
+        const uint32_t head_s = slot_of_load(cmp.operands[0]);
+        const uint32_t tail_s = slot_of_load(cmp.operands[1]);
+        if (head_s == UINT32_MAX || tail_s == UINT32_MAX || head_s == tail_s) continue;
+        if (!is_uncaptured_local(f, head_s) || !is_uncaptured_local(f, tail_s)) continue;
+
+        const BlockId body_id = hdr.succs[0];
+        const BlockId exit_id = hdr.succs[1];
+
+        // collect blocks inside the worklist loop reachable from body_id without exit_id
+        std::unordered_set<BlockId> loop_blocks;
+        std::vector<BlockId> wl = { body_id };
+        loop_blocks.insert(body_id);
+        while (!wl.empty()) {
+            BlockId cur = wl.back();
+            wl.pop_back();
+            for (BlockId succ : f.blocks[cur].succs) {
+                if (succ == hdr.id || succ == exit_id) continue;
+                if (loop_blocks.insert(succ).second) wl.push_back(succ);
+            }
+        }
+        if (loop_blocks.empty()) continue;
+
+        // find the unique tail increment guarded by the visited marker check
+        BlockId enq_id = InvalidBlock;
+        ValueId tail_inc_id = InvalidValue;
+        bool tail_ok = true;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                 in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                 in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                 in.op == Op::StrAppendSlot) && in.imm_u32 == tail_s);
+                if (!w) continue;
+                if (loop_blocks.count(b.id)) {
+                    if (enq_id == InvalidBlock && in.op == Op::StoreSlot && in.operands.size() == 1 &&
+                        is_slot_add1(in.operands[0], tail_s)) {
+                        enq_id = b.id;
+                        tail_inc_id = unwrap_dup(in.operands[0]);
+                    } else {
+                        tail_ok = false;
+                        break;
+                    }
+                } else {
+                    if (!(in.op == Op::StoreImmSlot && in.imm_int >= 0 && in.imm_int <= 1024)) {
+                        tail_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (!tail_ok) break;
+        }
+        if (!tail_ok || enq_id == InvalidBlock) continue;
+
+        // verify enq_id has one guarded predecessor that stores the visited marker
+        const Block &enq = f.blocks[enq_id];
+        if (enq.preds.size() != 1) continue;
+        const Block &gblk = f.blocks[enq.preds[0]];
+        if (gblk.terminator == InvalidValue || gblk.succs.size() != 2 || gblk.succs[0] != enq_id) continue;
+        const Inst &gtm = f.inst(gblk.terminator);
+        if (gtm.op != Op::Branch || gtm.operands.size() != 1) continue;
+        const Inst &gcmp = f.inst(gtm.operands[0]);
+        if ((gcmp.op != Op::DynCmpNe && gcmp.op != Op::DynStrictCmpNe) || gcmp.operands.size() != 2) continue;
+        const Inst &li = f.inst(unwrap_dup(gcmp.operands[0]));
+        if (li.op != Op::LoadIndex || li.operands.size() != 2) continue;
+        const uint32_t vis_s = slot_of_load(li.operands[0]);
+        const uint32_t v_s = slot_of_load(li.operands[1]);
+        const uint32_t m_s = slot_of_load(gcmp.operands[1]);
+        if (vis_s == UINT32_MAX || v_s == UINT32_MAX || m_s == UINT32_MAX) continue;
+        if (!filled_array_slots.count(vis_s)) continue;
+
+        bool marks_visited = false;
+        bool vis_clean = true;
+        bool marker_mutated = false;
+        for (BlockId bid : loop_blocks) {
+            for (ValueId vid : f.blocks[bid].insts) {
+                const Inst &in = f.inst(vid);
+                if (in.op == Op::StoreIndex && in.operands.size() == 3 && slot_of_load(in.operands[0]) == vis_s) {
+                    if (bid == enq_id && slot_of_load(in.operands[1]) == v_s && slot_of_load(in.operands[2]) == m_s) {
+                        marks_visited = true;
+                    } else {
+                        vis_clean = false;
+                    }
+                }
+                if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                     in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                     in.op == Op::StrAppendSlot) && in.imm_u32 == m_s) {
+                    marker_mutated = true;
+                }
+            }
+        }
+        if (!marks_visited || !vis_clean || marker_mutated) continue;
+
+        // head_s starts at 0 and increments only in body_id
+        ValueId head_inc_id = InvalidValue;
+        bool head_ok = true;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                 in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                 in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                 in.op == Op::StrAppendSlot) && in.imm_u32 == head_s);
+                if (!w) continue;
+                if (loop_blocks.count(b.id)) {
+                    if (b.id == body_id && head_inc_id == InvalidValue && in.op == Op::StoreSlot &&
+                        in.operands.size() == 1 && is_slot_add1(in.operands[0], head_s)) {
+                        head_inc_id = unwrap_dup(in.operands[0]);
+                    } else {
+                        head_ok = false; break;
+                    }
+                } else {
+                    if (!(in.op == Op::StoreImmSlot && in.imm_int == 0)) {
+                        head_ok = false; break;
+                    }
+                }
+            }
+            if (!head_ok) break;
+        }
+        if (!head_ok || head_inc_id == InvalidValue) continue;
+
+        f.inst(tail_inc_id).proven_int48 = true;
+        f.inst(tail_inc_id).type = Ty::Int48;
+        f.inst(head_inc_id).proven_int48 = true;
+        f.inst(head_inc_id).type = Ty::Int48;
+
+        // also mark sibling counters initialized to 0 and incremented only in body_id
+        for (uint32_t s = 0; s < f.num_slots; ++s) {
+            if (s == head_s || s == tail_s || !is_uncaptured_local(f, s)) continue;
+            ValueId sib_inc = InvalidValue;
+            bool sib_init = false, sib_ok = true;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                     in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                     in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                     in.op == Op::StrAppendSlot) && in.imm_u32 == s);
+                    if (!w) continue;
+                    if (loop_blocks.count(b.id)) {
+                        if (b.id == body_id && sib_inc == InvalidValue && in.op == Op::StoreSlot &&
+                            in.operands.size() == 1 && is_slot_add1(in.operands[0], s)) {
+                            sib_inc = unwrap_dup(in.operands[0]);
+                        } else {
+                            sib_ok = false; break;
+                        }
+                    } else {
+                        if (in.op == Op::StoreImmSlot && in.imm_int == 0) {
+                            sib_init = true;
+                        } else {
+                            sib_ok = false; break;
+                        }
+                    }
+                }
+                if (!sib_ok) break;
+            }
+            if (sib_ok && sib_init && sib_inc != InvalidValue) {
+                f.inst(sib_inc).proven_int48 = true;
+                f.inst(sib_inc).type = Ty::Int48;
+            }
+        }
+    }
+}
+
 } // namespace ir
 } // namespace jit
 } // namespace nari

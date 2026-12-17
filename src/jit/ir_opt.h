@@ -56,6 +56,7 @@ void mark_length_guarded_array_reads(Func &f, const IntArraySlots &int_array_slo
 IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name_idx, const GlobalIntMap *global_const_ints = nullptr);
 void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array_slots, uint32_t push_method_name_idx);
 void mark_bounded_count_arrays(Func &f, const IntArraySlots &filled_array_slots, uint32_t push_method_name_idx);
+void mark_bounded_worklist_counters(Func &f, const IntArraySlots &filled_array_slots);
 IntArraySlots analyze_array_of_int_arrays_and_length_loops(Func &f, uint32_t push_method_name_idx, uint32_t length_method_name_idx);
 
 // Range propagation over modulo-bounded Int48 arithmetic; marks proven_int48
