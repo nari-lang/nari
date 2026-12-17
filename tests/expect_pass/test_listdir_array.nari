@@ -1,3 +1,4 @@
+import fs from "std/fs";
 // Demonstrate that list_dir now returns proper arrays
 print("Testing list_dir Array Return\n");
 

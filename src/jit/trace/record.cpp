@@ -331,7 +331,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
         case OpCode::OP_LOAD_GLOBAL: {
             uint16_t name_idx = op16();
             const std::string &name = chunk->strings[name_idx];
-            if (name == "math") {
+            if (name == "Math") {
                 rec.steps.push_back({ Kind::LoadMathGlobal });
                 rec.type_vstack.push_back(TraceType::MathObject);
             } else if (rec.pending_inline_func == nullptr) {

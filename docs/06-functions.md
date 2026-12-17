@@ -161,7 +161,7 @@ print(greet("Alice"));  // Hello, Alice!
 **No parameters:**
 ```nari
 let getTimestamp = () => "2026-02-15";
-let getRandom = () => math.rand();
+let getRandom = () => Math.rand();
 ```
 
 **Single parameter** (parentheses still required):

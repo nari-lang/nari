@@ -1,3 +1,4 @@
+import fs from "std/fs";
 // Dropping the script handle must not let GC reclaim it before the I/O completion callback writes its result.
 let i = 0;
 while (i < 64) {

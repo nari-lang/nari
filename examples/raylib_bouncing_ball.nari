@@ -3,7 +3,7 @@ import "raylib.nari"
 func distance(x1, y1, x2, y2) {
     let dx = x2 - x1
     let dy = y2 - y1
-    return math.sqrt(dx * dx + dy * dy)
+    return Math.sqrt(dx * dx + dy * dy)
 }
 
 Raylib.InitWindow(1280, 960, "ball physics thing")
@@ -43,8 +43,8 @@ while (!Raylib.WindowShouldClose()) {
     }
 
     // clamp dt
-    let dt = math.min(Raylib.GetFrameTime(), 0.033)
-    let safe_dt = math.max(dt, 0.0001)
+    let dt = Math.min(Raylib.GetFrameTime(), 0.033)
+    let safe_dt = Math.max(dt, 0.0001)
 
     let mouse_x = Raylib.GetMouseX()
     let mouse_y = Raylib.GetMouseY()
@@ -91,7 +91,7 @@ while (!Raylib.WindowShouldClose()) {
         ball_vy = ball_vy - ball_vy * air_drag * dt
 
         // clamp max speed
-        let speed = math.sqrt(ball_vx * ball_vx + ball_vy * ball_vy)
+        let speed = Math.sqrt(ball_vx * ball_vx + ball_vy * ball_vy)
         if (speed > max_speed) {
             let scale = max_speed / speed
             ball_vx = ball_vx * scale
@@ -122,11 +122,11 @@ while (!Raylib.WindowShouldClose()) {
             ball_vx = ball_vx - ball_vx * ground_friction * dt
 
             // no tiny bounce
-            if (math.abs(ball_vy) < 30) {
+            if (Math.abs(ball_vy) < 30) {
                 ball_vy = 0
             }
 
-            if (math.abs(ball_vx) < 5) {
+            if (Math.abs(ball_vx) < 5) {
                 ball_vx = 0
             }
         }

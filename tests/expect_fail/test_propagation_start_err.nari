@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 // An Err propagated out of the auto-called start() entry point is reported
 // (Error: ...) and the program exits nonzero.
 func start() {

@@ -37,7 +37,7 @@ print(PI);               // 3.14159
 import "helpers.nari";
 
 // Import from subdirectory
-import "utils/math.nari";
+import "utils/Math.nari";
 
 // Import from parent directory  
 import "../shared.nari";
@@ -204,11 +204,11 @@ The standard library is automatically imported:
 
 ```nari
 // No import needed for these globals:
-// - math, fs, http, net, JSON, Object, Array, String
+// - Math, fs, http, net, JSON, Object, Array, String
 // - platform, process, Spawn, yield, stdlib_version
 // - Ok, Err, Some, None
 
-print(math.sqrt(16));        // 4
+print(Math.sqrt(16));        // 4
 print(stdlib_version);       // release version, e.g. "0.5.0"
 ```
 

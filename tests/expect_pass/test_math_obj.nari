@@ -1,8 +1,8 @@
 print("Math Tests\n");
-print("math.pow(5, 3) = " + math.pow(5, 3));
-print("math.square(7) = " + math.square(7));
-print("math.sqrt(4) = " + math.sqrt(4));
-print("math.abs(-5) = " + math.abs(-5));
+print("Math.pow(5, 3) = " + Math.pow(5, 3));
+print("Math.square(7) = " + Math.square(7));
+print("Math.sqrt(4) = " + Math.sqrt(4));
+print("Math.abs(-5) = " + Math.abs(-5));
 
 // Function expressions in variable assignments
 let double = func(x) {

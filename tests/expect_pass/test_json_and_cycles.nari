@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 // Regression tests for three crash fixes:
 //  1. cyclic values segfaulted print() / string interpolation / JSON.stringify
 //  2. deeply nested live structures segfaulted the GC mark phase (recursion)

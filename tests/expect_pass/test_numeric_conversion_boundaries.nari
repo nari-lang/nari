@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 import { assert } from "../lib/assert.nari";
 
 // Integer results outside the 48-bit payload must promote, never wrap.
@@ -19,15 +20,15 @@ for (entry in boundaries) {
     assert(parse_int(text) == expected, "parse_int wrapped " + text);
     assert(JSON.parse(text).unwrap() == expected, "JSON.parse wrapped " + text);
     assert(__js_to_number(text) == expected, "JS conversion wrapped " + text);
-    assert(math.floor(expected) == expected, "floor wrapped " + text);
-    assert(math.ceil(expected) == expected, "ceil wrapped " + text);
+    assert(Math.floor(expected) == expected, "floor wrapped " + text);
+    assert(Math.ceil(expected) == expected, "ceil wrapped " + text);
     assert(parse_int(expected) == expected, "float parse_int wrapped " + text);
 }
 
 assert(__js_to_number("0x800000000000") == 140737488355328.0, "hex conversion wrapped at 48 bits");
 assert(__js_to_number("0xffffffffffffffff") == 18446744073709551616.0, "unsigned hex conversion wrapped");
-assert(math.floor(140737488355328.5) == 140737488355328.0, "floor lost a large fraction");
-assert(math.ceil(-140737488355328.5) == -140737488355328.0, "ceil lost a large fraction");
+assert(Math.floor(140737488355328.5) == 140737488355328.0, "floor lost a large fraction");
+assert(Math.ceil(-140737488355328.5) == -140737488355328.0, "ceil lost a large fraction");
 
 // Full conversion rejects junk; parse_int deliberately accepts a decimal prefix.
 assert(to_number(" \t+42\n") == 42, "surrounding whitespace was not trimmed");
@@ -38,7 +39,7 @@ assert(to_number("+") == 0, "a lone sign was accepted");
 
 let nul_suffix = "12" + from_char_code(0) + "suffix";
 assert(to_number(nul_suffix) == 0, "to_number ignored an embedded NUL suffix");
-assert(math.floor(nul_suffix) == 0, "numeric coercion ignored an embedded NUL suffix");
+assert(Math.floor(nul_suffix) == 0, "numeric coercion ignored an embedded NUL suffix");
 assert(parse_int("  +42suffix") == 42, "parse_int lost decimal-prefix semantics");
 assert(parse_int("3.9") == 3, "parse_int consumed a fraction");
 assert(parse_int("1e3") == 1, "parse_int consumed an exponent");
@@ -49,8 +50,8 @@ assert(parse_int(-3.9) == -3, "float parse_int did not truncate toward zero");
 let nan = 0.0 / 0.0;
 let infinity = __js_to_number("Infinity");
 assert(parse_int(nan) != parse_int(nan), "parse_int converted NaN to an integer");
-assert(math.floor(nan) != math.floor(nan), "floor converted NaN to an integer");
-assert(math.ceil(nan) != math.ceil(nan), "ceil converted NaN to an integer");
+assert(Math.floor(nan) != Math.floor(nan), "floor converted NaN to an integer");
+assert(Math.ceil(nan) != Math.ceil(nan), "ceil converted NaN to an integer");
 assert(parse_int(infinity) > 9223372036854775808.0, "parse_int lost infinity");
 assert(parse_int(-infinity) < -9223372036854775808.0, "parse_int lost negative infinity");
 

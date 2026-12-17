@@ -1,3 +1,4 @@
+import platform from "std/platform";
 union FFIUnionPayload {
     bytes: u8[12];
     word: u32;

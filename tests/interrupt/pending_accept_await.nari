@@ -1,3 +1,4 @@
+import net from "std/net";
 // An explicit await must observe SIGINT without relying on a yield() call.
 let server = net.listen(0).await.unwrap();
 net.accept(server).await;

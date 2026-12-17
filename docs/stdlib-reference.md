@@ -3,7 +3,7 @@
 The Nari standard library is split into two surfaces:
 
 - **Prelude** - globals every program can use without an import (`Result` (`Ok`/`Err`), `Option` (`Some`/`None`), `yield`, `String`, `Array`, `Object`, `Spawn`,
-  `math`, `platform`, `process`, `fs`, `net`, `http`, `JSON`).
+  `Math`, `platform`, `process`, `fs`, `net`, `http`, `JSON`).
 - **Importable modules** - opt-in domain modules pulled in via
   `import { Name } from "std/<name>";`. They live under
   `src/stdlib/std/<name>.nari` and are embedded into the runtime by
@@ -18,7 +18,7 @@ The Nari standard library is split into two surfaces:
   - [`Array`](#array)
   - [`Object`](#object)
   - [`Spawn`](#spawn)
-  - [`math`](#math)
+  - [`Math`](#math)
   - [`platform`](#platform)
   - [`process`](#process)
   - [`fs`](#fs)
@@ -167,7 +167,7 @@ Usage:
 Spawn.map(urls, func(url) { return http.fetch(url); })
 ```
 
-### math
+### Math
 
 #### `PI = 3.141592653589793`
 
@@ -689,7 +689,7 @@ _Source: `src/stdlib/std/random.nari`_
 
 Seedable **PRNG** (xorshift32).
 
-This does not share state with math.rand().
+This does not share state with Math.rand().
 
 > [!WARNING]
 **Deterministic given the same seed. This is not cryptographically secure!**
@@ -834,7 +834,7 @@ _Source: `src/stdlib/std/uuid.nari`_
 
 uuid.v4() -> RFC-4122 version-4 UUID string.
 
-Uses **non-cryptographic** PRNG (math.rand / mt19937)
+Uses **non-cryptographic** PRNG (Math.rand / mt19937)
 
 > [!WARNING]
 **Do not use for security-sensitive tokens!**

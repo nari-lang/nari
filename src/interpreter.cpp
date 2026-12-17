@@ -453,6 +453,7 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+    signal(SIGPIPE, SIG_IGN);
 #endif
 
     std::string src;

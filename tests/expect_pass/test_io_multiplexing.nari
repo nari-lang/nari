@@ -1,3 +1,6 @@
+import http from "std/http";
+import net from "std/net";
+import fs from "std/fs";
 // Idle socket operations must leave file work, timers, and other sockets free
 // to make progress. More than four waits reproduced the old worker deadlock.
 let servers = [];

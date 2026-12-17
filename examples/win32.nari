@@ -1,3 +1,4 @@
+import platform from "std/platform";
 if (platform.os != "windows") {
     panic("This example is only for Windows! Current OS: " + platform.os);
 }

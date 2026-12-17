@@ -241,7 +241,7 @@ bool matches_extended_jsrt_helper(const Function *func, OpCode op) {
     const auto *floor = as_call(ret->value.get());
     const auto *member = floor ? as_member(floor->callee.get()) : nullptr;
     if (!floor || floor->has_spread || floor->optional || floor->args.size() != 1 || !member || member->member != "floor" ||
-        !is_ident(member->object.get(), "math")) {
+        !is_ident(member->object.get(), "Math")) {
         return false;
     }
     const auto *divide = as_binary(floor->args[0].get());

@@ -1,5 +1,7 @@
-let path = platform.getenv("NARI_TEST_FIFO");
-let operation = platform.getenv("NARI_TEST_FILE_OP");
+import process from "std/process";
+import fs from "std/fs";
+let path = process.getenv("NARI_TEST_FIFO");
+let operation = process.getenv("NARI_TEST_FILE_OP");
 if (operation == "read") {
     fs.read_file(path).await;
 } else if (operation == "write" || operation == "broken") {

@@ -1,3 +1,4 @@
+import http from "std/http";
 print("Spawn Object Methods\n");
 
 let urls = [
