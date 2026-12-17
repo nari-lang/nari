@@ -1,3 +1,4 @@
+import platform from "std/platform";
 import fs from "std/fs";
 func expect(condition, message) {
     if (!condition) { panic(message); }

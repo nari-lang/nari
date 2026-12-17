@@ -1,3 +1,4 @@
+import platform from "std/platform";
 let libc_name = "libc.so.6"
 if (platform.os == "macos") {
     libc_name = "libSystem.B.dylib"

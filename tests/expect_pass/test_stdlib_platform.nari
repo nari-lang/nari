@@ -1,3 +1,4 @@
+import platform from "std/platform";
 // platform stdlib: host facts, including JIT availability.
 // platform.jit must be a bool and match the effective build/runtime state:
 // true when JIT is compiled in (and not disabled via NARI_DISABLE_JIT),
