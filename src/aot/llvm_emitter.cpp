@@ -262,13 +262,13 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret void\n"
        << "}\n\n";
 
-    ss << "define internal { ptr, i64 } @aot_f2d_grow(ptr %cur, i64 %cap, i64 %need) #0 noinline {\n"
+    ss << "define internal { ptr, i64 } @aot_f2d_grow(ptr %cur, i64 %cap, i64 %need, i64 %esz) #0 noinline {\n"
        << "  %dbl = shl i64 %cap, 1\n"
        << "  %gt = icmp sgt i64 %dbl, %need\n"
        << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
        << "  %min_gt = icmp sgt i64 %ncap, 256\n"
        << "  %fcap = select i1 %min_gt, i64 %ncap, i64 256\n"
-       << "  %bytes = shl i64 %fcap, 3\n"
+       << "  %bytes = mul i64 %fcap, %esz\n"
        << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
        << "  %r1 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
        << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %fcap, 1\n"
@@ -1389,6 +1389,7 @@ bool LlvmModuleEmitter::emit_function(
         uint32_t adj_slot = UINT32_MAX;
         uint32_t row_slot = UINT32_MAX;
         int64_t degree = 0;
+        bool use_i32 = false;
         std::vector<uint32_t> view_slots;
     };
     std::vector<Flat2DInfo> flat2d_infos;
@@ -1745,6 +1746,23 @@ bool LlvmModuleEmitter::emit_function(
             info.adj_slot = adj_s;
             info.row_slot = row_s;
             info.degree = degree;
+            info.use_i32 = true;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
+                        in.operands.size() == 2 && is_slot_load(in.operands[0], row_s)) {
+                        const Inst &val_i = f.inst(unwrap_dup(in.operands[1]));
+                        const bool ok_i32 =
+                            (val_i.op == Op::IConst && val_i.imm_int >= -2147483647LL && val_i.imm_int <= 2147483647LL) ||
+                            (val_i.op == Op::IMod && val_i.operands.size() == 2 &&
+                             f.inst(val_i.operands[1]).op == Op::IConst &&
+                             f.inst(val_i.operands[1]).imm_int >= 1 &&
+                             f.inst(val_i.operands[1]).imm_int <= 2147483647LL);
+                        if (!ok_i32) info.use_i32 = false;
+                    }
+                }
+            }
             info.view_slots.assign(view_set.begin(), view_set.end());
             flat2d_infos.push_back(std::move(info));
             flat2d_adj_map[adj_s] = idx;
@@ -2914,13 +2932,14 @@ bool LlvmModuleEmitter::emit_function(
         } else if (s < orig_slots && flat2d_adj_map.count(s)) {
             const auto &fi = flat2d_infos[flat2d_adj_map[s]];
             std::string id = std::to_string(s);
+            const char *ety = fi.use_i32 ? "i32" : "i64";
             line("  %f2p_" + id + " = alloca ptr");
             line("  store ptr null, ptr %f2p_" + id);
             line("  %f2r_" + id + " = alloca i64");
             line("  store i64 0, ptr %f2r_" + id);
             line("  %f2c_" + id + " = alloca i64");
             line("  store i64 0, ptr %f2c_" + id);
-            line("  %f2t_" + id + " = alloca [" + std::to_string(fi.degree) + " x i64], align 16");
+            line("  %f2t_" + id + " = alloca [" + std::to_string(fi.degree) + " x " + ety + "], align 16");
             line("  %f2rl_" + id + " = alloca i64");
             line("  store i64 0, ptr %f2rl_" + id);
         } else if (s < orig_slots && flat2d_view_map.count(s)) {
@@ -4468,8 +4487,15 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + fp + " = load ptr, ptr %f2p_" + id);
                         line("  " + base + " = mul nuw nsw i64 " + rv + ", " + std::to_string(fi.degree));
                         line("  " + pos + " = add nuw nsw i64 " + base + ", " + idx);
-                        line("  " + ep + " = getelementptr inbounds i64, ptr " + fp + ", i64 " + pos);
-                        line("  " + val + " = load i64, ptr " + ep);
+                        if (fi.use_i32) {
+                            std::string v32 = tmp("f2v32");
+                            line("  " + ep + " = getelementptr inbounds i32, ptr " + fp + ", i64 " + pos);
+                            line("  " + v32 + " = load i32, ptr " + ep);
+                            line("  " + val + " = sext i32 " + v32 + " to i64");
+                        } else {
+                            line("  " + ep + " = getelementptr inbounds i64, ptr " + fp + ", i64 " + pos);
+                            line("  " + val + " = load i64, ptr " + ep);
+                        }
                         line("  br label %" + l_dn);
                         line(l_oob + ":");
                         line("  br label %" + l_dn);
@@ -5130,8 +5156,15 @@ bool LlvmModuleEmitter::emit_function(
                             std::string rl = tmp("f2rl"), ep = tmp("f2rep"), rl2 = tmp("f2rl2");
                             std::string val = as_i64(in.operands[1]);
                             line("  " + rl + " = load i64, ptr %f2rl_" + id);
-                            line("  " + ep + " = getelementptr inbounds [" + std::to_string(fi.degree) + " x i64], ptr %f2t_" + id + ", i64 0, i64 " + rl);
-                            line("  store i64 " + val + ", ptr " + ep);
+                            if (fi.use_i32) {
+                                std::string v32 = tmp("f2v32");
+                                line("  " + v32 + " = trunc i64 " + val + " to i32");
+                                line("  " + ep + " = getelementptr inbounds [" + std::to_string(fi.degree) + " x i32], ptr %f2t_" + id + ", i64 0, i64 " + rl);
+                                line("  store i32 " + v32 + ", ptr " + ep);
+                            } else {
+                                line("  " + ep + " = getelementptr inbounds [" + std::to_string(fi.degree) + " x i64], ptr %f2t_" + id + ", i64 0, i64 " + rl);
+                                line("  store i64 " + val + ", ptr " + ep);
+                            }
                             line("  " + rl2 + " = add nuw nsw i64 " + rl + ", 1");
                             line("  store i64 " + rl2 + ", ptr %f2rl_" + id);
                             vname[vid] = std::to_string(nb.none_tag);
@@ -5154,7 +5187,7 @@ bool LlvmModuleEmitter::emit_function(
                             line("  br i1 " + room + ", label %" + l_wr + ", label %" + l_grow + ", !prof !7");
                             line(l_grow + ":");
                             std::string gr = tmp("f2gr"), np = tmp("f2np"), nc = tmp("f2nc");
-                            line("  " + gr + " = call { ptr, i64 } @aot_f2d_grow(ptr " + p + ", i64 " + cap + ", i64 " + need + ") #0");
+                            line("  " + gr + " = call { ptr, i64 } @aot_f2d_grow(ptr " + p + ", i64 " + cap + ", i64 " + need + ", i64 " + std::to_string(fi.use_i32 ? 4 : 8) + ") #0");
                             line("  " + np + " = extractvalue { ptr, i64 } " + gr + ", 0");
                             line("  " + nc + " = extractvalue { ptr, i64 } " + gr + ", 1");
                             line("  store ptr " + np + ", ptr %f2p_" + id);
@@ -5163,8 +5196,10 @@ bool LlvmModuleEmitter::emit_function(
                             line(l_wr + ":");
                             std::string wp = tmp("f2wp"), dstp = tmp("f2dp"), nr = tmp("f2nr");
                             line("  " + wp + " = load ptr, ptr %f2p_" + id);
-                            line("  " + dstp + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + off);
-                            line("  call void @llvm.memcpy.p0.p0.i64(ptr " + dstp + ", ptr %f2t_" + id + ", i64 " + std::to_string(fi.degree * 8) + ", i1 false)");
+                            const char *ety = fi.use_i32 ? "i32" : "i64";
+                            const int64_t esz = fi.use_i32 ? 4 : 8;
+                            line("  " + dstp + " = getelementptr inbounds " + ety + ", ptr " + wp + ", i64 " + off);
+                            line("  call void @llvm.memcpy.p0.p0.i64(ptr " + dstp + ", ptr %f2t_" + id + ", i64 " + std::to_string(fi.degree * esz) + ", i1 false)");
                             line("  " + nr + " = add nuw nsw i64 " + rows + ", 1");
                             line("  store i64 " + nr + ", ptr %f2r_" + id);
                             vname[vid] = std::to_string(nb.none_tag);
