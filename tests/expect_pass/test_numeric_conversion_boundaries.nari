@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 import { assert } from "../lib/assert.nari";
 
 // Integer results outside the 48-bit payload must promote, never wrap.

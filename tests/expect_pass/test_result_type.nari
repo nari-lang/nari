@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 // Test Result<T, E> enum and pattern matching
 
 import { assert } from "../lib/assert.nari";

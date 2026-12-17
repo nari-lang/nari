@@ -232,6 +232,7 @@ std_module_names = [
     'path',
     'random',
     'regex',
+    'serialization',
     'url',
     'uuid',
 ]

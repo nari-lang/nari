@@ -1,3 +1,4 @@
+import { JSON } from "std/serialization";
 // Postfix '?' at the program entry point: top-level code and start() may
 // propagate; Ok unwraps and execution continues normally.
 let assert = func(cond, msg) {
