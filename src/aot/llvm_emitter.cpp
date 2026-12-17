@@ -705,9 +705,14 @@ bool LlvmModuleEmitter::emit_leaf_method(
     // return boxed value on success or -1 to use the slow fallback
     line("define internal i64 @" + symbol + "(ptr %vm, ptr %inst) alwaysinline {");
     line("entry:");
-    std::string fsp = tmp("fsp"), fbase = tmp("fb");
-    line("  " + fsp + " = getelementptr inbounds i8, ptr %inst, i64 " + std::to_string(ClassInstanceFieldsStartOff));
-    line("  " + fbase + " = load ptr, ptr " + fsp + ", !tbaa !5");
+    std::string fbase = tmp("fb");
+    if (layout.names.size() <= ClassInstance::kInlineFieldCap) {
+        line("  " + fbase + " = getelementptr inbounds i8, ptr %inst, i64 " + std::to_string(ClassInstanceInlineFieldsOff));
+    } else {
+        std::string fsp = tmp("fsp");
+        line("  " + fsp + " = getelementptr inbounds i8, ptr %inst, i64 " + std::to_string(ClassInstanceFieldsStartOff));
+        line("  " + fbase + " = load ptr, ptr " + fsp + ", !tbaa !5");
+    }
 
     std::unordered_map<int32_t, std::string> preloaded_field;
     if (fast_small_nonneg) {

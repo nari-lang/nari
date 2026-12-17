@@ -58,6 +58,7 @@ inline const int64_t ObjShapeVersionOff = NARI_JIT_ABI_OFF(ObjectObj, shape_vers
 inline const int64_t ObjShapeOff = NARI_JIT_ABI_OFF(ObjectObj, shape);
 inline const int64_t ClassInstanceLayoutOff = NARI_JIT_ABI_OFF(ClassInstance, layout);
 inline const int64_t ClassInstanceFieldsStartOff = NARI_JIT_ABI_OFF(ClassInstance, field_values.storage_begin);
+inline const int64_t ClassInstanceInlineFieldsOff = NARI_JIT_ABI_OFF(ClassInstance, inline_fields_raw);
 inline const int64_t VMClassPropICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, class_prop_ic_data);
 inline const int64_t VMClassMethodICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, class_method_ic_data);
 inline const int64_t VMMakeObjectICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, make_object_ic_data);

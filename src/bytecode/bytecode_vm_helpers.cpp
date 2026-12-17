@@ -508,8 +508,7 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
     instance->layout = get_or_create_class_layout(class_name, all_fields);
 
     // fields start empty; the compiled initializer assigns each declared default in MRO order
-    instance->field_values.clear();
-    instance->field_values.resize(all_fields.size(), Value::none());
+    instance->init_fields(all_fields.size());
 
     // Warn if arg count is outside the ctor's accepted range.
     const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
@@ -561,7 +560,7 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
     ClassInstance *instance = new ClassInstance(class_name);
     instance->type_tag = ValueTag::ClassInstance;
     instance->layout = ic.layout;
-    instance->field_values.resize(ic.field_count, Value::none());
+    instance->init_fields(ic.field_count);
     GarbageCollector::instance().track(instance, GarbageCollector::TrackedType::ClassInstance);
 
     if (NARI_UNLIKELY(ic.has_ctor)) {

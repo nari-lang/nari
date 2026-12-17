@@ -1126,9 +1126,41 @@ using LayoutRegistry = std::unordered_map<std::string, ClassLayout>;
 LayoutRegistry &class_layout_registry();
 
 struct ClassInstance : HeapHeader, PooledHeapObject<ClassInstance> {
+    static constexpr size_t kInlineFieldCap = 8;
     std::string class_name;
     const ClassLayout *layout = nullptr;
     Array field_values;
+    bool inline_fields_active = false;
+    alignas(8) mutable uint8_t inline_fields_raw[kInlineFieldCap * sizeof(uint64_t)];
+
+    NARI_ALWAYS_INLINE Value *inline_fields_ptr() const noexcept {
+        return reinterpret_cast<Value *>(inline_fields_raw);
+    }
+    NARI_ALWAYS_INLINE void init_fields(size_t count) {
+        if (inline_fields_active) {
+            field_values.reset_empty_without_free();
+            inline_fields_active = false;
+        }
+        if (NARI_LIKELY(count <= kInlineFieldCap)) {
+            Value *base = inline_fields_ptr();
+            field_values.storage_begin = base;
+            field_values.storage_end = base + count;
+            field_values.storage_capacity = base + kInlineFieldCap;
+            inline_fields_active = true;
+            for (size_t i = 0; i < count; ++i) {
+                base[i] = Value::none();
+            }
+        } else {
+            field_values.clear();
+            field_values.resize(count, Value::none());
+        }
+    }
+    ~ClassInstance() {
+        if (inline_fields_active) {
+            field_values.reset_empty_without_free();
+            inline_fields_active = false;
+        }
+    }
 
     explicit ClassInstance(std::string cn);
     Value *get_field(const std::string &name) noexcept;
