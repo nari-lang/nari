@@ -2255,6 +2255,14 @@ bool LlvmModuleEmitter::emit_function(
                             if (sss >= 0) {
                                 if (only_c == -1 || only_c == 512) { only_c = 512; continue; }
                             }
+                            if (f.inst(sv.operands[0]).op == Op::LoadSlot && flat2d_view_map.count(f.inst(sv.operands[0]).imm_u32)) {
+                                int64_t cl = flat2d_infos[flat2d_view_map[f.inst(sv.operands[0]).imm_u32]].degree;
+                                if (only_c == -1 || only_c == cl) { only_c = cl; continue; }
+                            }
+                            if (auto f2lv = flat2d_li_view.find(sv.operands[0]); f2lv != flat2d_li_view.end()) {
+                                int64_t cl = flat2d_infos[flat2d_view_map[f2lv->second]].degree;
+                                if (only_c == -1 || only_c == cl) { only_c = cl; continue; }
+                            }
                         }
                         ok_c = false;
                     } else if (ci.op == Op::StoreImmSlot && ci.imm_u32 == rhs.imm_u32) {
