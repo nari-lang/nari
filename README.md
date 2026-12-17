@@ -19,15 +19,11 @@ Nari is a dynamically typed scripting language designed for rapid development wi
 
 ### Linux and macOS
 
-Install the latest release with the bootstrap script (never uses sudo; installs
-into `~/.nari` and adds it to your `PATH`):
-
+The recommended way to install Nari is through [nariup](https://github.com/nari-lang/nariup), the toolchain manager for Nari.
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nari-lang/nari/main/install.sh | sh
+curl -fsSL https://nari-lang.org/install-nariup.sh | sh
+nariup # opens the menu
 ```
-
-Pass `--with-npkg` to also install the [npkg](https://github.com/nari-lang/npkg)
-package manager. To uninstall, run `uninstall.sh` from the same location.
 
 ### Windows (manual)
 
