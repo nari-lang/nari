@@ -1,4 +1,5 @@
 import net from "std/net";
+import fs from "std/fs";
 func get_mime_type(path) {
     let ext = "";
     let i = 0;

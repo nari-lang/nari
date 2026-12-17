@@ -57,7 +57,11 @@ def main():
                 text=True, encoding="utf-8", errors="replace"
             )
             if kernel.WaitForSingleObject(event, 5000) != 0:
-                raise AssertionError(f"{operation}: file worker did not connect to its pipe")
+                detail = ""
+                if process.poll() is not None:
+                    early_output, _ = process.communicate()
+                    detail = f"\nworker exited early (rc={process.returncode}):\n{early_output}"
+                raise AssertionError(f"{operation}: file worker did not connect to its pipe{detail}")
             # Keep the peer connected without reading or writing. The runtime
             # must finish before the server closes or permits I/O to progress.
             try:
