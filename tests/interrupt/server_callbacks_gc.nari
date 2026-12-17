@@ -1,3 +1,4 @@
+import net from "std/net";
 // Repeated accepts and nested awaits must preserve handles and closures
 // across GC. The final panic verifies teardown with a live accept pending.
 let probe = net.listen(0).await.unwrap();

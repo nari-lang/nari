@@ -1,3 +1,4 @@
+import net from "std/net";
 let server = net.listen(0).await.unwrap();
 let accept_handle = net.accept(server);
 let client = net.connect("127.0.0.1", server.port).await.unwrap();

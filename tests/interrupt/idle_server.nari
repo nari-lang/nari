@@ -1,3 +1,4 @@
+import net from "std/net";
 // The server should keep the event loop alive without a timer, then stop on
 // SIGINT even when no client ever connects.
 net.create_server(0, func(conn) {

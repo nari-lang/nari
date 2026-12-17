@@ -1,3 +1,4 @@
+import net from "std/net";
 // Self-contained TCP + UDP loopback test.
 //
 // Networking primitives return raw IO handles (like fs.read_file / http.fetch).

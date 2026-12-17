@@ -228,6 +228,7 @@ std_module_names = [
     'fs',
     'hash',
     'logger',
+    'net',
     'path',
     'random',
     'regex',

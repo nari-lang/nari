@@ -1,3 +1,4 @@
+import net from "std/net";
 // The local server accepts a connection but never responds. Awaiting HTTP
 // must still observe SIGINT, and destruction must cancel the transfer.
 let server = net.listen(0).await.unwrap();
