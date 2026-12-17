@@ -4129,6 +4129,59 @@ bool LlvmModuleEmitter::emit_function(
                         else if (bi.op == Op::LoadGlobal && global_const_ints.count(bi.imm_u32))
                             mod_c = global_const_ints.at(bi.imm_u32);
                         if (mod_c == 2147483647LL) {
+                            // fused Int48 add, sub or small mul with mod M31 always fits in Int48
+                            const Inst &ai = f.inst(in.operands[0]);
+                            bool fused = false;
+                            if ((ai.op == Op::IAdd || ai.op == Op::ISub || ai.op == Op::IMul) &&
+                                ai.operands.size() == 2 &&
+                                f.inst(ai.operands[0]).type == Ty::Int48 &&
+                                f.inst(ai.operands[1]).type == Ty::Int48) {
+                                bool safe_i64 = (ai.op != Op::IMul);
+                                if (ai.op == Op::IMul) {
+                                    const Inst &mc0 = f.inst(ai.operands[0]);
+                                    const Inst &mc1 = f.inst(ai.operands[1]);
+                                    if (mc1.op == Op::IConst && mc1.imm_int >= -65535 && mc1.imm_int <= 65535) safe_i64 = true;
+                                    else if (mc0.op == Op::IConst && mc0.imm_int >= -65535 && mc0.imm_int <= 65535) safe_i64 = true;
+                                }
+                                if (safe_i64) {
+                                    std::string x = as_i64(ai.operands[0]);
+                                    std::string y = as_i64(ai.operands[1]);
+                                    std::string av = tmp("mfa");
+                                    const char *aop = (ai.op == Op::IAdd) ? "add nsw" : (ai.op == Op::ISub) ? "sub nsw" : "mul nsw";
+                                    line("  " + av + " = " + std::string(aop) + " i64 " + x + ", " + y);
+                                    std::string nn = tmp("mfnn"), l_p = "mfp_" + std::to_string(tmp_id_++);
+                                    std::string l_n = "mfn_" + std::to_string(tmp_id_++), l_d = "mfd_" + std::to_string(tmp_id_++);
+                                    std::string lo1 = tmp("mfl1"), hi1 = tmp("mfh1"), t1 = tmp("mft1");
+                                    std::string lo2 = tmp("mfl2"), hi2 = tmp("mfh2"), t2 = tmp("mft2");
+                                    std::string ism = tmp("mfi"), rp = tmp("mfrp"), rn = tmp("mfrn"), res = tmp("mfr");
+                                    line("  " + nn + " = icmp sge i64 " + av + ", 0");
+                                    line("  br i1 " + nn + ", label %" + l_p + ", label %" + l_n + ", !prof !7");
+                                    line(l_p + ":");
+                                    line("  " + lo1 + " = and i64 " + av + ", 2147483647");
+                                    line("  " + hi1 + " = lshr i64 " + av + ", 31");
+                                    line("  " + t1 + " = add nuw nsw i64 " + lo1 + ", " + hi1);
+                                    line("  " + lo2 + " = and i64 " + t1 + ", 2147483647");
+                                    line("  " + hi2 + " = lshr i64 " + t1 + ", 31");
+                                    line("  " + t2 + " = add nuw nsw i64 " + lo2 + ", " + hi2);
+                                    line("  " + ism + " = icmp eq i64 " + t2 + ", 2147483647");
+                                    line("  " + rp + " = select i1 " + ism + ", i64 0, i64 " + t2);
+                                    line("  br label %" + l_d);
+                                    line(l_n + ":");
+                                    line("  " + rn + " = srem i64 " + av + ", 2147483647");
+                                    line("  br label %" + l_d);
+                                    line(l_d + ":");
+                                    line("  " + res + " = phi i64 [ " + rp + ", %" + l_p + " ], [ " + rn + ", %" + l_n + " ]");
+                                    if (in.type == Ty::Int48) {
+                                        vname[vid] = res;
+                                    } else {
+                                        std::string bx = tmp("mfbx");
+                                        line("  " + bx + " = call i64 @nb_box_int(i64 " + res + ")");
+                                        vname[vid] = convert_from_boxed(bx, in.type);
+                                    }
+                                    fused = true;
+                                }
+                            }
+                            if (fused) break;
                             line("  " + raw + " = call i64 @aot_dyn_mod_m31(ptr %vm, i64 " + ab + ")");
                         } else {
                             std::string bb = as_boxed(in.operands[1]);
