@@ -9,7 +9,7 @@ func __js_shr(a, b) { return __js_to_int32(a) >> (__js_to_uint32(b) % 32); }
 func __js_ushr(a, b) {
     let value = __js_to_uint32(a);
     let shift = __js_to_uint32(b) % 32;
-    return math.floor(value / __js_pow(2, shift));
+    return Math.floor(value / __js_pow(2, shift));
 }
 
 func exercise(a, b) {

@@ -71,7 +71,7 @@ check("pick empty", h.pick([]) == null);
 let z = Random.create(0);
 check("seed 0 rescued", z.next() != 0);
 
-// no-arg create uses math.rand for seeding; just check it doesn't crash
+// no-arg create uses Math.rand for seeding; just check it doesn't crash
 let u = Random.create(null);
 let _ = u.next();
 

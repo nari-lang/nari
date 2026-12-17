@@ -8,7 +8,7 @@ Every program gets these globals without an import:
 
 | Global | Purpose |
 |---|---|
-| `math` | Numeric functions and constants |
+| `Math` | Numeric functions and constants |
 | `fs` | Files and directories (async) |
 | `http` | HTTP requests (async) |
 | `net` | TCP and UDP sockets |
@@ -28,92 +28,92 @@ Everything else needs an explicit import, for example
 `import { Date } from "std/date";`. Refer to
 [stdlib-reference.md](stdlib-reference.md) for the importable modules.
 
-## math Module
+## Math Module
 
 Mathematical functions and utilities.
 
 ### Constants
 
-- `math.PI` - 3.141592653589793
-- `math.E` - 2.718281828459045
+- `Math.PI` - 3.141592653589793
+- `Math.E` - 2.718281828459045
 
-### math.pow
+### Math.pow
 
 Raise a number to a power.
 
 ```nari
-math.pow(2, 3);      // 8
-math.pow(10, 2);     // 100
+Math.pow(2, 3);      // 8
+Math.pow(10, 2);     // 100
 ```
 
 **Note:** Can also use the `**` operator: `2 ** 3`
 
-### math.square
+### Math.square
 
 Square a number.
 
 ```nari
-math.square(5);      // 25
-math.square(10);     // 100
+Math.square(5);      // 25
+Math.square(10);     // 100
 ```
 
-### math.sqrt
+### Math.sqrt
 
 Calculate square root.
 
 ```nari
-math.sqrt(16);       // 4
-math.sqrt(25);       // 5
-math.sqrt(2);        // 1.414...
+Math.sqrt(16);       // 4
+Math.sqrt(25);       // 5
+Math.sqrt(2);        // 1.414...
 ```
 
-### math.abs
+### Math.abs
 
 Get absolute value.
 
 ```nari
-math.abs(-5);        // 5
-math.abs(10);        // 10
-math.abs(-3.14);     // 3.14
+Math.abs(-5);        // 5
+Math.abs(10);        // 10
+Math.abs(-3.14);     // 3.14
 ```
 
-### math.min
+### Math.min
 
 Get the minimum of two numbers.
 
 ```nari
-math.min(5, 10);     // 5
-math.min(-3, 2);     // -3
+Math.min(5, 10);     // 5
+Math.min(-3, 2);     // -3
 ```
 
-### math.max
+### Math.max
 
 Get the maximum of two numbers.
 
 ```nari
-math.max(5, 10);     // 10
-math.max(-3, 2);     // 2
+Math.max(5, 10);     // 10
+Math.max(-3, 2);     // 2
 ```
 
 ### Additional functions
 
-- `math.clamp(n, lo, hi)` - Constrain `n` to the range `[lo, hi]`.
-- `math.round(n)` - Round to the nearest integer.
-- `math.floor(n)` - Round down to the nearest integer.
-- `math.ceil(n)` - Round up to the nearest integer.
-- `math.rand()` - Random float in `[0, 1)`.
-- `math.sin(x)`, `math.cos(x)`, `math.tan(x)` - Trigonometric functions (radians).
-- `math.atan(x)`, `math.atan2(y, x)` - Inverse tangent functions.
-- `math.exp(x)` - `e` raised to the power `x`.
-- `math.log(x)` - Natural logarithm.
-- `math.log10(x)`, `math.log2(x)` - Base-10 and base-2 logarithms.
+- `Math.clamp(n, lo, hi)` - Constrain `n` to the range `[lo, hi]`.
+- `Math.round(n)` - Round to the nearest integer.
+- `Math.floor(n)` - Round down to the nearest integer.
+- `Math.ceil(n)` - Round up to the nearest integer.
+- `Math.rand()` - Random float in `[0, 1)`.
+- `Math.sin(x)`, `Math.cos(x)`, `Math.tan(x)` - Trigonometric functions (radians).
+- `Math.atan(x)`, `Math.atan2(y, x)` - Inverse tangent functions.
+- `Math.exp(x)` - `e` raised to the power `x`.
+- `Math.log(x)` - Natural logarithm.
+- `Math.log10(x)`, `Math.log2(x)` - Base-10 and base-2 logarithms.
 
 ```nari
-print(math.clamp(15, 0, 10));  // 10
-print(math.round(2.6));        // 3
-print(math.floor(2.9));        // 2
-print(math.ceil(2.1));         // 3
-print(math.log2(8));           // 3
+print(Math.clamp(15, 0, 10));  // 10
+print(Math.round(2.6));        // 3
+print(Math.floor(2.9));        // 2
+print(Math.ceil(2.1));         // 3
+print(Math.log2(8));           // 3
 ```
 
 ### Example: Using math module
@@ -122,7 +122,7 @@ print(math.log2(8));           // 3
 func calculateDistance(x1, y1, x2, y2) {
     let dx = x2 - x1;
     let dy = y2 - y1;
-    return math.sqrt(math.pow(dx, 2) + math.pow(dy, 2));
+    return Math.sqrt(Math.pow(dx, 2) + Math.pow(dy, 2));
 }
 
 let dist = calculateDistance(0, 0, 3, 4);
@@ -640,8 +640,8 @@ func longTask() {
 
 ```nari
 // Math operations
-print("sqrt(16) = " + to_string(math.sqrt(16)));
-print("5^2 = " + to_string(math.pow(5, 2)));
+print("sqrt(16) = " + to_string(Math.sqrt(16)));
+print("5^2 = " + to_string(Math.pow(5, 2)));
 
 // File I/O. fs calls are async, and most of them give a Result.
 if (fs.file_exists("data.txt").await) {
