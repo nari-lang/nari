@@ -37,6 +37,27 @@ def main():
             pass
         raise SystemExit(1)
 
+    def deliver_interrupt(proc):
+        if os.name != "nt":
+            proc.send_signal(signal.SIGINT)
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.AttachConsole.argtypes = [wintypes.DWORD]
+        kernel32.AttachConsole.restype = wintypes.BOOL
+        kernel32.FreeConsole.restype = wintypes.BOOL
+        kernel32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
+        attached = kernel32.AttachConsole(proc.pid)
+        try:
+            if not kernel32.GenerateConsoleCtrlEvent(0, proc.pid):  # CTRL_C_EVENT
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            if attached:
+                kernel32.FreeConsole()
+
     def run_shutdown_test(name, cmd, env_extra=None, send_interrupt=True, expected_status=0, expected_output=None, log_path=None):
         env = dict(os.environ)
         if env_extra:
@@ -50,10 +71,7 @@ def main():
                 if send_interrupt:
                     time.sleep(0.2)
                     try:
-                        if os.name == "nt":
-                            os.kill(proc.pid, signal.CTRL_C_EVENT)
-                        else:
-                            proc.send_signal(signal.SIGINT)
+                        deliver_interrupt(proc)
                     except OSError:
                         proc.kill()
                         proc.wait()
@@ -67,6 +85,11 @@ def main():
                         fail_with_log(f"{name} did not shut down", log_path)
                     time.sleep(0.02)
                     ticks += 1
+                    if send_interrupt and ticks % 25 == 0:
+                        try:
+                            deliver_interrupt(proc)
+                        except OSError:
+                            pass
             finally:
                 if proc.poll() is None:
                     proc.kill()

@@ -26,8 +26,23 @@ func die(message) {
     panic("ffi_bindgen: " + message);
 }
 
+func isWindows() {
+    return platform.os == "windows";
+}
+
 func shellQuote(text) {
+    if (isWindows()) {
+        if (!text.contains(" ") && !text.contains("\"")) {
+            return text
+        }
+        return "\"" + text.replace_all("\"", "\\\"") + "\""
+    }
     return "'" + text.replace_all("'", "'\"'\"'") + "'"
+}
+
+func isMSVCCompiler(cc) {
+    let base = compilerBasename(cc)
+    return base == "cl" || base == "cl.exe"
 }
 
 func compilerBasename(cc) {
@@ -2094,7 +2109,7 @@ func parseFunction(tokens, abi) {
 }
 
 func preprocessHeader(inputPath, ppPath, cc, cppflags) {
-    if (isClangClCompiler(cc)) {
+    if (isClangClCompiler(cc) || isMSVCCompiler(cc)) {
         let defs = [
             "/D__attribute__(x)=",
             "/D__extension__=",
