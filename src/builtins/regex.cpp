@@ -13,6 +13,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     if (argc >= 2 && argvals[1].is_string()) {
         flags = argvals[1].get_string();
     }
+    // clang-format off: clang-format mangles these into invalid JS
     int ok = EM_ASM_INT(
         {
             try {
@@ -24,6 +25,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
         },
         pattern.c_str(), flags.c_str()
     );
+    // clang-format on
     if (!ok) {
         return make_err(Value::make_string("RegexError: invalid pattern"));
     }
@@ -42,10 +44,11 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
+    // clang-format off: clang-format mangles these into invalid JS
     int matched = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
                 return re.test(UTF8ToString($2)) ? 1 : 0;
             } catch (e) {
                 return 0;
@@ -53,6 +56,7 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
         },
         re_obj->pattern.c_str(), re_obj->flags.c_str(), subject.c_str()
     );
+    // clang-format on
     return Value::make_bool(matched != 0);
 }
 
@@ -68,10 +72,11 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
+    // clang-format off: clang-format mangles these into invalid JS
     int count = EM_ASM_INT(
         {
             try {
-                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/ [gy] / g, ""));
+                var re = new RegExp(UTF8ToString($0), UTF8ToString($1).replace(/[gy]/g, ""));
                 var m = re.exec(UTF8ToString($2));
                 if (!m) {
                     globalThis.__nari_re_m = null;
@@ -86,15 +91,19 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
         },
         re_obj->pattern.c_str(), re_obj->flags.c_str(), subject.c_str()
     );
+    // clang-format on
     if (count < 0) {
         return Value::none();
     }
+    // clang-format off: clang-format mangles these into invalid JS
     int idx = EM_ASM_INT({ return globalThis.__nari_re_m ? globalThis.__nari_re_m.index : 0; });
+    // clang-format on
     auto get_group = [](int i) -> Value {
+        // clang-format off: clang-format mangles these into invalid JS
         char *ptr = reinterpret_cast<char *>(EM_ASM_INT(
             {
                 var m = globalThis.__nari_re_m;
-                if (!m || m[$0] == = undefined) {
+                if (!m || m[$0] === undefined) {
                     return 0;
                 }
                 var s = String(m[$0]);
@@ -105,6 +114,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
             },
             i
         ));
+        // clang-format on
         if (!ptr) {
             return Value::none();
         }
@@ -124,7 +134,9 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
         arr.push_back(get_group(i));
     }
     res_oobj->set_field("groups", groups);
+    // clang-format off: clang-format mangles these into invalid JS
     EM_ASM({ globalThis.__nari_re_m = null; });
+    // clang-format on
     return result;
 }
 
