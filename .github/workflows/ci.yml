@@ -88,9 +88,7 @@ jobs:
       - name: Install Build tools (macOS)
         if: matrix.os_label == 'macos'
         run: |
-          # coreutils provides gtimeout, used by run_tests.sh (no GNU timeout on macOS).
-          brew install ninja coreutils
-          python3 -m pip install --break-system-packages meson conan
+          python3 -m pip install --break-system-packages meson conan ninja
 
       - name: Set up MSVC environment (Windows)
         if: matrix.os_label == 'windows'
@@ -154,7 +152,19 @@ jobs:
 
       - name: Run Nari regression tests (Windows)
         if: matrix.os_label == 'windows'
-        run: python tools/run_language_tests.py --interpreter build/release/nari.exe --skip-network
+        env:
+          SKIP_NETWORK_TESTS: "1"
+        run: |
+          python tools/run_language_tests.py --interpreter build/release/nari.exe --skip-network
+          python tests/file_io_errors.py --interpreter build/release/nari.exe
+          python tests/naric_robustness.py --interpreter build/release/nari.exe
+          python tests/naric_module_imports.py --interpreter build/release/nari.exe
+          python tests/trace_jit_execution.py --interpreter build/release/nari.exe
+          python tests/archive_io.py --interpreter build/release/nari.exe
+          python tests/package_store_resolution.py --interpreter build/release/nari.exe
+          python tests/error_propagation.py --interpreter build/release/nari.exe
+          python tests/ffi_bindgen_union.py --interpreter build/release/nari.exe
+          python tests/interrupt_shutdown.py --interpreter build/release/nari.exe
 
       - name: Run file shutdown regressions (Windows)
         if: matrix.os_label == 'windows'

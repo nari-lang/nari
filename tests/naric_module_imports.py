@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -122,7 +123,7 @@ version = "1.0.0"
 [exports]
 "." = "libpkg.naric"
 """)
-        run(["cp", str(root / "lib_a.naric"), str(root / "pkglib" / "libpkg.naric")], root)
+        shutil.copyfile(root / "lib_a.naric", root / "pkglib" / "libpkg.naric")
         write("pkgapp/nari.toml", """packageFormat = 1
 name = "vendor/pkgapp"
 version = "0.1.0"

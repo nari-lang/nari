@@ -76,12 +76,13 @@ StopSnapshot DebugController::snapshot_frames(const bytecode::VM &vm, StopReason
         const auto &fr = *it;
         FrameSnapshot fs;
         if (fr.function) {
-            fs.name = fr.function->name.empty() ? std::string("<script>") : fr.function->name;
-            fs.source_file = canonicalise_path(fr.function->source_file);
+            fs.name = fr.function->display_name().empty() ? std::string("<script>") : fr.function->display_name();
+            size_t pc_offset = 0;
             if (fr.ip) {
-                size_t pc_offset = static_cast<size_t>((fr.ip - fr.function->code.data()));
+                pc_offset = static_cast<size_t>((fr.ip - fr.function->code.data()));
                 fs.line = fr.function->resolve_line(pc_offset);
             }
+            fs.source_file = canonicalise_path(fr.function->source_file_for_pc(vm.chunk->strings, pc_offset));
             fs.meta = fr.function;
         } else {
             fs.name = "<unknown>";

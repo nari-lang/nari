@@ -18,7 +18,7 @@ By participating, you are expected to uphold it.
 | `src/builtins/`  | Native builtins exposed to Nari code  |
 | `tests/expect_pass/`  | Test scripts that must exit 0  |
 | `tests/expect_fail/`  | Test scripts whose runtime/parse error is expected  |
-| `tests/`  | Test helpers and shell harnesses such as `naric_robustness.sh` |
+| `tests/`  | Test helpers and Python harnesses such as `naric_robustness.py` |
 
 ## Building
 

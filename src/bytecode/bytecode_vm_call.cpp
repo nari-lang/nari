@@ -291,17 +291,18 @@ bool VM::dispatch_throw(Value error) {
         if (!frame.function) {
             continue;
         }
-        const std::string &fn_name =
-            (frame.function->name.empty() || frame.function->name == "<main>") ? "<top level>" : frame.function->name;
+        const std::string displayed_name = frame.function->display_name();
+        const std::string &fn_name = (displayed_name.empty() || displayed_name == "<main>") ? "<top level>" : displayed_name;
         size_t pc_offset = static_cast<size_t>((frame.ip - frame.function->code.data()));
         // if ip points one byte past the last consumed byte, back off by 1.
         if (pc_offset > 0) {
             pc_offset--;
         }
         int src_line = frame.function->resolve_line(pc_offset);
+        const std::string src_file = frame.function->source_file_for_pc(chunk->strings, pc_offset);
         std::string entry = "  at " + fn_name;
-        if (!frame.function->source_file.empty()) {
-            entry += " (" + frame.function->source_file;
+        if (!src_file.empty()) {
+            entry += " (" + src_file;
             if (src_line > 0) {
                 entry += ":" + std::to_string(src_line);
             }

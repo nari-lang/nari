@@ -58,22 +58,22 @@ fi
 python3 tools/run_language_tests.py --interpreter "$INTERP"
 
 echo "Running FFI bindgen union tests..."
-if ! NARI="$INTERP" bash tests/ffi_bindgen_union.sh; then
-    echo "[fail] tests/ffi_bindgen_union.sh" >&2
+if ! python3 tests/ffi_bindgen_union.py --interpreter "$INTERP"; then
+    echo "[fail] tests/ffi_bindgen_union.py" >&2
     exit 1
 fi
 
 # Additional tests that need shell or Python
 EXTRA_SUITES=(
-    "tests/file_io_errors.sh"
-    "tests/trace_jit_execution.sh"
-    "tests/naric_robustness.sh"
+    "tests/file_io_errors.py"
+    "tests/trace_jit_execution.py"
+    "tests/naric_robustness.py"
     "tests/naric_module_imports.py"
     "tests/archive_extract_security.py"
     "tests/archive_io.py"
     "tests/package_store_resolution.py"
     "tests/error_propagation.py"
-    "tests/interrupt_shutdown.sh"
+    "tests/interrupt_shutdown.py"
 )
 
 for suite in "${EXTRA_SUITES[@]}"; do
@@ -81,7 +81,6 @@ for suite in "${EXTRA_SUITES[@]}"; do
         echo "Running $suite..."
         case "$suite" in
             *.py) suite_command=(python3 "$suite" --interpreter "$INTERP") ;;
-            *.sh) suite_command=(bash "$suite") ;;
             *) echo "Unsupported test suite: $suite" >&2; exit 2 ;;
         esac
         if ! INTERP="$INTERP" NARIC="$NARIC" LSP="$LSP" "${suite_command[@]}"; then

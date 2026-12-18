@@ -296,6 +296,58 @@ struct FunctionMeta {
           return_vt(0) {
     }
 
+    // Module ranges inside merged <main>, built lazily by source_file_for_pc.
+    mutable bool module_ranges_built_ = false;
+    mutable std::vector<std::pair<size_t, std::string>> module_ranges_;
+
+    // File containing pc_offset, via OP_MODULE_ENTRY markers
+    std::string source_file_for_pc(const std::vector<std::string> &strings, size_t pc_offset) const {
+        if (!module_ranges_built_) {
+            module_ranges_built_ = true;
+            for (size_t pc = 0; pc + 2 < code.size();) {
+                if (static_cast<OpCode>(code[pc]) == OpCode::OP_MODULE_ENTRY) {
+                    uint16_t idx = (static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2];
+                    if (idx < strings.size()) {
+                        const std::string &name = strings[idx];
+                        constexpr const char *prefix = "__top_level__@";
+                        module_ranges_.push_back({ pc, name.compare(0, 14, prefix) == 0 ? name.substr(14) : name });
+                    }
+                    pc += 3;
+                    continue;
+                }
+                size_t sz = decoded_instruction_size(code, pc);
+                if (sz == 0) {
+                    break;
+                }
+                pc += sz;
+            }
+        }
+        std::string file = source_file;
+        for (const auto &[begin, range_file] : module_ranges_) {
+            if (begin > pc_offset) {
+                break;
+            }
+            file = range_file;
+        }
+        return file;
+    }
+
+    // strip the "__module_export_N__" alias prefix from display names
+    std::string display_name() const {
+        constexpr const char *prefix = "__module_export_";
+        constexpr size_t prefix_len = sizeof("__module_export_") - 1;
+        if (name.compare(0, prefix_len, prefix) == 0) {
+            size_t i = prefix_len;
+            while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+                i++;
+            }
+            if (i > prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
+                return name.substr(i + 2);
+            }
+        }
+        return name;
+    }
+
     // Return the source line number for a given bytecode offset.
     // Returns the line of the last entry whose pc_offset <= the given offset.
     int resolve_line(size_t pc_offset) const {

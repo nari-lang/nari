@@ -3,7 +3,7 @@
 Mutate a compiled .naric file to produce semantically-invalid bytecode that
 should be caught by the bytecode verifier.
 
-Called by tests/naric_robustness.sh to exercise each verifier path.
+Called by tests/naric_robustness.py to exercise each verifier path.
 
 Usage:
     verifier_mutate.py <in.naric> <out.naric> <mutation>

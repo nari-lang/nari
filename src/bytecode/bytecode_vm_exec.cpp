@@ -137,7 +137,7 @@ bool VM::execute_instruction() {
                 FunctionMeta *const dbg_fn = current_function();
                 const size_t dbg_pc = dbg_ip - dbg_fn->code.data();
                 const int dbg_line = dbg_fn->resolve_line(dbg_pc);
-                const std::string dbg_file = dbg::canonicalise_path(dbg_fn->source_file);
+                const std::string dbg_file = dbg::canonicalise_path(dbg_fn->source_file_for_pc(chunk->strings, dbg_pc));
                 const bool pending_entry_stop = debug_controller.pending_entry_stop();
                 if (debug_controller.should_stop(*this, dbg_pc, frames.size(), dbg_line, dbg_file)) {
                     dbg::StopReason reason;
@@ -1815,11 +1815,11 @@ bool VM::execute_instruction() {
                     // Resolve source location from the line map.
                     const FunctionMeta *fn = current_function();
                     int src_line = fn ? fn->resolve_line(instr_pc) : 0;
-                    const std::string &fn_name = (fn && !fn->name.empty()) ? fn->name : "<anonymous>";
-                    const std::string &src_file = fn ? fn->source_file : "";
+                    const std::string fn_name = fn ? fn->display_name() : "";
+                    const std::string src_file = fn ? fn->source_file_for_pc(chunk->strings, instr_pc) : "";
                     std::string loc;
                     if (!src_file.empty()) {
-                        loc = " at '" + fn_name + "' (" + src_file;
+                        loc = " at '" + (fn_name.empty() ? std::string("<anonymous>") : fn_name) + "' (" + src_file;
                         if (src_line > 0) {
                             loc += ":" + std::to_string(src_line);
                         }
