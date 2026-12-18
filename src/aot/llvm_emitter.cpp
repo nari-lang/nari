@@ -322,6 +322,74 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret { ptr, i64, i64 } %d3\n"
        << "}\n\n";
 
+    ss << "define internal { ptr, i64 } @aot_ua_grow32(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n"
+       << "  %dbl = shl i64 %cap, 1\n"
+       << "  %gt = icmp sgt i64 %dbl, %need\n"
+       << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
+       << "  %bytes = shl i64 %ncap, 2\n"
+       << "  %is_st = icmp eq ptr %cur, %sbuf\n"
+       << "  br i1 %is_st, label %from_stack, label %from_heap\n"
+       << "from_stack:\n"
+       << "  %nb = call ptr @malloc(i64 %bytes)\n"
+       << "  %cbytes = shl i64 %len, 2\n"
+       << "  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n"
+       << "  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n"
+       << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n"
+       << "  ret { ptr, i64 } %r2\n"
+       << "from_heap:\n"
+       << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
+       << "  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
+       << "  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n"
+       << "  ret { ptr, i64 } %r4\n"
+       << "}\n\n";
+
+    ss << "define internal { ptr, i64, i64 } @aot_ua_store_slow32(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, i32 %val) #0 noinline {\n"
+       << "  %nn = icmp sge i64 %idx, 0\n"
+       << "  br i1 %nn, label %grow, label %neg\n"
+       << "grow:\n"
+       << "  %need = add i64 %idx, 1\n"
+       << "  %ok = icmp ule i64 %need, %cap\n"
+       << "  br i1 %ok, label %fill_init, label %do_grow\n"
+       << "do_grow:\n"
+       << "  %gr = call { ptr, i64 } @aot_ua_grow32(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n"
+       << "  %gp = extractvalue { ptr, i64 } %gr, 0\n"
+       << "  %gc = extractvalue { ptr, i64 } %gr, 1\n"
+       << "  br label %fill_init\n"
+       << "fill_init:\n"
+       << "  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n"
+       << "  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n"
+       << "  br label %fill_loop\n"
+       << "fill_loop:\n"
+       << "  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n"
+       << "  %fc = icmp slt i64 %fi, %idx\n"
+       << "  br i1 %fc, label %fill_step, label %write_ext\n"
+       << "fill_step:\n"
+       << "  %fep = getelementptr inbounds i32, ptr %fp, i64 %fi\n"
+       << "  store i32 -2147483648, ptr %fep\n"
+       << "  %fi1 = add i64 %fi, 1\n"
+       << "  br label %fill_loop\n"
+       << "write_ext:\n"
+       << "  %wep = getelementptr inbounds i32, ptr %fp, i64 %idx\n"
+       << "  store i32 %val, ptr %wep\n"
+       << "  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n"
+       << "  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n"
+       << "  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n"
+       << "  ret { ptr, i64, i64 } %w3\n"
+       << "neg:\n"
+       << "  %nidx = add i64 %idx, %ln\n"
+       << "  %ninb = icmp ult i64 %nidx, %ln\n"
+       << "  br i1 %ninb, label %neg_ok, label %done\n"
+       << "neg_ok:\n"
+       << "  %nep = getelementptr inbounds i32, ptr %p, i64 %nidx\n"
+       << "  store i32 %val, ptr %nep\n"
+       << "  br label %done\n"
+       << "done:\n"
+       << "  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n"
+       << "  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n"
+       << "  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n"
+       << "  ret { ptr, i64, i64 } %d3\n"
+       << "}\n\n";
+
     // inline NaN boxing and VM helpers
     ss << "define internal i64 @nb_box_int(i64 %v) alwaysinline {\n"
        << "  %m = and i64 %v, " << nb.ptr_mask << "\n"
@@ -1132,6 +1200,7 @@ bool LlvmModuleEmitter::emit_function(
     // find non-escaping local Int48 and scalar arrays
     std::vector<bool> slot_unboxed_arr(orig_slots, false);
     std::vector<bool> slot_ua_is_boxed(orig_slots, false);
+    std::vector<bool> slot_ua_is_i32(orig_slots, false);
     std::unordered_map<ValueId, uint32_t> make_array_ua_slot;
     {
         ir::IntArraySlots cand = ir::analyze_int_array_slots(f, push_method_idx, length_method_idx);
@@ -1329,6 +1398,62 @@ bool LlvmModuleEmitter::emit_function(
             for (ValueId mv : my_mas) {
                 make_array_ua_slot[mv] = s;
                 gc_root_slot[mv] = UINT32_MAX;
+            }
+        }
+        // compact unboxed int arrays to i32 when all writes fit in i32
+        for (uint32_t s = 0; s < orig_slots; ++s) {
+            if (slot_unboxed_arr[s] && !slot_ua_is_boxed[s]) {
+                slot_ua_is_i32[s] = true;
+            }
+        }
+        auto val_fits_i32 = [&](ValueId v) -> bool {
+            if (v == InvalidValue) return false;
+            const Inst &vi = f.inst(v);
+            if (vi.op == Op::IConst) return vi.imm_int >= -2147483647LL && vi.imm_int <= 2147483647LL;
+            if (vi.op == Op::IMod && vi.operands.size() == 2) {
+                const Inst &m = f.inst(vi.operands[1]);
+                if (m.op == Op::IConst && m.imm_int >= 1 && m.imm_int <= 2147483647LL) return true;
+                if (m.op == Op::LoadGlobal) {
+                    auto git = global_const_ints.find(m.imm_u32);
+                    if (git != global_const_ints.end() && git->second >= 1 && git->second <= 2147483647LL) return true;
+                }
+            }
+            if (vi.op == Op::LoadIndex && vi.operands.size() >= 1) {
+                const Inst &obj = f.inst(vi.operands[0]);
+                if (obj.op == Op::LoadSlot && obj.imm_u32 < orig_slots && slot_ua_is_i32[obj.imm_u32]) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (bool chg = true; chg;) {
+            chg = false;
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (!slot_ua_is_i32[s]) continue;
+                bool ok = true;
+                for (const Block &b : f.blocks) {
+                    for (ValueId vid : b.insts) {
+                        const Inst &in = f.inst(vid);
+                        if (in.op == Op::MakeArray && make_array_ua_slot.count(vid) && make_array_ua_slot[vid] == s) {
+                            for (ValueId ev : in.operands) {
+                                if (!val_fits_i32(ev)) { ok = false; break; }
+                            }
+                        } else if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
+                                   in.operands.size() == 2 && f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                   f.inst(in.operands[0]).imm_u32 == s) {
+                            if (!val_fits_i32(in.operands[1])) ok = false;
+                        } else if (in.op == Op::StoreIndex && in.operands.size() == 3 &&
+                                   f.inst(in.operands[0]).op == Op::LoadSlot && f.inst(in.operands[0]).imm_u32 == s) {
+                            if (!val_fits_i32(in.operands[2])) ok = false;
+                        }
+                        if (!ok) break;
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) {
+                    slot_ua_is_i32[s] = false;
+                    chg = true;
+                }
             }
         }
     }
@@ -2955,7 +3080,8 @@ bool LlvmModuleEmitter::emit_function(
         if (s < orig_slots && slot_unboxed_arr[s]) {
             if (const_int_arr_global.count(s)) continue;
             std::string ss_id = std::to_string(s);
-            line("  %uas_" + ss_id + " = alloca [64 x i64], align 16");
+            const char *ety = slot_ua_is_i32[s] ? "i32" : "i64";
+            line("  %uas_" + ss_id + " = alloca [64 x " + ety + "], align 16");
             line("  %uap_" + ss_id + " = alloca ptr");
             line("  store ptr %uas_" + ss_id + ", ptr %uap_" + ss_id);
             line("  %ual_" + ss_id + " = alloca i64");
@@ -4613,14 +4739,22 @@ bool LlvmModuleEmitter::emit_function(
                             break;
                         }
                         const bool is_boxed_ua = slot_ua_is_boxed[ua_s];
+                        const bool is_i32_ua = slot_ua_is_i32[ua_s];
                         const bool idx_is_i48 = f.inst(in.operands[1]).type == Ty::Int48;
                         std::string ss_id = std::to_string(ua_s);
                         if (!is_boxed_ua && in.proven_inbounds && idx_is_i48 && in.type == Ty::Int48) {
                             std::string idx = as_i64(in.operands[1]);
                             std::string p = tmp("uap"), ep = tmp("uaep"), v = tmp("uav");
                             line("  " + p + " = load ptr, ptr %uap_" + ss_id);
-                            line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
-                            line("  " + v + " = load i64, ptr " + ep);
+                            if (is_i32_ua) {
+                                std::string v32 = tmp("uav32");
+                                line("  " + ep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + idx);
+                                line("  " + v32 + " = load i32, ptr " + ep);
+                                line("  " + v + " = sext i32 " + v32 + " to i64");
+                            } else {
+                                line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
+                                line("  " + v + " = load i64, ptr " + ep);
+                            }
                             vname[vid] = v;
                             break;
                         }
@@ -4650,15 +4784,22 @@ bool LlvmModuleEmitter::emit_function(
                         line("  br i1 " + inb + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
                         line(l_fast + ":");
                         std::string ep = tmp("uaep"), v = tmp("uav");
-                        line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
-                        line("  " + v + " = load i64, ptr " + ep);
+                        if (is_i32_ua) {
+                            std::string v32 = tmp("uav32");
+                            line("  " + ep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + idx);
+                            line("  " + v32 + " = load i32, ptr " + ep);
+                            line("  " + v + " = sext i32 " + v32 + " to i64");
+                        } else {
+                            line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
+                            line("  " + v + " = load i64, ptr " + ep);
+                        }
                         if (is_boxed_ua) {
                             line("  store i64 " + v + ", ptr " + slot);
                         } else if (in.type == Ty::Int48) {
                             line("  store i64 " + v + ", ptr " + slot);
                         } else {
                             std::string is_hole = tmp("uah"), bx = tmp("uabx"), sel = tmp("uasel");
-                            line("  " + is_hole + " = icmp eq i64 " + v + ", -9223372036854775808");
+                            line("  " + is_hole + " = icmp eq i64 " + v + ", " + (is_i32_ua ? "-2147483648" : "-9223372036854775808"));
                             line("  " + bx + " = call i64 @nb_box_int(i64 " + v + ")");
                             line("  " + sel + " = select i1 " + is_hole + ", i64 " + std::to_string(nb.none_tag) + ", i64 " + bx);
                             line("  store i64 " + sel + ", ptr " + slot);
@@ -4671,15 +4812,22 @@ bool LlvmModuleEmitter::emit_function(
                         line("  br i1 " + ninb + ", label %" + l_neg + ", label %" + l_oob);
                         line(l_neg + ":");
                         std::string nep = tmp("uanep"), nv = tmp("uanv");
-                        line("  " + nep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + nidx);
-                        line("  " + nv + " = load i64, ptr " + nep);
+                        if (is_i32_ua) {
+                            std::string nv32 = tmp("uanv32");
+                            line("  " + nep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + nidx);
+                            line("  " + nv32 + " = load i32, ptr " + nep);
+                            line("  " + nv + " = sext i32 " + nv32 + " to i64");
+                        } else {
+                            line("  " + nep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + nidx);
+                            line("  " + nv + " = load i64, ptr " + nep);
+                        }
                         if (is_boxed_ua) {
                             line("  store i64 " + nv + ", ptr " + slot);
                         } else if (in.type == Ty::Int48) {
                             line("  store i64 " + nv + ", ptr " + slot);
                         } else {
                             std::string is_hole = tmp("uanh"), bx = tmp("uanbx"), sel = tmp("uansel");
-                            line("  " + is_hole + " = icmp eq i64 " + nv + ", -9223372036854775808");
+                            line("  " + is_hole + " = icmp eq i64 " + nv + ", " + (is_i32_ua ? "-2147483648" : "-9223372036854775808"));
                             line("  " + bx + " = call i64 @nb_box_int(i64 " + nv + ")");
                             line("  " + sel + " = select i1 " + is_hole + ", i64 " + std::to_string(nb.none_tag) + ", i64 " + bx);
                             line("  store i64 " + sel + ", ptr " + slot);
@@ -4854,6 +5002,7 @@ bool LlvmModuleEmitter::emit_function(
                             break;
                         }
                         const bool is_boxed_ua = slot_ua_is_boxed[ua_s];
+                        const bool is_i32_ua = slot_ua_is_i32[ua_s];
                         const bool idx_is_i48 = f.inst(in.operands[1]).type == Ty::Int48;
                         std::string ss_id = std::to_string(ua_s);
                         std::string val = is_boxed_ua ? as_boxed(in.operands[2]) : as_i64(in.operands[2]);
@@ -4861,8 +5010,15 @@ bool LlvmModuleEmitter::emit_function(
                             std::string idx = as_i64(in.operands[1]);
                             std::string p = tmp("uap"), ep = tmp("uaep");
                             line("  " + p + " = load ptr, ptr %uap_" + ss_id);
-                            line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
-                            line("  store i64 " + val + ", ptr " + ep);
+                            if (is_i32_ua) {
+                                std::string v32 = tmp("uav32");
+                                line("  " + v32 + " = trunc i64 " + val + " to i32");
+                                line("  " + ep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + idx);
+                                line("  store i32 " + v32 + ", ptr " + ep);
+                            } else {
+                                line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
+                                line("  store i64 " + val + ", ptr " + ep);
+                            }
                             if (is_boxed_ua) {
                                 vname[vid] = convert_from_boxed(val, in.type);
                             } else if (in.type == Ty::Int48) {
@@ -4898,8 +5054,15 @@ bool LlvmModuleEmitter::emit_function(
                         line("  br i1 " + inb + ", label %" + l_fast + ", label %" + l_append + ", !prof !7");
                         line(l_fast + ":");
                         std::string ep = tmp("uaep");
-                        line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
-                        line("  store i64 " + val + ", ptr " + ep);
+                        if (is_i32_ua) {
+                            std::string v32 = tmp("uav32");
+                            line("  " + v32 + " = trunc i64 " + val + " to i32");
+                            line("  " + ep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + idx);
+                            line("  store i32 " + v32 + ", ptr " + ep);
+                        } else {
+                            line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
+                            line("  store i64 " + val + ", ptr " + ep);
+                        }
                         line("  br label %" + l_done);
                         line(l_append + ":");
                         std::string cap0 = tmp("uac0"), eq_ln = tmp("uaeq"), has_rm = tmp("uarm"), can_ap = tmp("uaap");
@@ -4911,17 +5074,31 @@ bool LlvmModuleEmitter::emit_function(
                         line("  br i1 " + can_ap + ", label %" + l_do_ap + ", label %" + l_slow + ", !prof !7");
                         line(l_do_ap + ":");
                         std::string aep = tmp("uaaep"), ln1 = tmp("ualn1");
-                        line("  " + aep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + ln);
-                        line("  store i64 " + val + ", ptr " + aep);
+                        if (is_i32_ua) {
+                            std::string v32 = tmp("uav32");
+                            line("  " + v32 + " = trunc i64 " + val + " to i32");
+                            line("  " + aep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + ln);
+                            line("  store i32 " + v32 + ", ptr " + aep);
+                        } else {
+                            line("  " + aep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + ln);
+                            line("  store i64 " + val + ", ptr " + aep);
+                        }
                         line("  " + ln1 + " = add nuw i64 " + ln + ", 1");
                         line("  store i64 " + ln1 + ", ptr %ual_" + ss_id);
                         line("  br label %" + l_done);
                         line(l_slow + ":");
                         std::string cap = tmp("uac"), sr = tmp("uasr"), np = tmp("uanp"), nl = tmp("uanl"), nc = tmp("uanc");
-                        std::string hole_val = is_boxed_ua ? std::to_string(nb.none_tag) : "-9223372036854775808";
                         line("  " + cap + " = load i64, ptr %uac_" + ss_id);
-                        line("  " + sr + " = call { ptr, i64, i64 } @aot_ua_store_slow(ptr " + p + ", ptr %uas_" + ss_id +
-                             ", i64 " + ln + ", i64 " + cap + ", i64 " + idx + ", i64 " + val + ", i64 " + hole_val + ") #0");
+                        if (is_i32_ua) {
+                            std::string v32 = tmp("uav32");
+                            line("  " + v32 + " = trunc i64 " + val + " to i32");
+                            line("  " + sr + " = call { ptr, i64, i64 } @aot_ua_store_slow32(ptr " + p + ", ptr %uas_" + ss_id +
+                                 ", i64 " + ln + ", i64 " + cap + ", i64 " + idx + ", i32 " + v32 + ") #0");
+                        } else {
+                            std::string hole_val = is_boxed_ua ? std::to_string(nb.none_tag) : "-9223372036854775808";
+                            line("  " + sr + " = call { ptr, i64, i64 } @aot_ua_store_slow(ptr " + p + ", ptr %uas_" + ss_id +
+                                 ", i64 " + ln + ", i64 " + cap + ", i64 " + idx + ", i64 " + val + ", i64 " + hole_val + ") #0");
+                        }
                         line("  " + np + " = extractvalue { ptr, i64, i64 } " + sr + ", 0");
                         line("  " + nl + " = extractvalue { ptr, i64, i64 } " + sr + ", 1");
                         line("  " + nc + " = extractvalue { ptr, i64, i64 } " + sr + ", 2");
@@ -5262,6 +5439,7 @@ bool LlvmModuleEmitter::emit_function(
                         int ua_s = ua_slot_of(in.operands[0]);
                         if (ua_s >= 0) {
                             std::string ss_id = std::to_string(ua_s);
+                            const bool is_i32_ua = slot_ua_is_i32[ua_s];
                             std::string val = slot_ua_is_boxed[ua_s] ? as_boxed(in.operands[1]) : as_i64(in.operands[1]);
                             std::string p = tmp("uap"), ln = tmp("ual"), cap = tmp("uac"), room = tmp("uarm");
                             std::string l_grow = "uapg_" + std::to_string(tmp_id_++);
@@ -5274,7 +5452,8 @@ bool LlvmModuleEmitter::emit_function(
                             line(l_grow + ":");
                             std::string need = tmp("uapn"), gr = tmp("uagr"), np = tmp("uanp"), nc = tmp("uanc");
                             line("  " + need + " = add i64 " + ln + ", 1");
-                            line("  " + gr + " = call { ptr, i64 } @aot_ua_grow(ptr " + p + ", ptr %uas_" + ss_id +
+                            line("  " + gr + " = call { ptr, i64 } " + std::string(is_i32_ua ? "@aot_ua_grow32" : "@aot_ua_grow") +
+                                 "(ptr " + p + ", ptr %uas_" + ss_id +
                                  ", i64 " + ln + ", i64 " + cap + ", i64 " + need + ") #0");
                             line("  " + np + " = extractvalue { ptr, i64 } " + gr + ", 0");
                             line("  " + nc + " = extractvalue { ptr, i64 } " + gr + ", 1");
@@ -5284,8 +5463,15 @@ bool LlvmModuleEmitter::emit_function(
                             line(l_wr + ":");
                             std::string wp = tmp("uawp"), ep = tmp("uaep"), ln1 = tmp("ual1");
                             line("  " + wp + " = load ptr, ptr %uap_" + ss_id);
-                            line("  " + ep + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + ln);
-                            line("  store i64 " + val + ", ptr " + ep);
+                            if (is_i32_ua) {
+                                std::string v32 = tmp("uav32");
+                                line("  " + v32 + " = trunc i64 " + val + " to i32");
+                                line("  " + ep + " = getelementptr inbounds i32, ptr " + wp + ", i64 " + ln);
+                                line("  store i32 " + v32 + ", ptr " + ep);
+                            } else {
+                                line("  " + ep + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + ln);
+                                line("  store i64 " + val + ", ptr " + ep);
+                            }
                             line("  " + ln1 + " = add i64 " + ln + ", 1");
                             line("  store i64 " + ln1 + ", ptr %ual_" + ss_id);
                             vname[vid] = std::to_string(nb.none_tag);
@@ -6158,10 +6344,12 @@ bool LlvmModuleEmitter::emit_function(
                         line("  call void @aot_ua_free(ptr " + curp + ", ptr %uas_" + ss_id + ")");
                         line("  store ptr %uas_" + ss_id + ", ptr %uap_" + ss_id);
                         line("  store i64 64, ptr %uac_" + ss_id);
+                        const bool is_i32_ua = slot_ua_is_i32[mit->second];
                         const size_t n = in.operands.size();
                         if (n > 64) {
                             std::string gr = tmp("uagr"), np = tmp("uanp"), nc = tmp("uanc");
-                            line("  " + gr + " = call { ptr, i64 } @aot_ua_grow(ptr %uas_" + ss_id + ", ptr %uas_" + ss_id +
+                            line("  " + gr + " = call { ptr, i64 } " + std::string(is_i32_ua ? "@aot_ua_grow32" : "@aot_ua_grow") +
+                                 "(ptr %uas_" + ss_id + ", ptr %uas_" + ss_id +
                                  ", i64 0, i64 64, i64 " + std::to_string(n) + ") #0");
                             line("  " + np + " = extractvalue { ptr, i64 } " + gr + ", 0");
                             line("  " + nc + " = extractvalue { ptr, i64 } " + gr + ", 1");
@@ -6174,8 +6362,15 @@ bool LlvmModuleEmitter::emit_function(
                             for (size_t i = 0; i < n; ++i) {
                                 std::string v = slot_ua_is_boxed[mit->second] ? as_boxed(in.operands[i]) : as_i64(in.operands[i]);
                                 std::string ep = tmp("uaep");
-                                line("  " + ep + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + std::to_string(i));
-                                line("  store i64 " + v + ", ptr " + ep);
+                                if (is_i32_ua) {
+                                    std::string v32 = tmp("uav32");
+                                    line("  " + v32 + " = trunc i64 " + v + " to i32");
+                                    line("  " + ep + " = getelementptr inbounds i32, ptr " + wp + ", i64 " + std::to_string(i));
+                                    line("  store i32 " + v32 + ", ptr " + ep);
+                                } else {
+                                    line("  " + ep + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + std::to_string(i));
+                                    line("  store i64 " + v + ", ptr " + ep);
+                                }
                             }
                         }
                         line("  store i64 " + std::to_string(n) + ", ptr %ual_" + ss_id);
