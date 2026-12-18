@@ -3,111 +3,136 @@
 //
 //  import { Map, Set } from "std/collections";
 //
-//  Map: O(1) lookup via a backing object plus a parallel keys array for stable insertion order.
-//  Set: ordered string-keyed set built on top of Map. Stringifies values at
-//       insert time, so Set.add(1) and Set.add("1") collide.
+// Map: O(1) lookup via a backing object plus a parallel keys array for
+// stable insertion order.
+// Set: ordered string-keyed set built on top of Map. Stringifies values at
+// insert time, so Set.add(1) and Set.add("1") collide.
 
-export let Map = {
-    create: func() {
-        let store = {};
-        let order = [];
+class Map<K, V> {
+    private store: Object = {};
+    private order: Array = [];
+    
+    get(key: K) -> Option<V> {
+        if (!this.store.has_key(key)) { 
+            return None(); 
+        }
+        return Some(this.store[key]);
+    }
 
-        return {
-            set: func(k, v) {
-                let key = "" + k;
-                if (!store.has_key(key)) { order.push(key); }
-                store[key] = v;
-            },
-            get: func(k) {
-                let key = "" + k;
-                if (!store.has_key(key)) { return null; }
-                return store[key];
-            },
-            has: func(k) { return store.has_key("" + k); },
-            delete: func(k) {
-                let key = "" + k;
-                if (!store.has_key(key)) { return false; }
-                // rebuild store without this key
-                let new_store = {};
-                let new_order = [];
-                let i = 0;
-                while (i < order.length()) {
-                    if (order[i] != key) {
-                        new_order.push(order[i]);
-                        new_store[order[i]] = store[order[i]];
-                    }
-                    i = i + 1;
-                }
-                store = new_store;
-                order = new_order;
-                return true;
-            },
-            size: func() { return order.length(); },
-            clear: func() {
-                store = {};
-                order = [];
-            },
-            keys: func() {
-                // return a copy to avoid external mutation
-                let out = [];
-                let i = 0;
-                while (i < order.length()) {
-                    out.push(order[i]); i = i + 1;
-                }
-                return out;
-            },
-            values: func() {
-                let out = [];
-                let i = 0;
-                while (i < order.length()) {
-                    out.push(store[order[i]]);
-                    i = i + 1;
-                }
-                return out;
-            },
-            entries: func() {
-                let out = [];
-                let i = 0;
-                while (i < order.length()) {
-                    out.push([order[i], store[order[i]]]);
-                    i = i + 1;
-                }
-                return out;
-            },
-            for_each: func(fn) {
-                let i = 0;
-                while (i < order.length()) {
-                    fn(store[order[i]], order[i]);
-                    i = i + 1;
-                }
+    set(key: K, value: V) {
+        if (!this.store.has_key(key)) { 
+            this.order.push(key); 
+        }
+        this.store[key] = value;
+    }
+
+    delete(key: K) -> Option<V> {
+        if (!this.store.has_key(key)) { return None(); }
+        // rebuild store without this key
+        let new_store = {};
+        let new_order = [];
+        let value = null;
+        for (k in this.order) {
+            if (k != key) {
+                new_order.push(this.order[k]);
+                new_store[this.order[k]] = this.store[k];
+            } else {
+                value = this.store[k];
             }
+        }
+        this.store = new_store;
+        this.order = new_order;
+        return Some(value);
+    }
+
+    clear() {
+        this.store = {};
+        this.order = [];
+    }
+
+    has(key: K) -> bool {
+        return this.store.has_key(key);
+    }
+
+    size() -> number {
+        return this.order.length();
+    }
+
+    keys() -> Array<K> {
+        // return a copy to avoid external mutation
+        let out = [];
+        for (key in this.order) {
+            out.push(key)
+        }
+        return out;
+    }
+
+    values() -> Array<V> {
+        let out = [];
+        for (key in this.order) {
+            out.push(this.store[key]);
+        }
+        return out;
+    }
+
+    // FIXME: no proper type for tuples, fix at some point
+    entries() -> Array<any> {
+        let out = [];
+        for (key in this.order) {
+            out.push([key, this.store[key]]);
+        }
+        return out;
+    } 
+    
+    for_each(fn) {
+        let entries = this.entries()
+        for (entry in entries) {
+            fn(entry[0], entry[1])
+        }
+    }
+};
+
+class Set<T> {
+    private map: Map<T, bool> = new Map();
+
+    init(items = null) {
+        if (items == null) { return; }
+        let i = 0;
+        while (i < items.length()) {
+            this.add(items[i]);
+            i = i + 1;
+        }
+    }
+
+    public add(v) {
+        this.map.set(v, true)
+    }
+    public has(v) {
+        return this.map.has(v);
+    }
+    public delete(v) {
+        return this.map.delete(v);
+    }
+    public size() -> number {
+        return this.map.size();
+    }
+    public clear() {
+        this.map.clear();
+    }
+    public values() {
+        return this.map.keys();
+    }
+    public for_each(fn) {
+        let keys = this.map.keys();
+        let i = 0;
+        while (i < keys.length()) { 
+            fn(keys[i]); 
+            i = i + 1; 
         }
     }
 }
 
-export let Set = {
-    create: func(initial) {
-        let m = Map.create();
-        if (initial != null) {
-            let i = 0;
-            while (i < initial.length()) {
-                m.set(initial[i], true);
-                i = i + 1;
-            }
-        }
-
-        return {
-            add: func(v) { m.set(v, true); },
-            has: func(v) { return m.has(v); },
-            delete: func(v) { return m.delete(v); },
-            size: func() { return m.size(); },
-            clear: func() { m.clear(); },
-            values: func() { return m.keys(); },
-            for_each: func(fn) {
-                let keys = m.keys();
-                let i = 0;
-                while (i < keys.length()) { fn(keys[i]); i = i + 1; }
-            }
-        };
-    }
-};
+export {
+    Map,
+    Set
+}
