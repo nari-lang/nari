@@ -25,7 +25,7 @@ def main():
     max_wait_ticks = int(os.environ.get("MAX_WAIT_TICKS", "100"))
     popen_kwargs = {}
     if os.name == "nt":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
 
     partners = []
 

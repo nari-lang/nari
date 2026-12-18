@@ -45,7 +45,7 @@ def main():
         print("[skip] ffi_bindgen legacy (no POSIX cc preprocessor on PATH)")
     clang = shutil.which("clang-cl") or shutil.which("clang")
     if clang:
-        check_output("clang-json", ["--cc", clang])
+        check_output("clang-json", ["--cc", Path(clang).name])
     return 0
 
 
