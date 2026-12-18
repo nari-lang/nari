@@ -24,8 +24,6 @@ disable_lsp = get_option('disable_lsp')
 target_mcu = get_option('target_mcu')
 windows_win7_compat = is_windows and get_option('windows_win7_compat')
 
-# NOTE: I had some issues earlier with crashes because of fun windows differences, if they surface again they should be fixed instead of just disabling jit again
-
 # MCU target: force off everything that needs an OS or POSIX threads.
 # Any feature flag already explicitly set is left alone
 if target_mcu

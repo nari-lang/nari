@@ -251,6 +251,7 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             );
             push->set_arg(0, vm_arg_scratch);
             push->set_arg(1, result);
+            check_error_bail(ctx);
             break;
         }
         case ir::Op::INeg:
@@ -561,6 +562,7 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
             );
             inv->set_arg(0, vm_arg_scratch);
             inv->set_ret(0, truth);
+            check_error_bail(ctx);
             cc.bind(truthy_done);
             arch::test_zero(cc, truth);                       // ZF=1 iff truth==0 (falsy)
             arch::jcc(cc, arch::CC::kNE, blabels[t.target0]); // truthy

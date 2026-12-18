@@ -69,9 +69,7 @@ static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
 
 int main(int argc, char **argv) {
     // Heap exhaustion is unrecoverable, abort instead of throwing
-    std::set_new_handler([] { 
-        nari_oom_abort("heap allocation failed"); 
-    });
+    std::set_new_handler([] { nari_oom_abort("heap allocation failed"); });
     // `nari fmt ...`: code formatter subcommand. Handled before everything else
     // so no runtime/JIT initialization happens for a formatting run.
     if (argc > 1 && std::string(argv[1]) == "fmt") {

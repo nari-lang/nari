@@ -949,6 +949,9 @@ class VM {
     // depth counter for active JIT-compiled function calls on the C++ stack
     uint32_t jit_call_depth = 0;
 
+    // Set by JIT helpers instead of longjmping out of generated code
+    bool jit_bail = false;
+
     // JIT-only: borrowed capture views for the current closure call.
     std::vector<CellRef> *jit_captures_raw = nullptr;
     Value *jit_capture0_raw = nullptr;

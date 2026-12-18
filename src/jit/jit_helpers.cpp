@@ -25,18 +25,15 @@ using namespace nari::bytecode;
 // so the JIT can call them directly.
 
 static void jit_dispatch_script_throw(VM *vm, Value error) {
+    // Bail by return; longjmp through JIT frames crashes on Windows ARM64.
     if (vm->capture_native_throw(error)) {
         vm->has_error = false;
-        if (vm->overflow_jmp) {
-            std::longjmp(*vm->overflow_jmp, 4);
-        }
+        vm->jit_bail = true;
         return;
     }
     bool caught = vm->dispatch_throw(std::move(error));
     vm->has_error = !caught;
-    if (vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, caught ? 2 : 1);
-    }
+    vm->jit_bail = true;
 }
 
 template <typename Call>
@@ -44,13 +41,11 @@ static auto jit_runtime_call(VM *vm, Call &&call) -> decltype(call()) {
     auto result = call();
     if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
         vm->has_error = true;
-        if (vm->overflow_jmp) {
-            std::longjmp(*vm->overflow_jmp, 1);
-        }
+        vm->jit_bail = true;
         return decltype(call()){};
     }
-    if (NARI_UNLIKELY(vm->has_error) && vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 1);
+    if (NARI_UNLIKELY(vm->has_error)) {
+        vm->jit_bail = true;
     }
     if (NARI_UNLIKELY(vm->runtime->has_pending_throw())) {
         Value err = vm->runtime->take_pending_throw();
@@ -64,13 +59,11 @@ static void jit_runtime_call_void(VM *vm, Call &&call) {
     call();
     if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
         vm->has_error = true;
-        if (vm->overflow_jmp) {
-            std::longjmp(*vm->overflow_jmp, 1);
-        }
+        vm->jit_bail = true;
         return;
     }
-    if (NARI_UNLIKELY(vm->has_error) && vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 1);
+    if (NARI_UNLIKELY(vm->has_error)) {
+        vm->jit_bail = true;
     }
     if (NARI_UNLIKELY(vm->runtime->has_pending_throw())) {
         Value err = vm->runtime->take_pending_throw();
@@ -79,16 +72,16 @@ static void jit_runtime_call_void(VM *vm, Call &&call) {
 }
 
 static inline void jit_abort_on_runtime_error(VM *vm) {
-    if (NARI_UNLIKELY(vm->has_error) && vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 1);
+    if (NARI_UNLIKELY(vm->has_error)) {
+        vm->jit_bail = true;
     }
 }
 
 extern "C" {
 
 void jit_poll_shutdown(VM *vm) {
-    if (NARI_UNLIKELY(Runtime::g_shutdown_requested.load()) && vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 3);
+    if (NARI_UNLIKELY(Runtime::g_shutdown_requested.load())) {
+        vm->jit_bail = true;
     }
 }
 
@@ -844,9 +837,7 @@ jit_call_depth_overflow(VM *vm) {
     Value err = Value::make_string("Stack Overflow: maximum call-depth exceeded!");
     bool caught = vm->dispatch_throw(err);
     vm->has_error = !caught;
-    if (vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, caught ? 2 : 1);
-    }
+    vm->jit_bail = true;
 }
 
 static const bool g_call_census = getenv("NARI_CALL_CENSUS") != nullptr;
@@ -1239,12 +1230,9 @@ jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t s
     vm->runtime_panic(Value::make_string(
         "called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")"
     ));
-    if (vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 1);
-    }
+    vm->jit_bail = true;
 }
 
-// ---- dynamic call census (diagnostic) ----
 namespace {
 struct CallCensus {
     std::unordered_map<std::string, uint64_t> counts;
@@ -1276,9 +1264,8 @@ static void jit_call_census_record(const FunctionData &fd) {
     census.counts[nm.empty() ? std::string("<anon>") : nm]++;
 }
 
-// ---- direct-call blocker census (NARI_DC_CENSUS=1, diagnostic only) ----
-// For every dynamic call that reached the generic path, bucket the reason
-// resolve_direct_callee() would have refused it.
+// direct-call blocker census
+// For every dynamic call that reached the generic path, bucket the reason resolve_direct_callee() would have refused it.
 namespace {
 struct DcCensus {
     uint64_t total = 0, native = 0, no_meta = 0, rest = 0, cap0 = 0, argc_gt4 = 0, arity = 0;
@@ -1652,9 +1639,7 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
         }
         vm->stack.resize(args_base - 1); // pop args + func
         vm->runtime_panic(Value::make_string("attempt to call non-function value: " + func.to_string()));
-        if (vm->overflow_jmp) {
-            std::longjmp(*vm->overflow_jmp, 1);
-        }
+        vm->jit_bail = true;
         return;
     }
 
@@ -1955,9 +1940,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
 
     vm->stack.resize(obj_idx);
     vm->runtime_panic(Value::make_string("'" + method_name + "' is not a method!"));
-    if (vm->overflow_jmp) {
-        std::longjmp(*vm->overflow_jmp, 1);
-    }
+    vm->jit_bail = true;
 }
 
 // shared shadow-precedence guard for the inline method fast paths below.
@@ -2884,9 +2867,7 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
             if (handle->state == HandleData::Failed) {
                 bool caught = vm->dispatch_throw(handle->error);
                 vm->has_error = !caught;
-                if (vm->overflow_jmp) {
-                    std::longjmp(*vm->overflow_jmp, caught ? 2 : 1);
-                }
+                vm->jit_bail = true;
             } else {
                 vm->push(handle->result);
             }

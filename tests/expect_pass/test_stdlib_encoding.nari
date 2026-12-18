@@ -25,7 +25,7 @@ check("b64.hello", Base64.encode("hello") == "aGVsbG8=");
 check("b64.decode.Man", Base64.decode("TWFu") == "Man");
 check("b64.roundtrip", Base64.decode(Base64.encode("Nari language!")) == "Nari language!");
 
-// ---- Binary safety: bytes > 127 (cannot be built with from_char_code) ----
+// Binary safety: bytes > 127 (cannot be built with from_char_code) 
 let highByte = Hex.decode("ff");           // single byte 0xFF
 check("high.len", highByte.length() == 1);
 check("high.code", highByte.char_code_at(0) == 255);

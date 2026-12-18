@@ -540,12 +540,14 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     arch::Gp cmp_scratch = cc.new_gp64("ir_cmp_scratch");
 
     Label shutdown_requested = cc.new_label();
+    Label error_bail = cc.new_label();
     std::vector<asmjit::Label> blabels(irFuncs.blocks.size());
     bool ok = true;
     ir::Op unhandled_op = ir::Op::Return; // captured for NARI_JIT_REPORT
     ir::BlockId lowering_block = ir::InvalidBlock;
     SlotRegCache slot_cache(cc, irFuncs.num_slots);
 
+    // clang-format off
     IrEmitContext ctx{
         chunk,
         chunk_idx,
@@ -563,6 +565,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         vm_reg,
         vm_arg_scratch,
         shutdown_requested,
+        error_bail,
         blabels,
         ok,
         unhandled_op,
@@ -572,6 +575,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         const_scratch,
         cmp_scratch,
     };
+    // clang-format on
 
     // register lowering
     {
@@ -694,6 +698,8 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         return nullptr; // unhandled op; VM runs this function in the interpreter
     }
 
+    cc.bind(error_bail);
+    cc.ret();
     cc.bind(shutdown_requested);
     {
         InvokeNode *invoke;

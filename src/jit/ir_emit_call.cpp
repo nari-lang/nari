@@ -237,6 +237,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
         );
         inv->set_arg(0, object);
         inv->set_ret(0, result);
+        check_error_bail(ctx);
         arch::store(cc, arch::ptr(endp, static_cast<int>((-2 * ValSize))), result);
         arch::sub_imm(cc, endp, static_cast<int>(ValSize));
         fc.set(endp);
@@ -429,6 +430,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             char_inv->set_arg(0, string_obj);
             char_inv->set_arg(1, char_index);
             char_inv->set_ret(0, char_result);
+            check_error_bail(ctx);
             arch::store(cc, arch::ptr(endp, static_cast<int>((-3 * ValSize))), char_result);
             arch::sub_imm(cc, endp, static_cast<int>((2 * ValSize)));
             fc.set(endp);
@@ -501,6 +503,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             cp_inv->set_arg(1, cp_string);
             cp_inv->set_arg(2, cp_index);
             cp_inv->set_ret(0, cp_result);
+            check_error_bail(ctx);
             arch::store(cc, arch::ptr(endp, static_cast<int>((-3 * ValSize))), cp_result);
             arch::sub_imm(cc, endp, static_cast<int>((2 * ValSize)));
             fc.set(endp);

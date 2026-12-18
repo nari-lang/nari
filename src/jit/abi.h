@@ -26,6 +26,7 @@ static_assert(sizeof(Value) == 8, "JIT requires eight-byte Values");
 // Offsets used by both method and trace code generators.
 inline const int64_t ValSize = static_cast<int64_t>(sizeof(Value));
 inline const int64_t VMRuntimeOff = NARI_JIT_ABI_OFF(bytecode::VM, runtime);
+inline const int64_t VMJitBailOff = NARI_JIT_ABI_OFF(bytecode::VM, jit_bail);
 inline const int64_t RuntimeTypeofValuesOff = __builtin_offsetof(ScriptRuntime, typeof_values);
 inline const int64_t VMStackStartOff = NARI_JIT_ABI_OFF(bytecode::VM, stack) + offsetof(Array, storage_begin);
 inline const int64_t VMStackFinishOff = NARI_JIT_ABI_OFF(bytecode::VM, stack) + offsetof(Array, storage_end);

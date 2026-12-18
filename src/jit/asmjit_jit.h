@@ -146,6 +146,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     void call0(IrEmitContext &ctx, const void *helper);
     void emit_call_typeof(IrEmitContext &ctx);
     void poll_shutdown(IrEmitContext &ctx);
+    void check_error_bail(IrEmitContext &ctx);
     void call_u32(IrEmitContext &ctx, const void *helper, uint32_t a);
     void call_u32_u32(IrEmitContext &ctx, const void *helper, uint32_t a, uint32_t b);
     void call_i64(IrEmitContext &ctx, const void *helper, int64_t a);

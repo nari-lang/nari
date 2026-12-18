@@ -934,6 +934,7 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         (void)vm_arg0(ctx);
         cc.invoke(Out(inv), callee, FuncSignature::build<void, void *>());
         inv->set_arg(0, vm_arg_scratch);
+        check_error_bail(ctx);
         arch::jmp(cc, done);
 
         cc.bind(slow);

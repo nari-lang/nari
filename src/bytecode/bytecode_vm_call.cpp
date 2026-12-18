@@ -97,6 +97,9 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
                     }
                 }
             }
+            if (NARI_UNLIKELY(jit_bail)) {
+                return Value::none();
+            }
             return (stack.storage_end > saved_stack_end) ? *--stack.storage_end : Value::none();
         }
     }
@@ -170,6 +173,10 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
                         break;
                     }
                 }
+            }
+            if (NARI_UNLIKELY(jit_bail)) {
+                // Error dispatched while frames were at/below our entry depth
+                return Value::none();
             }
             return stack.size() > saved_stack_size ? pop() : Value::none();
         }
@@ -250,16 +257,21 @@ Value VM::call_function_value_catching(const Value &func_val, const Value *args,
         return Value::none();
     }
 
+    if (NARI_UNLIKELY(jit_bail && !native_catch_stack.back().caught && !has_error)) {
+        native_catch_stack.pop_back();
+        return Value::none();
+    }
+
     NativeCatchBoundary boundary = std::move(native_catch_stack.back());
     native_catch_stack.pop_back();
-    // Fatal runtime errors (latched flag / has_error, no script throw
-    // captured) must not be reported as Ok(null): propagate them.
+    // Fatal runtime errors (latched flag / has_error, no script throw captured) must not be reported as Ok(null)
     if (!boundary.caught && (has_error || Runtime::g_runtime_error_occurred.load())) {
         has_error = true;
         return Value::none();
     }
     has_error = false;
     if (boundary.caught) {
+        jit_bail = false; // consumed by this boundary
         ScriptRuntime::GcTempRoot root(*runtime);
         root.add(&boundary.error);
         return runtime->make_err(boundary.error);

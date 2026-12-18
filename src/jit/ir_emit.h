@@ -317,6 +317,7 @@ struct IrEmitContext {
     arch::Gp &vm_reg;
     arch::Gp &vm_arg_scratch;
     asmjit::Label &shutdown_requested;
+    asmjit::Label &error_bail;
     std::vector<asmjit::Label> &blabels;
     bool &ok;
     ir::Op &unhandled_op;

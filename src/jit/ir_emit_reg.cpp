@@ -5376,6 +5376,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                 fb_inv->set_arg(0, vm_arg_scratch);
                 cc.ret();
             }
+            cc.bind(ctx.error_bail);
+            cc.ret();
             cc.bind(shutdown_requested);
             {
                 InvokeNode *invoke;

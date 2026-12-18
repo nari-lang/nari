@@ -92,6 +92,12 @@ static bool js_to_uint32(VM &vm, const Value &value, uint32_t &result) {
 
 bool VM::execute_instruction() {
     {
+        if (NARI_UNLIKELY(jit_bail)) {
+            if (has_error || Runtime::g_shutdown_requested.load()) {
+                return false;
+            }
+            jit_bail = false;
+        }
         if (NARI_UNLIKELY(Runtime::g_shutdown_requested.load())) {
             return false;
         }
@@ -1721,6 +1727,11 @@ bool VM::execute_instruction() {
                 Value error = pop();
                 if (capture_native_throw(error)) {
                     error = Value::none();
+                    // Bail by return when JIT frames are in between, longjmp here crashes.
+                    if (jit_call_depth > 0) {
+                        jit_bail = true;
+                        return false;
+                    }
                     if (overflow_jmp) {
                         std::longjmp(*overflow_jmp, 4);
                     }
@@ -1729,15 +1740,10 @@ bool VM::execute_instruction() {
                 const size_t throwing_depth = frames.size();
                 bool caught = dispatch_throw(error);
                 error = Value::none();
-                // Only unwind the JIT caller when the handler is not in the
-                // throwing frame: a catch inside this interpreted callee has
-                // already set ip() to its handler, so keep interpreting.
-                // A handler in a caller frame (frames unwound below
-                // throwing_depth) or no handler still needs the longjmp,
-                // since resuming baked JIT native code would skip the catch.
+                // Only unwind the JIT caller when the handler is not in the throwing frame
                 const bool caught_in_same_frame = caught && frames.size() >= throwing_depth;
-                if (!caught_in_same_frame && jit_call_depth > 0 && this->overflow_jmp) {
-                    std::longjmp(*this->overflow_jmp, caught ? 2 : 1);
+                if (!caught_in_same_frame && jit_call_depth > 0) {
+                    jit_bail = true;
                 }
                 if (!caught) {
                     return false;

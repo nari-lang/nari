@@ -185,6 +185,7 @@ void AsmJITMethodCompiler::call0(IrEmitContext &ctx, const void *helper) {
     (void)vm_arg0(ctx);
     arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *>());
     inv->set_arg(0, vm_arg_scratch);
+    check_error_bail(ctx);
 }
 
 void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
@@ -286,6 +287,15 @@ void AsmJITMethodCompiler::poll_shutdown(IrEmitContext &ctx) {
     arch::jcc(cc, arch::CC::kNE, shutdown_requested);
 }
 
+// Exit the JIT function if a helper bailed (see jit_bail).
+void AsmJITMethodCompiler::check_error_bail(IrEmitContext &ctx) {
+    auto &cc = ctx.cc;
+    arch::Gp bail = cc.new_gp64("jit_bail");
+    arch::load8_zx(cc, bail, arch::ptr8(ctx.vm_reg, static_cast<int32_t>(VMJitBailOff)));
+    arch::test_zero(cc, bail);
+    arch::jcc(cc, arch::CC::kNE, ctx.error_bail);
+}
+
 void AsmJITMethodCompiler::call_u32(IrEmitContext &ctx, const void *helper, uint32_t a) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
@@ -296,6 +306,7 @@ void AsmJITMethodCompiler::call_u32(IrEmitContext &ctx, const void *helper, uint
     arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t>());
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
+    check_error_bail(ctx);
 }
 
 void AsmJITMethodCompiler::call_u32_u32(IrEmitContext &ctx, const void *helper, uint32_t a, uint32_t b) {
@@ -311,6 +322,7 @@ void AsmJITMethodCompiler::call_u32_u32(IrEmitContext &ctx, const void *helper, 
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
     inv->set_arg(2, Imm(b));
+    check_error_bail(ctx);
 }
 
 void AsmJITMethodCompiler::call_i64(IrEmitContext &ctx, const void *helper, int64_t a) {
@@ -323,6 +335,7 @@ void AsmJITMethodCompiler::call_i64(IrEmitContext &ctx, const void *helper, int6
     arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, int64_t>());
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
+    check_error_bail(ctx);
 }
 
 // jit_slot_store_raw(vm, uint32_t idx, uint64_t raw).
@@ -339,6 +352,7 @@ void AsmJITMethodCompiler::call_u32_u64(IrEmitContext &ctx, const void *helper, 
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
     inv->set_arg(2, Imm(b));
+    check_error_bail(ctx);
 }
 
 bool AsmJITMethodCompiler::both_float(IrEmitContext &ctx, const ir::Inst &in) {

@@ -684,6 +684,11 @@ bool VM::push_builtin_result(Value result) {
     if (runtime->has_pending_throw()) {
         Value err = runtime->take_pending_throw();
         if (capture_native_throw(err)) {
+            // Bail by return across JIT frames (longjmp crashes there).
+            if (jit_call_depth > 0) {
+                jit_bail = true;
+                return false;
+            }
             if (overflow_jmp) {
                 std::longjmp(*overflow_jmp, 4);
             }
@@ -768,7 +773,9 @@ void VM::call_user_function_stack(
     if (frames.size() >= MAX_CALL_DEPTH) {
         fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
         has_error = true;
-        if (this->overflow_jmp) {
+        if (jit_call_depth > 0) {
+            jit_bail = true;
+        } else if (this->overflow_jmp) {
             std::longjmp(*this->overflow_jmp, 1);
         }
         return;
@@ -868,7 +875,9 @@ void VM::call_user_function_span(
     if (frames.size() >= MAX_CALL_DEPTH) {
         fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
         has_error = true;
-        if (this->overflow_jmp) {
+        if (jit_call_depth > 0) {
+            jit_bail = true;
+        } else if (this->overflow_jmp) {
             std::longjmp(*this->overflow_jmp, 1);
         }
         return;
