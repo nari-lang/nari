@@ -489,6 +489,38 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret i64 %sv\n"
        << "}\n\n";
 
+    ss << "define internal i64 @aot_dyn_add_mod_m31(ptr %vm, i64 %a, i64 %b) {\n"
+       << "  %ia = call i1 @nb_is_int(i64 %a)\n"
+       << "  %ib = call i1 @nb_is_int(i64 %b)\n"
+       << "  %both = and i1 %ia, %ib\n"
+       << "  br i1 %both, label %fast, label %slow, !prof !7\n"
+       << "fast:\n"
+       << "  %ua = call i64 @nb_unbox_int(i64 %a)\n"
+       << "  %ub = call i64 @nb_unbox_int(i64 %b)\n"
+       << "  %sum = add nsw i64 %ua, %ub\n"
+       << "  %nn = icmp sge i64 %sum, 0\n"
+       << "  br i1 %nn, label %pos, label %neg, !prof !7\n"
+       << "pos:\n"
+       << "  %lo1 = and i64 %sum, 2147483647\n"
+       << "  %hi1 = lshr i64 %sum, 31\n"
+       << "  %t1 = add nuw nsw i64 %lo1, %hi1\n"
+       << "  %lo2 = and i64 %t1, 2147483647\n"
+       << "  %hi2 = lshr i64 %t1, 31\n"
+       << "  %t2 = add nuw nsw i64 %lo2, %hi2\n"
+       << "  %ism = icmp eq i64 %t2, 2147483647\n"
+       << "  %rp = select i1 %ism, i64 0, i64 %t2\n"
+       << "  %bxp = call i64 @nb_box_int(i64 %rp)\n"
+       << "  ret i64 %bxp\n"
+       << "neg:\n"
+       << "  %rn = srem i64 %sum, 2147483647\n"
+       << "  %bxn = call i64 @nb_box_int(i64 %rn)\n"
+       << "  ret i64 %bxn\n"
+       << "slow:\n"
+       << "  %sv0 = call i64 @aot_dyn_add_slow(ptr %vm, i64 %a, i64 %b) #0\n"
+       << "  %sv = tail call i64 @aot_dyn_mod_m31(ptr %vm, i64 %sv0)\n"
+       << "  ret i64 %sv\n"
+       << "}\n\n";
+
     ss << "define internal ptr @nb_heap_ptr(i64 %v) alwaysinline {\n"
        << "  %d = xor i64 %v, " << heap_tag_bits << "\n"
        << "  %p = inttoptr i64 %d to ptr\n"
@@ -4201,6 +4233,16 @@ bool LlvmModuleEmitter::emit_function(
                                 }
                             }
                             if (fused) break;
+                            if (ai.op == Op::DynAdd && ai.operands.size() == 2) {
+                                std::string da = as_boxed(ai.operands[0]);
+                                std::string db = as_boxed(ai.operands[1]);
+                                line("  " + raw + " = call i64 @aot_dyn_add_mod_m31(ptr %vm, i64 " + da + ", i64 " + db + ")");
+                                if (!both_scalar) {
+                                    emit_check_bail();
+                                }
+                                vname[vid] = convert_from_boxed(raw, in.type);
+                                break;
+                            }
                             line("  " + raw + " = call i64 @aot_dyn_mod_m31(ptr %vm, i64 " + ab + ")");
                         } else {
                             std::string bb = as_boxed(in.operands[1]);
