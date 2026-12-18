@@ -2457,6 +2457,7 @@ bool LlvmModuleEmitter::emit_function(
     // map IR values to their LLVM names
     std::vector<std::string> vname(f.insts.size());
     std::vector<std::string> ua_raw_i64(f.insts.size());
+    std::unordered_map<uint32_t, std::string> block_ua_raw;
 
     auto get_val = [&](ValueId vid) -> std::string {
         if (vid < 0 || static_cast<size_t>(vid) >= vname.size()) {
@@ -3383,6 +3384,7 @@ bool LlvmModuleEmitter::emit_function(
             line("latch_b" + std::to_string(b.id) + ":");
             line("  br label %b" + std::to_string(b.id) + ", !llvm.loop " + unroll_loop_md[b.id]);
         }
+        block_ua_raw.clear();
         line("b" + std::to_string(b.id) + ":");
 
         // load phi values from allocas
@@ -3649,6 +3651,8 @@ bool LlvmModuleEmitter::emit_function(
                         break;
                     }
                     if (s < num_slots && slot_wt_alloca[s]) {
+                        auto uit = block_ua_raw.find(s);
+                        if (uit != block_ua_raw.end()) ua_raw_i64[vid] = uit->second;
                         std::string raw = tmp("ls");
                         line("  " + raw + " = load i64, ptr %slot_" + std::to_string(s));
                         vname[vid] = convert_from_boxed(raw, in.type);
@@ -3693,6 +3697,7 @@ bool LlvmModuleEmitter::emit_function(
                         break;
                     }
                     if (s < orig_slots && slot_in_alloca[s]) {
+                        block_ua_raw.erase(s);
                         std::string v;
                         if (slot_alloca_ty[s] == Ty::Int48) v = as_i64(src);
                         else if (slot_alloca_ty[s] == Ty::Float) v = as_f64(src);
@@ -3700,6 +3705,8 @@ bool LlvmModuleEmitter::emit_function(
                         else v = as_boxed(src);
                         line("  store " + std::string(llvm_ty_for(slot_alloca_ty[s])) + " " + v + ", ptr %slot_" + std::to_string(s));
                     } else {
+                        if (!ua_raw_i64[src].empty()) block_ua_raw[s] = ua_raw_i64[src];
+                        else block_ua_raw.erase(s);
                         std::string bv = as_boxed(src);
                         if (s < num_slots && slot_wt_alloca[s]) {
                             line("  store i64 " + bv + ", ptr %slot_" + std::to_string(s));
@@ -3714,6 +3721,7 @@ bool LlvmModuleEmitter::emit_function(
                 }
                 case Op::StoreImmSlot: {
                     const uint32_t s = in.imm_u32;
+                    block_ua_raw.erase(s);
                     const bool is_captured = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
                     if (is_captured) {
                         std::string base = tmp("hsp");
@@ -3753,6 +3761,7 @@ bool LlvmModuleEmitter::emit_function(
                 }
                 case Op::StoreBImmSlot: {
                     const uint32_t s = in.imm_u32;
+                    block_ua_raw.erase(s);
                     if (s < orig_slots && slot_in_alloca[s] && slot_alloca_ty[s] == Ty::Bool) {
                         line("  store i1 " + std::string(in.imm_int ? "true" : "false") + ", ptr %slot_" + std::to_string(s));
                     } else if (s < orig_slots && slot_in_alloca[s] && slot_alloca_ty[s] == Ty::Unknown) {
@@ -3772,6 +3781,7 @@ bool LlvmModuleEmitter::emit_function(
                 }
                 case Op::StoreNSlot: {
                     const uint32_t s = in.imm_u32;
+                    block_ua_raw.erase(s);
                     if (s < orig_slots && slot_in_alloca[s] && slot_alloca_ty[s] == Ty::Unknown) {
                         line("  store i64 " + std::to_string(nb.none_tag) + ", ptr %slot_" + std::to_string(s));
                     } else if (s < num_slots && !slot_in_alloca[s]) {
@@ -3788,6 +3798,7 @@ bool LlvmModuleEmitter::emit_function(
                 }
                 case Op::StoreCSlot: {
                     const uint32_t s = in.imm_u32;
+                    block_ua_raw.erase(s);
                     const uint32_t cidx = static_cast<uint32_t>(in.imm_int);
                     std::string boxed;
                     if (cidx < fm.constants.size() && fm.constants[cidx].type == Constant::Type::STRING) {
@@ -3820,6 +3831,7 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::CopySlot: {
                     const uint32_t src_s = static_cast<uint32_t>(in.imm_int);
                     const uint32_t dst_s = in.imm_u32;
+                    block_ua_raw.erase(dst_s);
                     if (src_s < orig_slots && dst_s < orig_slots && slot_in_alloca[src_s] && slot_in_alloca[dst_s] &&
                         slot_alloca_ty[src_s] == slot_alloca_ty[dst_s]) {
                         std::string v = tmp("cs");
@@ -6455,6 +6467,7 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 }
                 case Op::StrAppendSlot: {
+                    block_ua_raw.erase(in.imm_u32);
                     vname[vid] = emit_stack_helper("jit_str_append_slot", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                     if (in.imm_u32 < num_slots && slot_wt_alloca[in.imm_u32]) {
                         std::string p = tmp("sap"), rv = tmp("sar");
