@@ -1191,8 +1191,12 @@ void infer_types(
                     nt = in.proven_int48 ? Ty::Int48 : arith_type(in.op, func.inst(in.operands[0]).type, func.inst(in.operands[1]).type);
                     break;
                 case Op::DynMod: {
-                    // Modulo by zero yields a float NaN!
-                    // A proven nonzero divisor lets specialize_types() promote this to IMod.
+                    if (in.proven_int48) {
+                        nt = Ty::Int48;
+                        break;
+                    }
+                    // modulo by zero yields float NaN
+                    // a nonzero divisor lets specialize_types promote this to IMod
                     const Ty at = func.inst(in.operands[0]).type;
                     const Ty bt = func.inst(in.operands[1]).type;
                     if (at == Ty::Int48 && bt == Ty::Int48 && mod_divisor_nonzero(func, in, global_const_ints)) {
@@ -3012,6 +3016,25 @@ void mark_bounded_mod_arith(
                             int64_t a = abs_i64(*c) - 1;
                             if (a >= 0 && a <= kInt48Max) {
                                 nb = (nb == kUnknownBound) ? a : std::min(nb, a);
+                            }
+                            if (in.op == Op::DynMod && !in.proven_int48 && in.operands[0] >= 0) {
+                                const Inst &lhs = f.inst(in.operands[0]);
+                                const bool safe_i64_op =
+                                    (lhs.op == Op::IAdd || lhs.op == Op::DynAdd || lhs.op == Op::ISub || lhs.op == Op::DynSub) &&
+                                    lhs.operands.size() == 2 &&
+                                    f.inst(lhs.operands[0]).type == Ty::Int48 && f.inst(lhs.operands[1]).type == Ty::Int48;
+                                bool safe_i64_mul = false;
+                                if ((lhs.op == Op::IMul || lhs.op == Op::DynMul) && lhs.operands.size() == 2 &&
+                                    f.inst(lhs.operands[0]).type == Ty::Int48 && f.inst(lhs.operands[1]).type == Ty::Int48) {
+                                    auto c0 = const_val_of(lhs.operands[0]);
+                                    auto c1 = const_val_of(lhs.operands[1]);
+                                    safe_i64_mul = (c0 && abs_i64(*c0) <= 65535) || (c1 && abs_i64(*c1) <= 65535);
+                                }
+                                if ((safe_i64_op || safe_i64_mul) && abs_i64(*c) <= kInt48Max) {
+                                    in.proven_int48 = true;
+                                    in.type = Ty::Int48;
+                                    changed = true;
+                                }
                             }
                         }
                     }
