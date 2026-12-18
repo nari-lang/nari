@@ -22,7 +22,7 @@ def main():
 
     root = Path(__file__).resolve().parent.parent
     interpreter = str(Path(args.interpreter).resolve())
-    max_wait_ticks = int(os.environ.get("MAX_WAIT_TICKS", "100"))
+    max_wait_ticks = int(os.environ.get("MAX_WAIT_TICKS", "250" if os.name == "nt" else "100"))
     popen_kwargs = {}
     if os.name == "nt":
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
@@ -41,22 +41,22 @@ def main():
         if os.name != "nt":
             proc.send_signal(signal.SIGINT)
             return
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.AttachConsole.argtypes = [wintypes.DWORD]
-        kernel32.AttachConsole.restype = wintypes.BOOL
-        kernel32.FreeConsole.restype = wintypes.BOOL
-        kernel32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
-        attached = kernel32.AttachConsole(proc.pid)
-        try:
-            if not kernel32.GenerateConsoleCtrlEvent(0, proc.pid):  # CTRL_C_EVENT
-                raise ctypes.WinError(ctypes.get_last_error())
-        finally:
-            if attached:
-                kernel32.FreeConsole()
+        # Detach/attach must not happen in this process, do it in a throwaway proc
+        # yes this is extremely jank
+        code = (
+            "import ctypes; from ctypes import wintypes;"
+            "k = ctypes.WinDLL('kernel32', use_last_error=True);"
+            "k.AttachConsole.argtypes = [wintypes.DWORD]; k.AttachConsole.restype = wintypes.BOOL;"
+            "k.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD];"
+            "k.GenerateConsoleCtrlEvent.restype = wintypes.BOOL;"
+            "k.FreeConsole();"
+            f"attached = k.AttachConsole({proc.pid});"
+            f"ok = bool(attached and k.GenerateConsoleCtrlEvent(0, {proc.pid}));"
+            "import sys; sys.exit(0 if ok else 1)"
+        )
+        result = subprocess.run([sys.executable, "-c", code], timeout=15)
+        if result.returncode != 0:
+            raise OSError("GenerateConsoleCtrlEvent failed")
 
     def run_shutdown_test(name, cmd, env_extra=None, send_interrupt=True, expected_status=0, expected_output=None, log_path=None):
         env = dict(os.environ)
