@@ -70,6 +70,8 @@ uint64_t aot_str_concat_str_int_raw(uint64_t, int64_t);
 uint64_t aot_json_stringify_unwrap_raw(VM *, uint64_t, uint64_t, uint32_t);
 uint64_t aot_json_parse_unwrap_raw(VM *, uint64_t, uint64_t, uint32_t);
 uint64_t aot_call_delegate_3_raw(VM *, uint64_t, uint64_t, uint64_t, uint64_t);
+void aot_delegate_prepare(VM *, uint64_t);
+uint64_t aot_call_delegate_3_prepared(VM *, uint64_t, uint64_t, uint64_t, uint64_t);
 void jit_array_push(VM *);
 void jit_array_spread(VM *);
 void jit_iter_array(VM *);

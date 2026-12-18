@@ -2157,7 +2157,7 @@ uint64_t aot_substr_to_number_raw(uint64_t str_bits, int64_t pos) {
     return UINT64_MAX;
 }
 
-int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+__attribute__((always_inline)) int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     Value recv = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(recv.is_object() && key.is_string())) {
@@ -2199,7 +2199,7 @@ int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     return -1;
 }
 
-uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+__attribute__((always_inline)) uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     Value obj = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(obj.is_object() && key.is_string())) {
@@ -2243,7 +2243,7 @@ uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     return UINT64_MAX;
 }
 
-int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits) {
+__attribute__((always_inline)) int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits) {
     Value obj = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(obj.is_object() && key.is_string())) {
@@ -2498,6 +2498,66 @@ uint64_t aot_call_delegate_3_raw(VM *vm, uint64_t callee_bits, uint64_t a0, uint
     return UINT64_MAX;
 }
 
+void aot_delegate_prepare(VM *vm, uint64_t delegate_bits) {
+    Value del = Value::from_raw(delegate_bits);
+    if (!del.is_delegate() || !vm || !vm->chunk) return;
+    DelegateData *d = del.get_delegate();
+    if (!d || !d->handler.is_object()) return;
+    ObjectObj *h = d->handler.get_obj_ptr();
+    if (!h || h->dict_mode || h->lazy_field_mask != 0) return;
+    static const uint32_t trap_ids[4] = { intern_field("get"), intern_field("set"), intern_field("has"), intern_field("call") };
+    d->trap_shape = h->shape;
+    d->trap_call_no_escape = false;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t slot = h->shape ? h->shape->slot_of(trap_ids[i]) : ObjectShape::NoSlot;
+        d->trap_slots[i] = slot != ObjectShape::NoSlot ? static_cast<int32_t>(slot) : -1;
+        d->trap_fn_raw[i] = 0;
+        d->trap_fast_entry[i] = nullptr;
+        if (d->trap_slots[i] < 0 || static_cast<size_t>(d->trap_slots[i]) >= h->fields.size()) continue;
+        const Value &trap = h->fields[static_cast<size_t>(d->trap_slots[i])];
+        if (!trap.is_function()) continue;
+        const FunctionData &fd = trap.get_function();
+        if (fd.jit_func_idx < 0 || static_cast<size_t>(fd.jit_func_idx) >= vm->chunk->functions.size() || (fd.captures && !fd.captures->empty())) continue;
+        const FunctionMeta *fast_func = &vm->chunk->functions[static_cast<uint32_t>(fd.jit_func_idx)];
+        if (fast_func->aot_fast_entry == nullptr || fast_func->rest_param_index >= 0) continue;
+        d->trap_fn_raw[i] = trap.raw_bits();
+        d->trap_fast_entry[i] = reinterpret_cast<void *>(fast_func->aot_fast_entry);
+        if (i == 3) d->trap_call_no_escape = fast_func->param1_no_escape;
+    }
+}
+
+uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
+    Value callee = Value::from_raw(callee_bits);
+    DelegateData *d = callee.is_delegate() ? callee.get_delegate() : nullptr;
+    if (NARI_LIKELY(d && d->trap_fast_entry[3] != nullptr && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
+        static constexpr size_t kScratchDepth = 4;
+        thread_local uint32_t scratch_depth = 0;
+        thread_local ArrayObj scratch_arrs[kScratchDepth];
+        const bool use_scratch = d->trap_call_no_escape && scratch_depth < kScratchDepth &&
+                                 !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() &&
+                                 !Value::from_raw(a2).is_heap();
+        if (NARI_LIKELY(use_scratch)) {
+            ArrayObj *arr_obj = &scratch_arrs[scratch_depth++];
+            arr_obj->type_tag = ValueTag::Array;
+            if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) arr_obj->v.reserve(3);
+            Value *dst = arr_obj->v.storage_begin;
+            dst[0] = Value::from_raw(a0);
+            dst[1] = Value::from_raw(a1);
+            dst[2] = Value::from_raw(a2);
+            arr_obj->v.storage_end = dst + 3;
+            const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
+            vm->jit_call_depth++;
+            const uint64_t rbits =
+                reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+            vm->jit_call_depth--;
+            scratch_depth--;
+            if (NARI_UNLIKELY(vm->jit_bail)) return UINT64_MAX;
+            return rbits;
+        }
+    }
+    return UINT64_MAX;
+}
+
 __attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(
     const char *pdata, size_t plen, const char *np, size_t nlen
 ) {
@@ -2508,7 +2568,7 @@ __attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(
     return Value::make_string(std::move(out)).raw_bits();
 }
 
-uint64_t aot_str_concat_str_int_raw(uint64_t str_bits, int64_t n) {
+__attribute__((always_inline)) uint64_t aot_str_concat_str_int_raw(uint64_t str_bits, int64_t n) {
     Value sv = Value::from_raw(str_bits);
     if (NARI_UNLIKELY(!sv.is_string())) {
         return UINT64_MAX;
@@ -2943,7 +3003,7 @@ static __attribute__((noinline, cold)) ObjectObj *jit_make_object_shaped_alloc_s
     return oobj;
 }
 
-uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+__attribute__((always_inline)) uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
     const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
     ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());
     Value *dst;
@@ -2981,7 +3041,7 @@ uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64
     return Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj);
 }
 
-uint64_t jit_make_object_shaped_raw6(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3, uint64_t v4, uint64_t v5) {
+__attribute__((always_inline)) uint64_t jit_make_object_shaped_raw6(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3, uint64_t v4, uint64_t v5) {
     const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
     ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());
     Value *dst;

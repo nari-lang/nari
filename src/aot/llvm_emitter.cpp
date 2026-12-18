@@ -177,6 +177,8 @@ void LlvmModuleEmitter::emit_preamble() {
     ss << "declare i64 @aot_load_global_slow(ptr, i32)\n";
     ss << "declare i64 @aot_load_prop_slow(ptr, i64, i32, ptr, ptr)\n";
     ss << "declare i64 @aot_call_delegate_3_raw(ptr, i64, i64, i64, i64)\n";
+    ss << "declare void @aot_delegate_prepare(ptr, i64)\n";
+    ss << "declare i64 @aot_call_delegate_3_prepared(ptr, i64, i64, i64, i64)\n";
     ss << "declare i64 @aot_make_array_3_raw(i64, i64, i64)\n";
     ss << "declare i64 @aot_str_concat_str_int_raw(i64, i64)\n";
     ss << "declare void @jit_str_append_slot(ptr, i32)\n";
@@ -1044,6 +1046,63 @@ bool LlvmModuleEmitter::emit_function(
     }
     const uint32_t orig_slots = f.num_slots;
 
+    // detect immutable Delegate locals whose handler is never exposed
+    std::unordered_set<uint32_t> prepared_delegate_slots;
+    std::unordered_set<ValueId> delegate_prepare_vids;
+    {
+        bool uses_delegate_handler = false;
+        for (const std::string &str : chunk.strings) {
+            if (str == "delegate_handler") { uses_delegate_handler = true; break; }
+        }
+        const uint32_t delegate_builtin_idx = uses_delegate_handler ? UINT32_MAX : ir::analyze_frozen_builtin(chunk, "Delegate");
+        if (delegate_builtin_idx != UINT32_MAX && f.entry != InvalidBlock) {
+            std::vector<uint32_t> use_count(f.insts.size(), 0);
+            auto bump_use = [&](ValueId v) {
+                if (v >= 0 && static_cast<size_t>(v) < use_count.size()) use_count[static_cast<size_t>(v)]++;
+            };
+            for (const Block &b : f.blocks) {
+                for (ValueId p : b.phis) for (ValueId op : f.inst(p).operands) bump_use(op);
+                for (ValueId v : b.insts) for (ValueId op : f.inst(v).operands) bump_use(op);
+                if (b.terminator != InvalidValue) for (ValueId op : f.inst(b.terminator).operands) bump_use(op);
+            }
+            std::vector<uint32_t> slot_writes(orig_slots, 0);
+            std::vector<ValueId> slot_write_val(orig_slots, InvalidValue);
+            std::vector<BlockId> slot_write_block(orig_slots, InvalidBlock);
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                         in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                         in.op == Op::StrAppendSlot) && in.imm_u32 < orig_slots) {
+                        const uint32_t s = in.imm_u32;
+                        slot_writes[s]++;
+                        slot_write_block[s] = b.id;
+                        slot_write_val[s] = (in.op == Op::StoreSlot && in.operands.size() == 1) ? in.operands[0] : InvalidValue;
+                    }
+                }
+            }
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (in.op != Op::Call || in.imm_u32 != 2 || in.operands.size() != 3) continue;
+                    const Inst &callee = f.inst(in.operands[0]);
+                    if (callee.op != Op::LoadGlobal || callee.imm_u32 != delegate_builtin_idx) continue;
+                    const ValueId hv = in.operands[2];
+                    if (hv < 0 || static_cast<size_t>(hv) >= f.insts.size()) continue;
+                    if (f.inst(hv).op != Op::MakeObject || use_count[static_cast<size_t>(hv)] != 1) continue;
+                    bool matched = false;
+                    for (uint32_t s = f.num_params; s < orig_slots && !matched; ++s) {
+                        if (s < f.captured_local_slots.size() && f.captured_local_slots[s]) continue;
+                        if (slot_writes[s] != 1 || slot_write_val[s] != vid || slot_write_block[s] != f.entry) continue;
+                        prepared_delegate_slots.insert(s);
+                        delegate_prepare_vids.insert(vid);
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+
     // give SSA values live across GC points a VM stack root slot
     auto may_gc = [](Op op) -> bool {
         switch (op) {
@@ -1398,62 +1457,6 @@ bool LlvmModuleEmitter::emit_function(
             for (ValueId mv : my_mas) {
                 make_array_ua_slot[mv] = s;
                 gc_root_slot[mv] = UINT32_MAX;
-            }
-        }
-        // compact unboxed int arrays to i32 when all writes fit in i32
-        for (uint32_t s = 0; s < orig_slots; ++s) {
-            if (slot_unboxed_arr[s] && !slot_ua_is_boxed[s]) {
-                slot_ua_is_i32[s] = true;
-            }
-        }
-        auto val_fits_i32 = [&](ValueId v) -> bool {
-            if (v == InvalidValue) return false;
-            const Inst &vi = f.inst(v);
-            if (vi.op == Op::IConst) return vi.imm_int >= -2147483647LL && vi.imm_int <= 2147483647LL;
-            if (vi.op == Op::IMod && vi.operands.size() == 2) {
-                const Inst &m = f.inst(vi.operands[1]);
-                if (m.op == Op::IConst && m.imm_int >= 1 && m.imm_int <= 2147483647LL) return true;
-                if (m.op == Op::LoadGlobal) {
-                    auto git = global_const_ints.find(m.imm_u32);
-                    if (git != global_const_ints.end() && git->second >= 1 && git->second <= 2147483647LL) return true;
-                }
-            }
-            if (vi.op == Op::LoadIndex && vi.operands.size() >= 1) {
-                const Inst &obj = f.inst(vi.operands[0]);
-                if (obj.op == Op::LoadSlot && obj.imm_u32 < orig_slots && slot_ua_is_i32[obj.imm_u32]) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        for (bool chg = true; chg;) {
-            chg = false;
-            for (uint32_t s = 0; s < orig_slots; ++s) {
-                if (!slot_ua_is_i32[s]) continue;
-                bool ok = true;
-                for (const Block &b : f.blocks) {
-                    for (ValueId vid : b.insts) {
-                        const Inst &in = f.inst(vid);
-                        if (in.op == Op::MakeArray && make_array_ua_slot.count(vid) && make_array_ua_slot[vid] == s) {
-                            for (ValueId ev : in.operands) {
-                                if (!val_fits_i32(ev)) { ok = false; break; }
-                            }
-                        } else if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
-                                   in.operands.size() == 2 && f.inst(in.operands[0]).op == Op::LoadSlot &&
-                                   f.inst(in.operands[0]).imm_u32 == s) {
-                            if (!val_fits_i32(in.operands[1])) ok = false;
-                        } else if (in.op == Op::StoreIndex && in.operands.size() == 3 &&
-                                   f.inst(in.operands[0]).op == Op::LoadSlot && f.inst(in.operands[0]).imm_u32 == s) {
-                            if (!val_fits_i32(in.operands[2])) ok = false;
-                        }
-                        if (!ok) break;
-                    }
-                    if (!ok) break;
-                }
-                if (!ok) {
-                    slot_ua_is_i32[s] = false;
-                    chg = true;
-                }
             }
         }
     }
@@ -1942,6 +1945,141 @@ bool LlvmModuleEmitter::emit_function(
             }
         }
     }
+    // compact unboxed int arrays to i32 when all writes fit in i32
+    {
+        std::vector<bool> slot_fits_i32(orig_slots, false);
+        for (const Block &hb : f.blocks) {
+            if (hb.terminator == InvalidValue) continue;
+            const Inst &tm = f.inst(hb.terminator);
+            if (tm.op != Op::Branch || tm.operands.empty()) continue;
+            const Inst &cmp = f.inst(tm.operands[0]);
+            if ((cmp.op != Op::ICmpLt && cmp.op != Op::ICmpLe) || cmp.operands.size() != 2) continue;
+            const Inst &cl = f.inst(cmp.operands[0]);
+            const Inst &cr = f.inst(cmp.operands[1]);
+            if (cl.op != Op::LoadSlot || cr.op != Op::IConst || cr.imm_int < 0 || cr.imm_int > 1000000000LL) continue;
+            const uint32_t cs = cl.imm_u32;
+            if (cs >= orig_slots) continue;
+            bool ok = true;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                     in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                     in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                     in.op == Op::StrAppendSlot) && in.imm_u32 == cs);
+                    if (!w) continue;
+                    if (in.op == Op::StoreImmSlot && in.imm_int >= 0 && in.imm_int <= cr.imm_int) continue;
+                    if (b.id != hb.id && in.op == Op::StoreSlot && in.operands.size() == 1) {
+                        const Inst &rhs = f.inst(in.operands[0]);
+                        const Inst *addp = (rhs.op == Op::Dup && !rhs.operands.empty()) ? &f.inst(rhs.operands[0]) : &rhs;
+                        if (addp->op == Op::IAdd && addp->operands.size() == 2) {
+                            const Inst &a0 = f.inst(addp->operands[0]);
+                            const Inst &a1 = f.inst(addp->operands[1]);
+                            const bool is_iv = (a0.op == Op::LoadSlot && a0.imm_u32 == cs) ||
+                                               (a0.op == Op::Dup && !a0.operands.empty() && f.inst(a0.operands[0]).op == Op::LoadSlot && f.inst(a0.operands[0]).imm_u32 == cs);
+                            if (is_iv && a1.op == Op::IConst && a1.imm_int == 1) continue;
+                        }
+                    }
+                    ok = false; break;
+                }
+                if (!ok) break;
+            }
+            if (ok) slot_fits_i32[cs] = true;
+        }
+        auto val_fits_i32 = [&](ValueId v, int depth) -> bool {
+            if (v == InvalidValue || depth > 4) return false;
+            const Inst &vi = f.inst(v);
+            if (vi.op == Op::Dup && !vi.operands.empty()) {
+                const Inst &inner = f.inst(vi.operands[0]);
+                if (inner.op == Op::IConst) return inner.imm_int >= -2147483647LL && inner.imm_int <= 2147483647LL;
+                if (inner.op == Op::IMod && inner.operands.size() == 2) {
+                    const Inst &m = f.inst(inner.operands[1]);
+                    if (m.op == Op::IConst && m.imm_int >= 1 && m.imm_int <= 2147483647LL) return true;
+                }
+            }
+            if (vi.op == Op::IConst) return vi.imm_int >= -2147483647LL && vi.imm_int <= 2147483647LL;
+            if (vi.op == Op::IMod && vi.operands.size() == 2) {
+                const Inst &m = f.inst(vi.operands[1]);
+                if (m.op == Op::IConst && m.imm_int >= 1 && m.imm_int <= 2147483647LL) return true;
+                if (m.op == Op::LoadGlobal) {
+                    auto git = global_const_ints.find(m.imm_u32);
+                    if (git != global_const_ints.end() && git->second >= 1 && git->second <= 2147483647LL) return true;
+                }
+            }
+            if (vi.op == Op::LoadIndex && vi.operands.size() >= 1) {
+                const Inst &obj = f.inst(vi.operands[0]);
+                if (obj.op == Op::LoadSlot && obj.imm_u32 < orig_slots && slot_ua_is_i32[obj.imm_u32]) return true;
+                if (obj.op == Op::LoadSlot && flat2d_view_map.count(obj.imm_u32) &&
+                    flat2d_infos[flat2d_view_map[obj.imm_u32]].use_i32) return true;
+            }
+            if (vi.op == Op::LoadSlot && vi.imm_u32 < orig_slots && slot_fits_i32[vi.imm_u32]) return true;
+            return false;
+        };
+        // propagate i32 bounds for local scalar slots
+        for (bool chg = true; chg;) {
+            chg = false;
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (slot_fits_i32[s]) continue;
+                int wcount = 0;
+                bool ok = true;
+                for (const Block &b : f.blocks) {
+                    for (ValueId vid : b.insts) {
+                        const Inst &in = f.inst(vid);
+                        const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                         in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                         in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                         in.op == Op::StrAppendSlot) && in.imm_u32 == s);
+                        if (!w) continue;
+                        wcount++;
+                        if (in.op == Op::StoreSlot && in.operands.size() == 1 && val_fits_i32(in.operands[0], 0)) continue;
+                        if (in.op == Op::StoreImmSlot && in.imm_int >= -2147483647LL && in.imm_int <= 2147483647LL) continue;
+                        ok = false;
+                        break;
+                    }
+                    if (!ok) break;
+                }
+                if (ok && wcount > 0) {
+                    slot_fits_i32[s] = true;
+                    chg = true;
+                }
+            }
+        }
+        for (uint32_t s = 0; s < orig_slots; ++s) {
+            if (slot_unboxed_arr[s] && !slot_ua_is_boxed[s] && !const_int_arr_global.count(s)) {
+                slot_ua_is_i32[s] = true;
+            }
+        }
+        for (bool chg = true; chg;) {
+            chg = false;
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (!slot_ua_is_i32[s]) continue;
+                bool ok = true;
+                for (const Block &b : f.blocks) {
+                    for (ValueId vid : b.insts) {
+                        const Inst &in = f.inst(vid);
+                        if (in.op == Op::MakeArray && make_array_ua_slot.count(vid) && make_array_ua_slot[vid] == s) {
+                            for (ValueId ev : in.operands) {
+                                if (!val_fits_i32(ev, 0)) { ok = false; break; }
+                            }
+                        } else if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
+                                   in.operands.size() == 2 && f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                   f.inst(in.operands[0]).imm_u32 == s) {
+                            if (!val_fits_i32(in.operands[1], 0)) ok = false;
+                        } else if (in.op == Op::StoreIndex && in.operands.size() == 3 &&
+                                   f.inst(in.operands[0]).op == Op::LoadSlot && f.inst(in.operands[0]).imm_u32 == s) {
+                            if (!val_fits_i32(in.operands[2], 0)) ok = false;
+                        }
+                        if (!ok) break;
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) {
+                    slot_ua_is_i32[s] = false;
+                    chg = true;
+                }
+            }
+        }
+    }
     auto emit_ua_cleanup = [&]() {
         if (has_unboxed_arr) {
             for (uint32_t s = 0; s < orig_slots; ++s) {
@@ -2350,6 +2488,11 @@ bool LlvmModuleEmitter::emit_function(
         } else if ((in.op == Op::DynAdd || in.op == Op::DynSub || in.op == Op::DynMul ||
                     in.op == Op::DynMod || in.op == Op::DynDiv) && in.operands.size() == 2) {
             res = is_provably_scalar(in.operands[0], depth + 1) && is_provably_scalar(in.operands[1], depth + 1);
+        } else if (in.op == Op::CheckType && in.operands.size() == 1 && in.imm_u32 < chunk.strings.size()) {
+            const std::string &tn = chunk.strings[in.imm_u32];
+            if (tn == "int" || tn == "float" || tn == "number" || tn == "bool" || tn == "null") {
+                res = is_provably_scalar(in.operands[0], depth + 1);
+            }
         }
         scalar_memo[v] = res ? 1 : 0;
         return res;
@@ -2726,13 +2869,42 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::StrAppendGlobal:
                 case Op::SubstrToNumber:
                 case Op::FormatValue:
-                case Op::IterArray:
                 case Op::MakeKvPairs:
                 case Op::CallSpread:
                 case Op::StoreGlobal:
                 case Op::StoreProperty:
                     can_fast_no_stack = false;
                     break;
+                case Op::IterArray: {
+                    // safe in fast_no_stack when iterating param 0 and no other param is loaded
+                    bool iter_safe = false;
+                    if (is_fast_call && num_slots == orig_slots && in.operands.size() == 1 && !f.blocks.empty()) {
+                        const Inst &oi = f.inst(in.operands[0]);
+                        if (oi.op == Op::LoadSlot && oi.imm_u32 < f.num_params) {
+                            const uint32_t ps = oi.imm_u32;
+                            bool in_b0 = false;
+                            for (ValueId bvid : f.blocks[0].insts) {
+                                if (&f.inst(bvid) == &in) { in_b0 = true; break; }
+                            }
+                            if (in_b0) {
+                                bool other_param_used = false;
+                                for (const Block &cb : f.blocks) {
+                                    for (ValueId cvid : cb.insts) {
+                                        const Inst &ci = f.inst(cvid);
+                                        if (ci.op == Op::LoadSlot && ci.imm_u32 < f.num_params && ci.imm_u32 != ps) {
+                                            other_param_used = true;
+                                            break;
+                                        }
+                                    }
+                                    if (other_param_used) break;
+                                }
+                                if (!other_param_used) iter_safe = true;
+                            }
+                        }
+                    }
+                    if (!iter_safe) can_fast_no_stack = false;
+                    break;
+                }
                 case Op::StoreIndex: {
                     // only safe in fast_no_stack when no GC roots are live across it
                     if (num_slots != orig_slots) {
@@ -3615,7 +3787,37 @@ bool LlvmModuleEmitter::emit_function(
         // fall back to l_miss if a guard fails, otherwise return the raw result
         auto emit_delegate_trap_fast = [&](const std::string &dptr, int trap_id,
                                            const std::string &a1, const std::string &a2,
-                                           const std::string &l_miss) -> std::string {
+                                           const std::string &l_miss, bool prepared = false) -> std::string {
+            if (prepared) {
+                std::string fnp = tmp("dlfnp"), fnv = tmp("dlfnv"), fnok = tmp("dlfnok");
+                std::string gdboff = tmp("dlgdb"), gdbv = tmp("dlgdbv"), nogdb = tmp("dlnogdb");
+                std::string dpp = tmp("dldpp"), dv0 = tmp("dldv0"), dok = tmp("dldok"), ck = tmp("dlck");
+                std::string l_call = "dlcl_" + std::to_string(tmp_id_++);
+                line("  " + fnp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " +
+                     std::to_string(kDelegateTrapFastEntryOff + trap_id * 8));
+                line("  " + fnv + " = load ptr, ptr " + fnp + ", !tbaa !5");
+                line("  " + fnok + " = icmp ne ptr " + fnv + ", null");
+                line("  " + gdboff + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
+                line("  " + gdbv + " = load i8, ptr " + gdboff);
+                line("  " + nogdb + " = icmp eq i8 " + gdbv + ", 0");
+                line("  " + dpp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMJitCallDepthOff));
+                line("  " + dv0 + " = load i32, ptr " + dpp);
+                line("  " + dok + " = icmp ult i32 " + dv0 + ", 512");
+                line("  " + ck + " = and i1 " + fnok + ", " + nogdb);
+                std::string ck2 = tmp("dlck2");
+                line("  " + ck2 + " = and i1 " + ck + ", " + dok);
+                line("  br i1 " + ck2 + ", label %" + l_call + ", label %" + l_miss + ", !prof !7");
+                line(l_call + ":");
+                std::string tgp = tmp("dltgp"), tgv = tmp("dltgv"), dv1 = tmp("dldv1"), rv = tmp("dlrv");
+                line("  " + tgp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTargetOff));
+                line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
+                line("  " + dv1 + " = add i32 " + dv0 + ", 1");
+                line("  store i32 " + dv1 + ", ptr " + dpp);
+                line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
+                line("  store i32 " + dv0 + ", ptr " + dpp);
+                emit_check_bail();
+                return rv;
+            }
             std::string hp = tmp("dlhp"), hv = tmp("dlhv"), hih = tmp("dlhih");
             std::string l_obj = "dlo_" + std::to_string(tmp_id_++);
             std::string l_chk_d = "dlcd_" + std::to_string(tmp_id_++);
@@ -3785,6 +3987,10 @@ bool LlvmModuleEmitter::emit_function(
                     } else if (s < orig_slots && slot_in_alloca[s]) {
                         std::string r = tmp("ls");
                         line("  " + r + " = load " + std::string(llvm_ty_for(slot_alloca_ty[s])) + ", ptr %slot_" + std::to_string(s));
+                        if (slot_alloca_ty[s] == Ty::Unknown) {
+                            auto uit = block_ua_raw.find(s);
+                            if (uit != block_ua_raw.end()) ua_raw_i64[vid] = uit->second;
+                        }
                         if (slot_alloca_ty[s] == in.type) {
                             vname[vid] = r;
                         } else {
@@ -3823,7 +4029,8 @@ bool LlvmModuleEmitter::emit_function(
                         break;
                     }
                     if (s < orig_slots && slot_in_alloca[s]) {
-                        block_ua_raw.erase(s);
+                        if (slot_alloca_ty[s] == Ty::Unknown && !ua_raw_i64[src].empty()) block_ua_raw[s] = ua_raw_i64[src];
+                        else block_ua_raw.erase(s);
                         std::string v;
                         if (slot_alloca_ty[s] == Ty::Int48) v = as_i64(src);
                         else if (slot_alloca_ty[s] == Ty::Float) v = as_f64(src);
@@ -4304,12 +4511,68 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::DynMul:
                 case Op::DynMod:
                 case Op::DynDiv: {
+                    auto is_scalar_numeric = [&](ValueId v) {
+                        const Ty t = f.inst(v).type;
+                        return (t == Ty::Int48 || t == Ty::Float || t == Ty::Number) && is_provably_scalar(v, 0);
+                    };
+                    if (in.type == Ty::Float && in.operands.size() == 2 && is_scalar_numeric(in.operands[0]) &&
+                        is_scalar_numeric(in.operands[1])) {
+                        const std::string a = as_f64(in.operands[0]);
+                        const std::string b_op = as_f64(in.operands[1]);
+                        const std::string r = tmp("f");
+                        if (in.op == Op::DynDiv) {
+                            const std::string nz = tmp("fdnz"), q = tmp("fdq"), nanv = tmp("fdnan");
+                            line("  " + nz + " = fcmp une double " + b_op + ", 0.000000e+00");
+                            line("  " + q + " = fdiv double " + a + ", " + b_op);
+                            line("  " + nanv + " = bitcast i64 9221120237041090560 to double");
+                            line("  " + r + " = select i1 " + nz + ", double " + q + ", double " + nanv);
+                        } else if (in.op == Op::DynMod) {
+                            line("  " + r + " = frem double " + a + ", " + b_op);
+                        } else {
+                            const char *fop = (in.op == Op::DynAdd) ? "fadd contract" : (in.op == Op::DynSub ? "fsub contract" : "fmul contract");
+                            line("  " + r + " = " + std::string(fop) + " double " + a + ", " + b_op);
+                        }
+                        vname[vid] = r;
+                        break;
+                    }
                     if (in.op == Op::DynDiv) {
                         vname[vid] = emit_stack_helper("jit_div_op", in.operands, "", true, in.type);
                         break;
                     }
+                    // skip DynAdd when its only real use is a fused modulo 2147483647
+                    if (in.op == Op::DynAdd && in.operands.size() == 2) {
+                        int uses = 0;
+                        bool fused_to_m31 = false;
+                        for (const Block &ub : f.blocks) {
+                            for (ValueId uvid : ub.insts) {
+                                const Inst &ui = f.inst(uvid);
+                                if (ui.op == Op::Pop) continue;
+                                for (size_t oi = 0; oi < ui.operands.size(); ++oi) {
+                                    if (ui.operands[oi] == vid) {
+                                        uses++;
+                                        if (oi == 0 && ui.op == Op::DynMod && ui.operands.size() == 2) {
+                                            const Inst &mbi = f.inst(ui.operands[1]);
+                                            int64_t mc = 0;
+                                            if (mbi.op == Op::IConst) mc = mbi.imm_int;
+                                            else if (mbi.op == Op::LoadGlobal && global_const_ints.count(mbi.imm_u32))
+                                                mc = global_const_ints.at(mbi.imm_u32);
+                                            if (mc == 2147483647LL) fused_to_m31 = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if (ub.terminator != InvalidValue) {
+                                const Inst &ti = f.inst(ub.terminator);
+                                for (ValueId opv : ti.operands) {
+                                    if (opv == vid) uses++;
+                                }
+                            }
+                        }
+                        if (uses == 1 && fused_to_m31) {
+                            break;
+                        }
+                    }
                     const bool both_scalar = is_provably_scalar(in.operands[0], 0) && is_provably_scalar(in.operands[1], 0);
-                    std::string ab = as_boxed(in.operands[0]);
                     std::string raw = tmp("dar");
                     if (in.op == Op::DynMod) {
                         int64_t mod_c = 0;
@@ -4381,8 +4644,10 @@ bool LlvmModuleEmitter::emit_function(
                                 vname[vid] = convert_from_boxed(raw, in.type);
                                 break;
                             }
+                            std::string ab = as_boxed(in.operands[0]);
                             line("  " + raw + " = call i64 @aot_dyn_mod_m31(ptr %vm, i64 " + ab + ")");
                         } else {
+                            std::string ab = as_boxed(in.operands[0]);
                             std::string bb = as_boxed(in.operands[1]);
                             line("  " + raw + " = call i64 @aot_dyn_mod(ptr %vm, i64 " + ab + ", i64 " + bb + ")");
                         }
@@ -4390,6 +4655,7 @@ bool LlvmModuleEmitter::emit_function(
                         const char *dfn = (in.op == Op::DynAdd) ? "@aot_dyn_add"
                                         : (in.op == Op::DynSub) ? "@aot_dyn_sub"
                                                                 : "@aot_dyn_mul";
+                        std::string ab = as_boxed(in.operands[0]);
                         std::string bb = as_boxed(in.operands[1]);
                         line("  " + raw + " = call i64 " + std::string(dfn) + "(ptr %vm, i64 " + ab + ", i64 " + bb + ")");
                     }
@@ -4895,7 +5161,9 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
                         line("  br i1 " + isd + ", label %" + l_del_get + ", label %" + l_not_del);
                         line(l_del_get + ":");
-                        std::string dgv = emit_delegate_trap_fast(aptr, 0, kb, std::to_string(nb.none_tag), l_slow);
+                        const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                              prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
+                        std::string dgv = emit_delegate_trap_fast(aptr, 0, kb, std::to_string(nb.none_tag), l_slow, prep_del);
                         line("  store i64 " + dgv + ", ptr " + slot);
                         line("  br label %" + l_done);
                         line(l_not_del + ":");
@@ -5151,7 +5419,9 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
                         line("  br i1 " + isd + ", label %" + l_del_set + ", label %" + l_not_del);
                         line(l_del_set + ":");
-                        (void)emit_delegate_trap_fast(aptr, 1, kb, val_b, l_slow);
+                        const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                              prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
+                        (void)emit_delegate_trap_fast(aptr, 1, kb, val_b, l_slow, prep_del);
                         line("  br label %" + l_done);
                         line(l_not_del + ":");
                         line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
@@ -5975,7 +6245,9 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + isd + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
                         line("  br i1 " + isd + ", label %" + l_del + ", label %" + l_obj);
                         line(l_del + ":");
-                        std::string dv = emit_delegate_trap_fast(hp, 2, kb, std::to_string(nb.none_tag), l_slow);
+                        const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                              prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
+                        std::string dv = emit_delegate_trap_fast(hp, 2, kb, std::to_string(nb.none_tag), l_slow, prep_del);
                         line("  br label %" + l_djoin);
                         line(l_djoin + ":");
                         line("  br label %" + l_done);
@@ -6282,7 +6554,10 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + cid + " = icmp eq i8 " + ctt + ", " + std::to_string(static_cast<int>(ValueTag::Delegate)));
                         line("  br i1 " + cid + ", label %" + l_call + ", label %" + l_slow);
                         line(l_call + ":");
-                        line("  " + dv + " = call i64 @aot_call_delegate_3_raw(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
+                        const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
+                                              prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
+                        line("  " + dv + " = call i64 @" + (prep_del ? "aot_call_delegate_3_prepared" : "aot_call_delegate_3_raw") +
+                             "(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
                         line("  " + dok + " = icmp ne i64 " + dv + ", -1");
                         line("  br i1 " + dok + ", label %" + l_hit + ", label %" + l_slow + ", !prof !7");
                         line(l_hit + ":");
@@ -7080,6 +7355,10 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 default:
                     return false;
+            }
+            if (delegate_prepare_vids.count(vid)) {
+                std::string dvprep = as_boxed(vid);
+                line("  call void @aot_delegate_prepare(ptr %vm, i64 " + dvprep + ")");
             }
             if (lazy_1slot_gc && gc_root_slot[vid] == 0 && !vname[vid].empty()) {
                 std::string edp = tmp("lgredp"), capp = tmp("lgrcap"), ed = tmp("lgred"), cap = tmp("lgrc");

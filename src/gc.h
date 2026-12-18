@@ -41,7 +41,7 @@ class GarbageCollector {
     // Inline fast-path tracking when the caller already knows the object's byte estimate.
     // Defined in core_types_inline.h once HeapHeader is complete.
     inline void track_sized(HeapHeader *p, uint32_t est) noexcept;
-    inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
+    __attribute__((always_inline)) inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
     inline void clear_fast_obj_flag(HeapHeader *p) noexcept;
 
     // mark phase

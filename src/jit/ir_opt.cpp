@@ -1106,6 +1106,8 @@ void infer_types(
                             checked = Ty::Int48;
                         } else if (tn == "float") {
                             checked = Ty::Float;
+                        } else if (tn == "number") {
+                            checked = Ty::Number;
                         } else if (tn == "bool") {
                             checked = Ty::Bool;
                         } else if (tn == "null") {

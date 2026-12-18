@@ -173,7 +173,7 @@ inline void GarbageCollector::clear_fast_obj_flag(HeapHeader *p) noexcept {
     }
 }
 
-inline void GarbageCollector::track_new_fast(HeapHeader *p, uint32_t est) noexcept {
+__attribute__((always_inline)) inline void GarbageCollector::track_new_fast(HeapHeader *p, uint32_t est) noexcept {
     if (NARI_UNLIKELY(!enabled)) {
         return;
     }
