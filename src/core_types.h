@@ -36,10 +36,7 @@ class OwnedArray;
 using Array = OwnedArray<Value>;
 using ByteArray = OwnedArray<uint8_t>;
 
-// Unrecoverable resource exhaustion. Used where the old code threw
-// std::length_error/std::bad_alloc: no caller can productively recover from a
-// failed multi-gigabyte allocation, so diagnose and terminate instead of
-// unwinding an exception nobody catches.
+// Unrecoverable resource exhaustion.
 [[noreturn]] inline void nari_oom_abort(const char *what) {
     std::fprintf(stderr, "Fatal error: out of memory (%s)\n", what);
     std::fflush(stderr);

@@ -10,7 +10,7 @@ unified GitHub Actions workflow at `.github/workflows/ci.yml`.
 
 ## Install Dependencies
 
-All dependencies (OpenSSL, libffi, AsmJIT) are managed by [Conan](https://conan.io/).
+All dependencies are managed by [Conan](https://conan.io/).
 
 ```bat
 conan profile detect --force
@@ -50,7 +50,7 @@ meson setup build\release --native-file build\conan\conan_meson_native.ini --bui
 meson compile -C build\release
 ```
 
-Output: `build\release\nari.exe` and `build\release\naric.exe`.
+Output: `build\release\nari.exe`, `build\release\naric.exe`, and `build\release\nari-lsp.exe`. The JIT is enabled by default on Windows (pass `-Ddisable_jit=true` to opt out).
 
 ## Using clang-cl instead of MSVC
 

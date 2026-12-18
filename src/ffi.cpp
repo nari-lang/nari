@@ -1,6 +1,7 @@
 #ifndef DISABLE_FFI
 
 #include "core_types.h"
+#include "ffi_macho_symbols.h"
 #include "nari_ffi.h"
 #include "nari_fs.h"
 #include "parser_api.h"
@@ -100,10 +101,31 @@ void nari::FFILibrary::enumerate_symbols() {
         }
     }
 #elif defined(__APPLE__)
-    // macOS: symbol enumeration from Mach-O not yet implemented.
-    // FFI calls still work via dlsym; only auto-discovery is unavailable.
-    (void)lib_path;
-    (void)error;
+    // Mach-O: parse LC_SYMTAB (thin or fat) for defined external symbols
+    {
+        FILE *file = fopen(lib_path.c_str(), "rb");
+        if (!file) {
+            error = "Could not open library file for symbol enumeration";
+            return;
+        }
+        if (fseek(file, 0, SEEK_END) != 0) {
+            fclose(file);
+            return;
+        }
+        long file_size = ftell(file);
+        constexpr long kMaxMachOBytes = 512L * 1024 * 1024;
+        if (file_size <= 0 || file_size > kMaxMachOBytes || fseek(file, 0, SEEK_SET) != 0) {
+            fclose(file);
+            return;
+        }
+        std::vector<uint8_t> image(static_cast<size_t>(file_size));
+        const size_t bytes_read = fread(image.data(), 1, image.size(), file);
+        fclose(file);
+        if (bytes_read != image.size()) {
+            return;
+        }
+        nari::ffi_macho::parse_symbols(image.data(), image.size(), symbols);
+    }
 #else
     FILE *file = fopen(lib_path.c_str(), "rb");
     if (!file) {

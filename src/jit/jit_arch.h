@@ -1673,19 +1673,20 @@ inline void smod_const_nonneg(Compiler &cc, const Gp &rem, const Gp &a, int64_t 
         return;
     }
     if (d >= 3 && d <= INT32_MAX && upper_bound < (1ULL << 32)) {
-        // Find shift k in [32..56] with multiplier m = ceil(2^k / d) <= INT32_MAX
-        // such that a * m < 2^64 and a * (m * d - 2^k) < 2^k for all 0 <= a <= upper_bound.
+        // Find shift k in [32..56] with multiplier `m = ceil(2^k / d) <= INT32_MAX`
+        // such that `a * m < 2^64` and `a * (m * d - 2^k) < 2^k` for all `0 <= a <= upper_bound`.
         for (int k = 32; k <= 56; ++k) {
-            const unsigned __int128 two_k = (static_cast<unsigned __int128>(1) << k);
-            const unsigned __int128 m128 = (two_k + ud - 1) / ud;
-            if (m128 > static_cast<unsigned __int128>(INT32_MAX)) {
+            // No __int128 because msvc doesn't have it
+            const uint64_t two_k = 1ULL << k;
+            const uint64_t m = (two_k + ud - 1) / ud;
+            if (m > static_cast<uint64_t>(INT32_MAX)) {
                 break;
             }
-            const unsigned __int128 err = m128 * ud - two_k;
-            if (static_cast<unsigned __int128>(upper_bound) * m128 < (static_cast<unsigned __int128>(1) << 64) &&
-                static_cast<unsigned __int128>(upper_bound) * err < two_k) {
+            const uint64_t err = m * ud - two_k;
+            const bool fits64 = m == 0 || upper_bound <= UINT64_MAX / m;
+            if (fits64 && upper_bound * err < two_k) {
                 Gp q = cc.new_gp64("modcu_q_");
-                imul_imm(cc, q, a, static_cast<int64_t>(m128));
+                imul_imm(cc, q, a, static_cast<int64_t>(m));
                 shr(cc, q, k);
                 Gp prod = cc.new_gp64("modcu_p_");
                 imul_imm(cc, prod, q, d);

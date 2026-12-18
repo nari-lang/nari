@@ -46,7 +46,7 @@ enum class TraceLevel {
     Debug = 3  // verbose tracing (enter/exit/stmt traces)
 };
 
-// global flag for graceful shutdown on SIGINT/SIGTERM
+// global flag for graceful shutdown
 inline std::atomic<bool> g_shutdown_requested = false;
 inline void reset_shutdown_flag() {
     g_shutdown_requested.store(false);

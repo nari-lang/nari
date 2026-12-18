@@ -5,6 +5,10 @@
 #include <vector>
 #ifndef _WIN32
 #include <signal.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #endif
 #include <atomic>
 #include <new>
@@ -44,11 +48,30 @@ void reset_runtime_error_flag();
 static void signal_handler(int signum) {
     Runtime::g_shutdown_requested.store(true);
 }
+#else
+// Windows has no SIGINT/SIGTERM, this is the rough equivalent here
+static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    switch (ctrl_type) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+            Runtime::g_shutdown_requested.store(true);
+            return TRUE;
+        case CTRL_CLOSE_EVENT:
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            Runtime::g_shutdown_requested.store(true);
+            return FALSE;
+        default:
+            return FALSE;
+    }
+}
 #endif
 
 int main(int argc, char **argv) {
-    // Heap exhaustion is unrecoverable: abort instead of throwing std::bad_alloc.
-    std::set_new_handler([] { nari_oom_abort("heap allocation failed"); });
+    // Heap exhaustion is unrecoverable, abort instead of throwing
+    std::set_new_handler([] { 
+        nari_oom_abort("heap allocation failed"); 
+    });
     // `nari fmt ...`: code formatter subcommand. Handled before everything else
     // so no runtime/JIT initialization happens for a formatting run.
     if (argc > 1 && std::string(argv[1]) == "fmt") {
@@ -158,12 +181,13 @@ int main(int argc, char **argv) {
     }
 
     // install signal handlers if possible for graceful shutdown
-    // TODO: eventually i'll figure out how to do this on Windows too, but for now just ignore it there
     Runtime::reset_shutdown_flag();
 #ifndef _WIN32
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     signal(SIGPIPE, SIG_IGN);
+#else
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
 #endif
 
     std::string src;

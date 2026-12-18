@@ -24,10 +24,7 @@ disable_lsp = get_option('disable_lsp')
 target_mcu = get_option('target_mcu')
 windows_win7_compat = is_windows and get_option('windows_win7_compat')
 
-# TODO: jit on windows is disabled for now since there's some bugs with it still D:
-if is_windows
-    disable_jit = true
-endif
+# NOTE: I had some issues earlier with crashes because of fun windows differences, if they surface again they should be fixed instead of just disabling jit again
 
 # MCU target: force off everything that needs an OS or POSIX threads.
 # Any feature flag already explicitly set is left alone
@@ -639,12 +636,7 @@ if is_emscripten
     ]
 endif
 
-# Shared frontend objects: the parser, bytecode compiler/validator, core types,
-# GC, filesystem helpers and JSON DOM. nari, naric and nari-lsp each compiled
-# these separately; building them once here pays each TU's parse+codegen cost
-# a single time. Flags are project-wide (add_project_arguments) and the
-# include roots are the union the three executables already used, so the
-# objects are identical; link_with pulls in only referenced objects.
+# Shared frontend objects
 nari_common_sources = [
     'src/nari_fs.cpp',
     'src/file_io.cpp',
