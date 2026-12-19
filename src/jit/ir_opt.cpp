@@ -1114,7 +1114,12 @@ void infer_types(
                             checked = Ty::None;
                         }
                     }
-                    nt = (checked != Ty::Unknown) ? checked : func.inst(in.operands[0]).type;
+                    const Ty op_ty = func.inst(in.operands[0]).type;
+                    if (checked == Ty::Number && (op_ty == Ty::Int48 || op_ty == Ty::Float)) {
+                        nt = op_ty;
+                    } else {
+                        nt = (checked != Ty::Unknown) ? checked : op_ty;
+                    }
                     break;
                 }
                 case Op::CallMethod:
