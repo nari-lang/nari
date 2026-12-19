@@ -3274,6 +3274,42 @@ bool LlvmModuleEmitter::emit_function(
     line("  store i32 0, ptr %poll_ctr");
     line("  %tmp_i64 = alloca i64");
     line("  %tmp_i1 = alloca i1");
+    // cache ArrayObj begin and length for read-only IterArray locals in fast_no_stack functions
+    std::unordered_set<uint32_t> iter_arr_slots;
+    std::unordered_map<ValueId, uint32_t> iter_arr_def_slot;
+    if (fast_no_stack && f.entry != InvalidBlock) {
+        std::vector<uint32_t> sw(orig_slots, 0);
+        std::vector<ValueId> sv(orig_slots, InvalidValue);
+        std::vector<BlockId> sb(orig_slots, InvalidBlock);
+        std::vector<bool> mutated(orig_slots, false);
+        for (const Block &cb : f.blocks) {
+            for (ValueId cvid : cb.insts) {
+                const Inst &ci = f.inst(cvid);
+                if ((ci.op == Op::StoreSlot || ci.op == Op::StoreImmSlot || ci.op == Op::StoreBImmSlot ||
+                     ci.op == Op::StoreNSlot || ci.op == Op::StoreCSlot || ci.op == Op::CopySlot ||
+                     ci.op == Op::StrAppendSlot) && ci.imm_u32 < orig_slots) {
+                    sw[ci.imm_u32]++;
+                    sb[ci.imm_u32] = cb.id;
+                    sv[ci.imm_u32] = (ci.op == Op::StoreSlot && ci.operands.size() == 1) ? ci.operands[0] : InvalidValue;
+                }
+                if (ci.op == Op::StoreIndex && !ci.operands.empty() &&
+                    f.inst(ci.operands[0]).op == Op::LoadSlot && f.inst(ci.operands[0]).imm_u32 < orig_slots) {
+                    mutated[f.inst(ci.operands[0]).imm_u32] = true;
+                }
+            }
+        }
+        for (uint32_t s = f.num_params; s < orig_slots; ++s) {
+            if (sw[s] == 1 && sb[s] == f.entry && sv[s] != InvalidValue && !mutated[s] &&
+                f.inst(sv[s]).op == Op::IterArray) {
+                iter_arr_slots.insert(s);
+                iter_arr_def_slot[sv[s]] = s;
+                line("  %ia_beg_" + std::to_string(s) + " = alloca ptr");
+                line("  store ptr null, ptr %ia_beg_" + std::to_string(s));
+                line("  %ia_len_" + std::to_string(s) + " = alloca i64");
+                line("  store i64 0, ptr %ia_len_" + std::to_string(s));
+            }
+        }
+    }
     if (lazy_1slot_gc) {
         line("  %lazy_gc_pushed = alloca i1");
         line("  store i1 false, ptr %lazy_gc_pushed");
@@ -5045,6 +5081,34 @@ bool LlvmModuleEmitter::emit_function(
                             line("  " + sel + " = select i1 " + is_h + ", i64 " + std::to_string(nb.none_tag) + ", i64 " + bx);
                             vname[vid] = convert_from_boxed(sel, in.type);
                         }
+                        break;
+                    }
+                    if (f.inst(in.operands[0]).op == Op::LoadSlot &&
+                        iter_arr_slots.count(f.inst(in.operands[0]).imm_u32) &&
+                        in.operands.size() == 2 && f.inst(in.operands[1]).type == Ty::Int48) {
+                        const std::string sid = std::to_string(f.inst(in.operands[0]).imm_u32);
+                        std::string bg = tmp("iabg"), ln = tmp("ialn"), idx = as_i64(in.operands[1]), inb = tmp("iab");
+                        std::string slot = "%tmp_i64";
+                        std::string l_ok = "iailf_" + std::to_string(tmp_id_++);
+                        std::string l_oob = "iailo_" + std::to_string(tmp_id_++);
+                        std::string l_dn = "iaild_" + std::to_string(tmp_id_++);
+                        line("  " + bg + " = load ptr, ptr %ia_beg_" + sid);
+                        line("  " + ln + " = load i64, ptr %ia_len_" + sid);
+                        line("  " + inb + " = icmp ult i64 " + idx + ", " + ln);
+                        line("  br i1 " + inb + ", label %" + l_ok + ", label %" + l_oob + ", !prof !7");
+                        line(l_ok + ":");
+                        std::string ep = tmp("iaep"), ev = tmp("iaev");
+                        line("  " + ep + " = getelementptr inbounds i64, ptr " + bg + ", i64 " + idx);
+                        line("  " + ev + " = load i64, ptr " + ep + ", !tbaa !6");
+                        line("  store i64 " + ev + ", ptr " + slot);
+                        line("  br label %" + l_dn);
+                        line(l_oob + ":");
+                        line("  store i64 " + std::to_string(nb.none_tag) + ", ptr " + slot);
+                        line("  br label %" + l_dn);
+                        line(l_dn + ":");
+                        std::string raw = tmp("iair");
+                        line("  " + raw + " = load i64, ptr " + slot);
+                        vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
                     int ua_s = ua_slot_of(in.operands[0]);
@@ -7066,6 +7130,22 @@ bool LlvmModuleEmitter::emit_function(
                     line(l_done + ":");
                     std::string raw = tmp("iar");
                     line("  " + raw + " = load i64, ptr " + slot);
+                    if (auto ias = iter_arr_def_slot.find(vid); ias != iter_arr_def_slot.end()) {
+                        const std::string sid = std::to_string(ias->second);
+                        std::string ahp = tmp("iahdr"), bp = tmp("iabp"), ep = tmp("iaep");
+                        std::string bg = tmp("iabg"), ed = tmp("iaed"), bi = tmp("iabi"), ei = tmp("iaei"), df = tmp("iadf"), ln = tmp("ialn");
+                        line("  " + ahp + " = call ptr @nb_heap_ptr(i64 " + raw + ")");
+                        line("  " + bp + " = getelementptr inbounds i8, ptr " + ahp + ", i64 " + std::to_string(ArrayVecStartOff));
+                        line("  " + ep + " = getelementptr inbounds i8, ptr " + ahp + ", i64 " + std::to_string(ArrayVecFinishOff));
+                        line("  " + bg + " = load ptr, ptr " + bp + ", !tbaa !5");
+                        line("  " + ed + " = load ptr, ptr " + ep + ", !tbaa !5");
+                        line("  " + bi + " = ptrtoint ptr " + bg + " to i64");
+                        line("  " + ei + " = ptrtoint ptr " + ed + " to i64");
+                        line("  " + df + " = sub i64 " + ei + ", " + bi);
+                        line("  " + ln + " = lshr i64 " + df + ", 3");
+                        line("  store ptr " + bg + ", ptr %ia_beg_" + sid);
+                        line("  store i64 " + ln + ", ptr %ia_len_" + sid);
+                    }
                     vname[vid] = convert_from_boxed(raw, in.type);
                     break;
                 }
@@ -7088,6 +7168,20 @@ bool LlvmModuleEmitter::emit_function(
                                 vname[vid] = ln;
                             } else {
                                 std::string bx = tmp("ualbx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + ln + ")");
+                                vname[vid] = convert_from_boxed(bx, in.type);
+                            }
+                            break;
+                        }
+                        if (f.inst(in.operands[0]).op == Op::LoadSlot &&
+                            iter_arr_slots.count(f.inst(in.operands[0]).imm_u32)) {
+                            const std::string sid = std::to_string(f.inst(in.operands[0]).imm_u32);
+                            std::string ln = tmp("ialr");
+                            line("  " + ln + " = load i64, ptr %ia_len_" + sid);
+                            if (in.type == Ty::Int48) {
+                                vname[vid] = ln;
+                            } else {
+                                std::string bx = tmp("ialbx");
                                 line("  " + bx + " = call i64 @nb_box_int(i64 " + ln + ")");
                                 vname[vid] = convert_from_boxed(bx, in.type);
                             }
