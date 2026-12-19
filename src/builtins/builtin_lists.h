@@ -1,6 +1,10 @@
 #pragma once
 
+#include "module_origin.h"
+
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 // Builtin visibility tiers:
 //
@@ -285,3 +289,34 @@ enum class InternalBuiltin : uint16_t {
 #undef INTERNAL_BUILTIN_ENUM_ENTRY
     Count,
 };
+
+// Native std modules: flat exports, each a direct builtin call.
+#define NATIVE_MODULE_FS_EXPORTS(X)                                                                                                        \
+    X("read_file", builtin_fs_readFile)                                                                                                    \
+    X("read_file_bytes", builtin_fs_readFileBytes)                                                                                         \
+    X("write_file", builtin_fs_writeFile)                                                                                                  \
+    X("append_file", builtin_fs_appendFile)                                                                                                \
+    X("exists", builtin_fs_fileExists)                                                                                                     \
+    X("file_exists", builtin_fs_fileExists)                                                                                                \
+    X("is_directory", builtin_fs_isDirectory)                                                                                              \
+    X("is_symlink", builtin_fs_isSymlink)                                                                                                  \
+    X("rename", builtin_fs_rename)                                                                                                         \
+    X("mkdir_all", builtin_fs_mkdirAll)                                                                                                    \
+    X("delete_file", builtin_fs_deleteFile)                                                                                                \
+    X("list_dir", builtin_fs_listDir)
+
+#define NATIVE_EXPORT_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method) },
+
+// Export name -> InternalBuiltin id, per module origin. Empty = not native.
+inline const std::vector<std::pair<const char *, uint16_t>> &native_module_exports(nari::ModuleOrigin origin) {
+    static const std::vector<std::pair<const char *, uint16_t>> empty;
+    switch (origin) {
+        case nari::ModuleOrigin::Fs: {
+            static const std::vector<std::pair<const char *, uint16_t>> table = { NATIVE_MODULE_FS_EXPORTS(NATIVE_EXPORT_ENTRY) };
+            return table;
+        }
+        default:
+            return empty;
+    }
+}
+#undef NATIVE_EXPORT_ENTRY

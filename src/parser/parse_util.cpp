@@ -1,4 +1,5 @@
 // Include resolution + error context helpers
+#include "builtins/builtin_lists.h"
 #include "module_resolver.h"
 #include "nari_fs.h"
 #include "parser_api.h"
@@ -50,6 +51,10 @@ std::string resolve_include_path(const std::string &inc, const std::string &base
 
     if (is_std_module_import(inc)) {
         std::string name = std_module_name_from_spec(inc);
+        // Native modules have no source file, the decl file is for the LSP only.
+        if (!native_module_exports(nari::module_origin_for_std_name(name)).empty()) {
+            return make_std_virtual_path(name);
+        }
         const std::string &src = ::nari_std_module_source(name);
         if (src.empty()) {
             g_last_import_resolution_error = "Unknown stdlib module: 'std/" + name + "'";

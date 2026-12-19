@@ -220,7 +220,6 @@ std_module_names = [
     'collections',
     'date',
     'encoding',
-    'fs',
     'hash',
     'http',
     'logger',
@@ -242,6 +241,12 @@ foreach name : std_module_names
     std_module_inputs += module_path
     std_module_specs += name + '=' + module_path
 endforeach
+
+# fs is native (see NATIVE_MODULE_FS_EXPORTS). 
+# The .d.nari file holds declarations for the LSP only!
+fs_decl_input = stdlib_dir / 'std' / 'fs.d.nari'
+std_module_inputs += fs_decl_input
+std_module_specs += 'fs=' + fs_decl_input
 
 embed_target = custom_target(
     'embed-stdlib',

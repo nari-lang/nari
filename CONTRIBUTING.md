@@ -77,7 +77,10 @@ FIFO cancellation, bytecode validation, and FFI binding generation.
   Bindings that only a stdlib wrapper (or the prelude) should call go in the
   matching `INTERNAL_BUILTIN_<MODULE>_LIST` instead: they get no global name,
   and the compiler only resolves them (to `OP_LOAD_BUILTIN`) while compiling
-  that embedded module.
+  that embedded module. Flat modules whose exports are all direct builtin
+  calls (like `std/fs`) are native instead: list them in
+  `NATIVE_MODULE_<X>_EXPORTS` in `builtin_lists.h`, keep a matching
+  `.d.nari` decl file for the LSP.
 - **Errors:** C++ exceptions are disabled. `runtime_fatal(...)` reports a fatal
   runtime error and latches the runtime error flag. Callers must propagate the
   failure immediately. Recoverable failures should use `Result` or `Option`.

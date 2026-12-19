@@ -1,0 +1,13 @@
+// std/fs is a native module. This file is declarations for the LSP only.
+export func read_file(path) {}
+export func read_file_bytes(path) {}
+export func write_file(path, content) {}
+export func append_file(path, content) {}
+export func exists(path) {}
+export func file_exists(path) {}
+export func is_directory(path) {}
+export func is_symlink(path) {}
+export func rename(source, destination) {}
+export func mkdir_all(path) {}
+export func delete_file(path) {}
+export func list_dir(path) {}

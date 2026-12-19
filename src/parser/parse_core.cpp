@@ -3,6 +3,7 @@
   Parser class methods split verbatim from parser.cpp.
 */
 
+#include "builtins/builtin_lists.h"
 #include "bytecode_serializer.h"
 #include "file_io.h"
 #include "parser/parser.h"
@@ -217,49 +218,76 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                                   ":" + std::to_string(itok.col);
             push_error_context(context);
 
-            std::string included_src;
+            bool handled_native = false;
             if (is_std_virtual_path(inc_path)) {
-                // Source comes from the embedded std/* module table; no fopen.
-                std::string name = inc_path.substr(6); // strip "<std>/"
-                included_src = ::nari_std_module_source(name);
-                if (included_src.empty()) {
-                    std::string err = "Stdlib module 'std/" + name + "' has empty source";
-                    error_and_exit(err);
-                    return {};
-                }
-            } else {
-                std::error_code error;
-                if (!nari::read_file(inc_path, included_src, error)) {
-                    error_and_exit("Failed to read import file '" + inc_path + "': " + error.message());
-                    return {};
-                }
-            }
-
-            std::string prev_file = current_filename;
-            set_source_filename(inc_path);
-
-            // Embedded stdlib source is the only input allowed to name module-scoped internal builtins
-            std::optional<OriginModuleGuard> origin_guard;
-            if (is_std_virtual_path(inc_path)) {
-                origin_guard.emplace(nari::module_origin_for_std_name(inc_path.substr(6)));
-            }
-
-            if (recover_mode) {
-                auto included = parse_program_recovering(included_src, false);
-                for (auto &error : included.errors) {
-                    errors_.push_back(std::move(error));
-                }
-                for (auto &f : included.functions) {
-                    functions.push_back(std::move(f));
-                }
-            } else {
-                auto more_funcs = parse_program_from_source(included_src, false);
-                for (auto &f : more_funcs) {
-                    functions.push_back(std::move(f));
+                const std::string mod_name = inc_path.substr(6); // strip "<std>/"
+                const auto &exports = native_module_exports(nari::module_origin_for_std_name(mod_name));
+                if (!exports.empty()) {
+                    handled_native = true;
+                    // Native module: no source to parse.
+                    // Register the exports and build the namespace object here.
+                    auto obj_expr = std::make_unique<nari::ObjectLiteralExpr>();
+                    obj_expr->filename = inc_path;
+                    for (const auto &[export_name, id] : exports) {
+                        module_export_registry[inc_path].push_back(ModuleExportBinding{ export_name, export_name });
+                        auto value_expr = std::make_unique<nari::IdentExpr>(export_name);
+                        value_expr->filename = inc_path;
+                        value_expr->internal_builtin_id = id;
+                        obj_expr->entries.push_back({ export_name, std::move(value_expr) });
+                    }
+                    std::string ns_global = "__module_namespace_" + std::to_string(g_module_namespace_counter++) + "__";
+                    module_namespace_registry[inc_path] = ns_global;
+                    auto decl = std::make_unique<nari::VarDeclStmt>(ns_global, std::move(obj_expr), VarDeclCtrl::GLOBAL);
+                    decl->filename = inc_path;
+                    top_block->stmts.push_back(std::move(decl));
                 }
             }
 
-            set_source_filename(prev_file);
+            if (!handled_native) {
+                std::string included_src;
+                if (is_std_virtual_path(inc_path)) {
+                    // Source comes from the embedded std/* module table
+                    std::string name = inc_path.substr(6); // strip "<std>/"
+                    included_src = nari_std_module_source(name);
+                    if (included_src.empty()) {
+                        std::string err = "Stdlib module 'std/" + name + "' has empty source";
+                        error_and_exit(err);
+                        return {};
+                    }
+                } else {
+                    std::error_code error;
+                    if (!nari::read_file(inc_path, included_src, error)) {
+                        error_and_exit("Failed to read import file '" + inc_path + "': " + error.message());
+                        return {};
+                    }
+                }
+
+                std::string prev_file = current_filename;
+                set_source_filename(inc_path);
+
+                // Embedded stdlib source is the only input allowed to name module-scoped internal builtins
+                std::optional<OriginModuleGuard> origin_guard;
+                if (is_std_virtual_path(inc_path)) {
+                    origin_guard.emplace(nari::module_origin_for_std_name(inc_path.substr(6)));
+                }
+
+                if (recover_mode) {
+                    auto included = parse_program_recovering(included_src, false);
+                    for (auto &error : included.errors) {
+                        errors_.push_back(std::move(error));
+                    }
+                    for (auto &f : included.functions) {
+                        functions.push_back(std::move(f));
+                    }
+                } else {
+                    auto more_funcs = parse_program_from_source(included_src, false);
+                    for (auto &f : more_funcs) {
+                        functions.push_back(std::move(f));
+                    }
+                }
+
+                set_source_filename(prev_file);
+            }
             pop_error_context();
         }
 
