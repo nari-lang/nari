@@ -43,7 +43,7 @@ net.read(conn, func(err, data) {
     if (err != null) { panic("server read err: " + err); }
     server_received = data;
 });
-while (server_received == null) { __yield(); }
+while (server_received == null) { yield(); }
 
 if (server_received != "hello tcp") {
     panic("server saw wrong payload: '" + server_received + "'");
@@ -60,7 +60,7 @@ net.read(client, func(err, data) {
     if (err != null) { panic("client read err: " + err); }
     reply = data;
 });
-while (reply == null) { __yield(); }
+while (reply == null) { yield(); }
 
 if (reply != "HELLO TCP") {
     panic("tcp echo mismatch: expected 'HELLO TCP', got '" + reply + "'");
@@ -78,7 +78,7 @@ while (read_index < 6) {
     read_index = read_index + 1;
 }
 net.close(client);
-while (cancelled_reads < 6) { __yield(); }
+while (cancelled_reads < 6) { yield(); }
 net.close(client);
 if (net.write(client, "closed").await.is_ok()) {
     panic("write to a closed socket succeeded");

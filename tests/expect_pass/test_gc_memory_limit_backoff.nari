@@ -1,5 +1,7 @@
 // a memory limit BELOW the live heap must not make every allocation run a full mark-and-sweep.
 
+import proc from "std/process";
+
 print("GC memory-limit backoff test\n");
 
 // Hold everything live so no collection can ever reclaim anything.
@@ -27,12 +29,12 @@ print("  collections during " + N + " live allocations: " + collections);
 // allocation count (thousands); the doubling backoff keeps it logarithmic.
 if (live.length != N) {
     print("FAIL: expected " + N + " live objects, got " + live.length);
-    __process_exit(1);
+    proc.exit(1);
 }
 if (collections > 64) {
     print("FAIL: " + collections + " collections for " + N + " live allocations");
     print("      memory-limit heuristic is not backing off past the live heap");
-    __process_exit(1);
+    proc.exit(1);
 }
 
 print("\nPASS: memory limit backs off past the live heap");

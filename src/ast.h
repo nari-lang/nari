@@ -1,5 +1,7 @@
 #pragma once
 
+#include "module_origin.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -129,6 +131,7 @@ struct FunctionExpr : Expr {
     std::vector<Param> params;
     TypeAnnotationPtr return_type; // optional annotation
     BlockPtr body;
+    ModuleOrigin origin_module = ModuleOrigin::None;
 
     FunctionExpr() {
         kind = ExprKind::Function;
@@ -596,6 +599,7 @@ struct ClassMethod {
     int col = 0;
     bool is_constructor = false;
     bool is_static = false;
+    ModuleOrigin origin_module = ModuleOrigin::None;
 
     ClassMethod(std::string n, Visibility v) : name(std::move(n)), visibility(v) {
     }
@@ -608,6 +612,7 @@ struct ClassDecl : ASTNode {
     std::vector<std::string> generic_params;
     std::vector<ClassField> fields;
     std::vector<ClassMethod> methods;
+    ModuleOrigin origin_module = ModuleOrigin::None;
 
     explicit ClassDecl(std::string n) : name(std::move(n)) {
     }
@@ -707,6 +712,7 @@ struct Function : ASTNode {
     TypeAnnotationPtr return_type; // optional return type annotation
     bool strict_mode = false;      // "use strict"
     bool is_enum_ctor = false;     // synthesized from an enum variant, not written by the user
+    ModuleOrigin origin_module = ModuleOrigin::None;
 
     Function() = default;
 

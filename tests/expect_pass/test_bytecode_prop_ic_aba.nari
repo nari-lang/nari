@@ -1,8 +1,10 @@
-// Regression test: bytecode property inline-cache ABA bug.
+// regression test:
 // A builtin (e.g. regex.exec) returning a fresh ObjectObj that is consumed
-// immediately by GET_PROPERTY would, on the 2nd+ call where the allocator
+// immediately by GET_PROPERTY would, on the 2nd call where the allocator
 // reuses the freed ObjectObj's address with the same shape_version, hit a
 // stale IC entry whose val_ptr pointed into the freed std::vector buffer.
+
+import { Regex } from "std/regex";
 
 func test(label, expected, actual) {
     if (expected != actual) {
@@ -18,7 +20,7 @@ let ok = true;
 func first_value(re, str) {
     return re.exec(str).value;  // GET_PROPERTY immediately on returned object
 }
-let r = __regex_new("a", "").unwrap();
+let r = Regex.new("a", "").unwrap();
 ok = ok && test("exec.value c1", "a", first_value(r, "banana"));
 ok = ok && test("exec.value c2", "a", first_value(r, "banana"));  // ABA was here
 ok = ok && test("exec.value c3", "a", first_value(r, "banana"));

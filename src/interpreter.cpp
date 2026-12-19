@@ -271,8 +271,10 @@ int main(int argc, char **argv) {
         } else {
             // parse stdlib and combine with user functions
             Parser::set_source_filename("<embedded_stdlib>");
+            Parser::set_source_origin_module(nari::ModuleOrigin::Prelude);
             std::string embedded = nari_std_prelude_source();
             FuncList stdlib_funcs = Parser::parse_program_from_source(embedded, false);
+            Parser::set_source_origin_module(nari::ModuleOrigin::None);
 
             FuncList combined;
             combined.reserve(stdlib_funcs.size() + funcs.size());

@@ -217,6 +217,12 @@ bool VM::execute_instruction() {
                 break;
             }
 
+            case OpCode::OP_LOAD_BUILTIN: {
+                uint16_t id = read_short();
+                VM::push(get_internal_builtin(id));
+                break;
+            }
+
             case OpCode::OP_STORE_GLOBAL: {
                 uint16_t name_idx = read_short();
                 const std::string &name = chunk->strings[name_idx];
@@ -1971,9 +1977,14 @@ bool VM::execute_instruction() {
                             Value func = sit->second;
                             stack.resize(obj_idx);
                             const auto &fn = func.get_function();
-                            auto bit = builtins.find(fn.name);
-                            if (bit != builtins.end()) {
-                                if (!push_builtin_result(call_builtin(fn.name, args.data(), args.size()))) {
+                            // Internal builtin values have no `builtins` entry, their pre-resolved jit slot is the dispatch path.
+                            ScriptRuntime::BuiltinFn builtin_fn =
+                                fn.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn.jit_builtin_id] : nullptr;
+                            auto bit = builtin_fn ? builtins.end() : builtins.find(fn.name);
+                            if (builtin_fn || bit != builtins.end()) {
+                                Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size())
+                                                          : call_builtin(fn.name, args.data(), args.size());
+                                if (!push_builtin_result(std::move(result))) {
                                     return false;
                                 }
                             } else {
@@ -2028,11 +2039,17 @@ bool VM::execute_instruction() {
                         Value func = *it_v;
                         std::vector<Value> args(stack.begin() + args_base, stack.end());
                         stack.resize(obj_idx);
-                        const std::string &fname = func.get_function().name;
+                        const FunctionData &fd = func.get_function();
+                        const std::string &fname = fd.name;
 
-                        auto bit = builtins.find(fname);
-                        if (bit != builtins.end()) {
-                            if (!push_builtin_result(call_builtin(fname, args.data(), args.size()))) {
+                        ScriptRuntime::BuiltinFn builtin_fn =
+                            fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
+
+                        auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
+                        if (builtin_fn || bit != builtins.end()) {
+                            Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size())
+                                                      : call_builtin(fname, args.data(), args.size());
+                            if (!push_builtin_result(std::move(result))) {
                                 return false;
                             }
                         } else {

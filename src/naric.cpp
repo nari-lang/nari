@@ -89,8 +89,10 @@ int main(int argc, char **argv) {
 
     if (include_stdlib) {
         Parser::set_source_filename("<embedded_stdlib>");
+        Parser::set_source_origin_module(nari::ModuleOrigin::Prelude);
         std::string embedded = nari_std_prelude_source();
         FuncList stdlib_funcs = Parser::parse_program_from_source(embedded, false);
+        Parser::set_source_origin_module(nari::ModuleOrigin::None);
         for (auto &f : stdlib_funcs) {
             combined.push_back(std::move(f));
         }

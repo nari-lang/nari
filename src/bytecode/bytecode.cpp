@@ -57,6 +57,9 @@ VM::VM(int argc, char **argv, bool enable_jit)
         for (const auto &[key, val] : builtins) {
             roots.push_back(&val);
         }
+        for (const auto &val : internal_builtins) {
+            roots.push_back(&val);
+        }
         if (chunk) {
             for (size_t i = 0; i < chunk->const_string_cache.size() && i < chunk->const_string_valid.size(); i++) {
                 if (chunk->const_string_valid[i]) {

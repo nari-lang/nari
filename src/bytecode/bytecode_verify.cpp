@@ -64,6 +64,7 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
         case OpCode::OP_LOAD_CONST:
         case OpCode::OP_LOAD_VAR:
         case OpCode::OP_LOAD_GLOBAL:
+        case OpCode::OP_LOAD_BUILTIN:
         case OpCode::OP_LOAD_CAPTURE:
         case OpCode::OP_LOAD_NONE:
         case OpCode::OP_LOAD_TRUE:
@@ -390,6 +391,15 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
                 info.u16_a = idx;
                 if (idx >= n_consts) {
                     fail(where, info.pc, "OP_LOAD_CONST: constant index out of range");
+                    return false;
+                }
+                break;
+            }
+            case OpCode::OP_LOAD_BUILTIN: {
+                uint16_t idx = read_u16_be(&code[pc]);
+                info.u16_a = idx;
+                if (idx == 0 || idx >= static_cast<uint16_t>(InternalBuiltin::Count)) {
+                    fail(where, info.pc, "OP_LOAD_BUILTIN: internal builtin id out of range");
                     return false;
                 }
                 break;

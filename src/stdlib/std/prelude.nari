@@ -576,5 +576,5 @@ func __stdlib_init__() {
         floor: __math_floor,
         ceil: __math_ceil
     };
+};
 
-}

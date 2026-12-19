@@ -390,8 +390,7 @@ class ScriptRuntime {
     // Pointer to a builtin member function. Public so the VM can cache resolved builtins per call site
     using BuiltinFn = Value (ScriptRuntime::*)(Value *, size_t, const CallExpr *);
 
-    // Resolve a builtin name to its member-function pointer (global table first, then method-only table).
-    // Returns nullptr if `name` is not a member builtin (e.g. an extension builtin).
+    // Resolve a builtin name to its member-function pointer
     BuiltinFn lookup_builtin_member(const std::string &name) const {
         const auto &gt = get_global_builtin_table();
         auto it = gt.find(name);
@@ -402,6 +401,11 @@ class ScriptRuntime {
         auto it2 = mt.find(name);
         if (it2 != mt.end()) {
             return it2->second;
+        }
+        const auto &it_tbl = get_internal_builtin_table();
+        auto it3 = it_tbl.find(name);
+        if (it3 != it_tbl.end()) {
+            return it3->second;
         }
         return nullptr;
     }
@@ -419,6 +423,55 @@ class ScriptRuntime {
         auto &t = jit_builtin_table();
         t.push_back(fn);
         return static_cast<uint16_t>((t.size() - 1));
+    }
+
+    // lookup a module scoped internal builtin
+    static uint16_t lookup_internal_builtin_id(nari::ModuleOrigin origin, const std::string &name) {
+        if (origin == nari::ModuleOrigin::None) {
+            return 0;
+        }
+        const auto &mod = get_internal_module_table(origin);
+        auto it = mod.find(name);
+        if (it != mod.end()) {
+            return it->second;
+        }
+        const auto &common = get_internal_module_table(nari::ModuleOrigin::Common);
+        auto it2 = common.find(name);
+        return it2 != common.end() ? it2->second : 0;
+    }
+
+    static BuiltinFn internal_builtin_fn(uint16_t id) {
+        const auto &by_id = get_internal_builtin_by_id();
+        return (id < by_id.size()) ? by_id[id] : nullptr;
+    }
+
+    static const char *internal_builtin_name(uint16_t id) {
+        return (id < static_cast<uint16_t>(InternalBuiltin::Count)) ? get_internal_builtin_names()[id] : nullptr;
+    }
+
+    // jit_builtin_table slot for an internal builtin, interned once
+    static uint16_t internal_jit_builtin_id(uint16_t id) {
+        static const std::vector<uint16_t> jit_ids = [] {
+            std::vector<uint16_t> ids(static_cast<size_t>(InternalBuiltin::Count), 0);
+            const auto &by_id = get_internal_builtin_by_id();
+            for (size_t i = 1; i < ids.size() && i < by_id.size(); i++) {
+                if (by_id[i]) {
+                    ids[i] = intern_jit_builtin(by_id[i]);
+                }
+            }
+            return ids;
+        }();
+        return (id < jit_ids.size()) ? jit_ids[id] : 0;
+    }
+
+    // A callable builtin value for `id`.
+    static Value make_internal_function(uint16_t id) {
+        if (!internal_builtin_fn(id)) {
+            return Value::none();
+        }
+        Value v = Value::make_function(internal_builtin_name(id));
+        v.get_function().jit_builtin_id = internal_jit_builtin_id(id);
+        return v;
     }
 
   private:
@@ -444,8 +497,102 @@ class ScriptRuntime {
         return table;
     }
 
+    static const BuiltinFnList &get_internal_builtin_table() {
+        static const BuiltinFnList table = { INTERNAL_BUILTIN_ALL_LISTS(BUILTIN_NARI_ENTRY) };
+        return table;
+    }
+
+    // id -> member pointer, in InternalBuiltin enum order.
+    static const std::vector<BuiltinFn> &get_internal_builtin_by_id() {
+        static const std::vector<BuiltinFn> table = { nullptr,
+#define INTERNAL_BUILTIN_FN_ENTRY(bname, method) &ScriptRuntime::method,
+                                                      INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_FN_ENTRY)
+#undef INTERNAL_BUILTIN_FN_ENTRY
+        };
+        return table;
+    }
+
+    static const char *const *get_internal_builtin_names() {
+        static const char *const table[] = { nullptr,
+#define INTERNAL_BUILTIN_NAME_ENTRY(bname, method) bname,
+                                             INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_NAME_ENTRY)
+#undef INTERNAL_BUILTIN_NAME_ENTRY
+        };
+        return table;
+    }
+
+    using InternalBuiltinNameMap = std::unordered_map<std::string, uint16_t>;
+
+    // script-visible dunder name -> InternalBuiltin id, per owning module.
+    // Common holds the shared group every trusted origin may use.
+    static const InternalBuiltinNameMap &get_internal_module_table(nari::ModuleOrigin origin) {
+        static const InternalBuiltinNameMap empty;
+#define INTERNAL_BUILTIN_ID_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method) },
+#define STATIC_INTERNAL_TABLE(varname, list_macro) static const InternalBuiltinNameMap varname = { list_macro(INTERNAL_BUILTIN_ID_ENTRY) }
+        switch (origin) {
+            case nari::ModuleOrigin::Common: {
+                STATIC_INTERNAL_TABLE(common, INTERNAL_BUILTIN_COMMON_LIST);
+                return common;
+            }
+            case nari::ModuleOrigin::Prelude: {
+                STATIC_INTERNAL_TABLE(prelude, INTERNAL_BUILTIN_PRELUDE_LIST);
+                return prelude;
+            }
+            case nari::ModuleOrigin::Fs: {
+                STATIC_INTERNAL_TABLE(fs, INTERNAL_BUILTIN_FS_LIST);
+                return fs;
+            }
+            case nari::ModuleOrigin::Net: {
+                STATIC_INTERNAL_TABLE(net, INTERNAL_BUILTIN_NET_LIST);
+                return net;
+            }
+            case nari::ModuleOrigin::Http: {
+                STATIC_INTERNAL_TABLE(http, INTERNAL_BUILTIN_HTTP_LIST);
+                return http;
+            }
+            case nari::ModuleOrigin::Process: {
+                STATIC_INTERNAL_TABLE(process, INTERNAL_BUILTIN_PROCESS_LIST);
+                return process;
+            }
+            case nari::ModuleOrigin::Date: {
+                STATIC_INTERNAL_TABLE(date, INTERNAL_BUILTIN_DATE_LIST);
+                return date;
+            }
+            case nari::ModuleOrigin::Hash: {
+                STATIC_INTERNAL_TABLE(hash, INTERNAL_BUILTIN_HASH_LIST);
+                return hash;
+            }
+            case nari::ModuleOrigin::Encoding: {
+                STATIC_INTERNAL_TABLE(encoding, INTERNAL_BUILTIN_ENCODING_LIST);
+                return encoding;
+            }
+            case nari::ModuleOrigin::Url: {
+                STATIC_INTERNAL_TABLE(url, INTERNAL_BUILTIN_URL_LIST);
+                return url;
+            }
+            case nari::ModuleOrigin::Archive: {
+                STATIC_INTERNAL_TABLE(archive, INTERNAL_BUILTIN_ARCHIVE_LIST);
+                return archive;
+            }
+            case nari::ModuleOrigin::Serialization: {
+                STATIC_INTERNAL_TABLE(serialization, INTERNAL_BUILTIN_SERIALIZATION_LIST);
+                return serialization;
+            }
+            case nari::ModuleOrigin::Regex: {
+                STATIC_INTERNAL_TABLE(regex, INTERNAL_BUILTIN_REGEX_LIST);
+                return regex;
+            }
+            case nari::ModuleOrigin::None:
+                break;
+        }
+        return empty;
+#undef STATIC_INTERNAL_TABLE
+#undef INTERNAL_BUILTIN_ID_ENTRY
+    }
+
     bool is_builtin_name(const std::string &name) const {
-        return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) || get_extension_table().count(name);
+        return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) ||
+               get_internal_builtin_table().count(name) || get_extension_table().count(name);
     }
 
     // call_builtin: raw pointer + count, zero heap allocation.
@@ -460,6 +607,13 @@ class ScriptRuntime {
         auto it2 = methods_tbl.find(name);
         if (it2 != methods_tbl.end()) {
             return (this->*(it2->second))(argv, argc, callExpr);
+        }
+
+        // Host-side dispatch only
+        auto &internal_tbl = get_internal_builtin_table();
+        auto it4 = internal_tbl.find(name);
+        if (it4 != internal_tbl.end()) {
+            return (this->*(it4->second))(argv, argc, callExpr);
         }
 
         // Fall through to extension builtins (platform/hardware modules).

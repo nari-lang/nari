@@ -74,12 +74,14 @@ FIFO cancellation, bytecode validation, and FFI binding generation.
   and an implementation in one of `src/builtins/*.cpp`. Stdlib-only wrappers
   belong in the corresponding `src/stdlib/std/<module>.nari` module. Use
   `src/stdlib/std/prelude.nari` for definitions available without an import.
+  Bindings that only a stdlib wrapper (or the prelude) should call go in the
+  matching `INTERNAL_BUILTIN_<MODULE>_LIST` instead: they get no global name,
+  and the compiler only resolves them (to `OP_LOAD_BUILTIN`) while compiling
+  that embedded module.
 - **Errors:** C++ exceptions are disabled. `runtime_fatal(...)` reports a fatal
-  runtime error and latches the runtime error flag; callers must propagate the
-  failure immediately. Expected, recoverable failures should use `Result` or
-  `Option`. Script tests use `panic(...)` for failed assertions.
-- **No silent correctness bugs.** When in doubt about a primitive's behavior,
-  verify by reading the implementation rather than guessing.
+  runtime error and latches the runtime error flag. Callers must propagate the
+  failure immediately. Recoverable failures should use `Result` or `Option`.
+  Script tests use `panic(...)` for failed assertions.
 
 ## Tests
 

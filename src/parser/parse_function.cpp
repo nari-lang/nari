@@ -83,6 +83,7 @@ FunctionPtr Parser::parse_function() {
     fn->line = nameTok.line;
     fn->col = nameTok.col;
     fn->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
+    fn->origin_module = current_origin_module;
     if (!parse_parameter_list(fn->params, "function params start '('", "function params end ')'")) {
         return {};
     }

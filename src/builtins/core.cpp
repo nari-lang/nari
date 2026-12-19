@@ -26,10 +26,16 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
 
     auto parse_src = [&](bool wrap, std::vector<Parser::ParseError> &errors) -> FuncList {
         Parser::set_source_filename("<eval>");
+        // Eval'd code is user code: it must never resolve module-scoped
+        // internal builtins itself (std/* imports inside it still get their
+        // own origin via the import path).
+        const nari::ModuleOrigin saved_origin = Parser::get_source_origin_module();
+        Parser::set_source_origin_module(nari::ModuleOrigin::None);
 
         Parser::ParseResult result =
             Parser::parse_program_recovering(wrap ? "func " + wrapper_name + "() {\nreturn (" + src + ");\n}\n" : src, false);
 
+        Parser::set_source_origin_module(saved_origin);
         Parser::set_source_filename(saved_filename);
         if (!result.ok()) {
             errors = std::move(result.errors);

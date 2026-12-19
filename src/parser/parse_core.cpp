@@ -8,6 +8,8 @@
 #include "parser/parser.h"
 #include "stdio_utils.h"
 
+#include <optional>
+
 namespace Parser {
 
 std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
@@ -235,6 +237,12 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
 
             std::string prev_file = current_filename;
             set_source_filename(inc_path);
+
+            // Embedded stdlib source is the only input allowed to name module-scoped internal builtins
+            std::optional<OriginModuleGuard> origin_guard;
+            if (is_std_virtual_path(inc_path)) {
+                origin_guard.emplace(nari::module_origin_for_std_name(inc_path.substr(6)));
+            }
 
             if (recover_mode) {
                 auto included = parse_program_recovering(included_src, false);
@@ -621,6 +629,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         auto top_fn = std::make_unique<nari::Function>();
         top_fn->name = per_module_name;
         top_fn->strict_mode = this->strict_mode;
+        top_fn->origin_module = current_origin_module;
 
         // attach location info if possible
         if (!top_block->stmts.empty()) {
@@ -640,6 +649,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
             // per-module top functions discovered in this module's function list.
             auto agg_fn = std::make_unique<nari::Function>();
             agg_fn->name = std::string("__top_level__");
+            agg_fn->origin_module = current_origin_module;
             auto aggregate_block = std::make_unique<nari::BlockStmt>();
 
             for (const auto &func_ptr : functions) {

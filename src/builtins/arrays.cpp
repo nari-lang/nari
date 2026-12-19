@@ -10,7 +10,6 @@ Value ScriptRuntime::builtin_push(Value *argvals, size_t argc, const nari::CallE
         return Value::none();
     }
     if (argc >= 2 && argvals[0].is_array()) {
-        // push mutates the array, so we need to cast away const
         auto &arr_ptr = argvals[0].get_array();
         arr_ptr.push_back(argvals[1]);
     }

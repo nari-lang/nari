@@ -56,6 +56,7 @@ struct CompilerContext {
     std::set<std::string> const_captures;
     std::set<std::string> lexical_bindings;
     uint16_t local_count;
+    ModuleOrigin origin_module = ModuleOrigin::None;
 
     CompilerContext(FunctionMeta *f, Chunk *c) : function(f), chunk(c), local_count(0) {
     }
@@ -297,6 +298,7 @@ class Compiler {
     void collect_bindings(const Stmt *stmt, std::set<std::string> &bindings);
     bool is_const_binding(const std::string &name) const;
     void emit_const_assignment_error(const std::string &name);
+    std::string callee_label_for(const Expr *expr);
 
   public:
     Compiler() : chunk(nullptr), ctx(nullptr), parent_ctx(nullptr), is_main_scope(false) {
@@ -305,6 +307,17 @@ class Compiler {
     Chunk *compile(const FuncList &functions);
     AppendedCode compile_append(Chunk *existing, const FuncList &functions, const std::string &entry_name);
 };
+
+std::string Compiler::callee_label_for(const Expr *expr) {
+    if (ctx && ctx->origin_module != ModuleOrigin::None && expr != nullptr && expr->kind == ExprKind::Ident) {
+        const auto *ident = static_cast<const IdentExpr *>(expr);
+        if (ctx->resolve_local(ident->name) == 0xFFFF && !ctx->capture_map.count(ident->name) &&
+            ScriptRuntime::lookup_internal_builtin_id(ctx->origin_module, ident->name) != 0) {
+            return "";
+        }
+    }
+    return callee_label(expr);
+}
 
 void Compiler::emit_js_truthy() {
     ctx->emit_op(OpCode::OP_DUP);
@@ -652,6 +665,14 @@ void Compiler::compile_expr(const Expr *expr) {
         if (cap_it != ctx->capture_map.end()) {
             ctx->emit_op_short(OpCode::OP_LOAD_CAPTURE, cap_it->second);
             return;
+        }
+        // Module-scoped internal builtin, only resolvable while compiling the embedded stdlib module that owns it
+        if (ctx->origin_module != ModuleOrigin::None) {
+            uint16_t builtin_id = ScriptRuntime::lookup_internal_builtin_id(ctx->origin_module, var->name);
+            if (builtin_id != 0) {
+                ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, builtin_id);
+                return;
+            }
         }
         if (Parser::get_registered_type(var->name) || Parser::is_registered_class(var->name)) {
             // registered type names resolve at compile time to a string constant
@@ -1127,7 +1148,7 @@ void Compiler::compile_expr(const Expr *expr) {
                     }
                 }
             }
-            uint32_t label_idx = chunk->add_string(callee_label(call->callee.get()));
+            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
             ctx->emit_op_short(OpCode::OP_CALL_SPREAD, static_cast<uint16_t>(label_idx));
             return;
         }
@@ -1162,7 +1183,7 @@ void Compiler::compile_expr(const Expr *expr) {
             for (const auto &arg : call->args) {
                 compile_expr(arg.get());
             }
-            uint32_t label_idx = chunk->add_string(callee_label(call->callee.get()));
+            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
             ctx->emit_op_byte(OpCode::OP_CALL, static_cast<uint8_t>(call->args.size()));
             ctx->emit_short(static_cast<uint16_t>(label_idx));
             size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
@@ -1172,7 +1193,7 @@ void Compiler::compile_expr(const Expr *expr) {
             for (const auto &arg : call->args) {
                 compile_expr(arg.get());
             }
-            uint32_t label_idx = chunk->add_string(callee_label(call->callee.get()));
+            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
             ctx->emit_op_byte(OpCode::OP_CALL, static_cast<uint8_t>(call->args.size()));
             ctx->emit_short(static_cast<uint16_t>(label_idx));
         }
@@ -1191,6 +1212,7 @@ void Compiler::compile_expr(const Expr *expr) {
 
         // collect identifiers used in the body to detect captures
         CompilerContext lambda_ctx(&meta, chunk);
+        lambda_ctx.origin_module = func_expr->origin_module;
         CompilerContext *saved = ctx;
         CompilerContext *saved_parent = parent_ctx;
         parent_ctx = saved;
@@ -1609,6 +1631,7 @@ void Compiler::compile_expr(const Expr *expr) {
         meta.is_lambda = true;
 
         CompilerContext spawn_ctx(&meta, chunk);
+        spawn_ctx.origin_module = ctx ? ctx->origin_module : ModuleOrigin::None;
         CompilerContext *saved = ctx;
         CompilerContext *saved_parent = parent_ctx;
         parent_ctx = saved;
@@ -2283,6 +2306,7 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     constexpr bool is_plain_function = std::is_same<FnLike, Function>::value;
 
     CompilerContext context(&meta, chunk);
+    context.origin_module = func->origin_module;
     CompilerContext *saved_ctx = ctx;
     ctx = &context;
 
@@ -2465,6 +2489,7 @@ bool Compiler::compile_classes() {
             meta.source_file = cd->filename;
 
             CompilerContext context(&meta, chunk);
+            context.origin_module = cd->origin_module;
             CompilerContext *saved_ctx = ctx;
             ctx = &context;
             if (cd->line > 0) {
@@ -2531,6 +2556,7 @@ bool Compiler::compile_classes() {
             meta.source_file = cd->filename;
 
             CompilerContext context(&meta, chunk);
+            context.origin_module = cd->origin_module;
             CompilerContext *saved_ctx = ctx;
             ctx = &context;
             if (cd->line > 0) {
@@ -2769,6 +2795,9 @@ Chunk *Compiler::compile(const FuncList &functions) {
                 return nullptr;
             }
             ctx->emit_op_short(OpCode::OP_MODULE_ENTRY, static_cast<uint16_t>(module_name_idx));
+            // top level statements of every module get folded into <main>,
+            // so this gate is here to let only the correct internal module call internal methods
+            context.origin_module = body->origin_module;
             compile_stmt(body->body.get());
         }
     }
@@ -2946,6 +2975,7 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                     break;
 
                 // 2-byte operands that don't need remapping
+                case OpCode::OP_LOAD_BUILTIN:
                 case OpCode::OP_LOAD_CONST:
                 case OpCode::OP_LOAD_VAR:
                 case OpCode::OP_STORE_VAR:

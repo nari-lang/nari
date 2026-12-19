@@ -119,11 +119,11 @@ namespace bytecode {
     /* so new opcodes go at the end or every existing compiled artifact breaks.   */                                                       \
     X(JS_SET_PROP_STATIC, 2, false)                                                                                                        \
     X(JS_POSTINC, 2, false)                                                                                                                \
-    /* CLOSE_UPVALUES <first_slot>: drop this frame's open upvalue cells for locals   */                                                   \
-    /* at or above first_slot */                                                                                                           \
     X(CLOSE_UPVALUES, 2, false)                                                                                                            \
     /* Marker for a source module whose statements are folded into <main>. */                                                              \
-    X(MODULE_ENTRY, 2, false)
+    X(MODULE_ENTRY, 2, false)                                                                                                              \
+    /* LOAD_BUILTIN <InternalBuiltin id>: push a module-scoped internal builtin value. */                                                  \
+    X(LOAD_BUILTIN, 2, false)
 
 enum class OpCode : uint8_t {
 #define X(name, operands, variable) OP_##name,
@@ -1055,6 +1055,9 @@ class VM {
   public:
     // these need to be accessible from JIT helpers
     ValuesList builtins;
+    // InternalBuiltin id -> builtin function value.
+    // Deliberately separate from `builtins`, nothing here is reachable by name from script code.
+    std::vector<Value> internal_builtins;
     std::unordered_map<std::string, uint32_t> func_indices;
     std::unique_ptr<ScriptRuntime> runtime;
 
@@ -1114,6 +1117,8 @@ class VM {
     // access globals, mainly used for builtins
     void set_global(const std::string &name, const Value &val);
     const Value &get_global(const std::string &name);
+    // the cached function value for a module-scoped internal builtin id
+    const Value &get_internal_builtin(uint16_t id);
 
     // builtin registration
     void register_builtin(const std::string &name);

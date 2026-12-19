@@ -101,6 +101,9 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                     op == OpCode::OP_JUMP_IF_NONE) {
                     int16_t sval = static_cast<int16_t>(val);
                     printf("%-16s %+d (-> %04zu)\n", opcode_name(op), sval, ip + sval);
+                } else if (op == OpCode::OP_LOAD_BUILTIN) {
+                    const char *bname = ScriptRuntime::internal_builtin_name(static_cast<uint16_t>(val));
+                    printf("%-16s #%u (%s)\n", opcode_name(op), val, bname ? bname : "???");
                 } else if (op == OpCode::OP_LOAD_GLOBAL || op == OpCode::OP_STORE_GLOBAL || op == OpCode::OP_MODULE_ENTRY ||
                            op == OpCode::OP_STR_APPEND_GLOBAL) {
                     printf("%-16s #%u", opcode_name(op), val);

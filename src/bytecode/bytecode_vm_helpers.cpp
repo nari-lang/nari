@@ -329,6 +329,14 @@ const Value &VM::get_global(const std::string &name) {
     return none_val;
 }
 
+const Value &VM::get_internal_builtin(uint16_t id) {
+    static const Value none_val;
+    if (id < internal_builtins.size()) {
+        return internal_builtins[id];
+    }
+    return none_val;
+}
+
 void VM::rebuild_global_cache() {
     if (!chunk) {
         return;
@@ -646,6 +654,13 @@ void VM::register_all_builtins() {
     BUILTIN_FUNCTIONS(REGISTER_BUILTIN)
     METHOD_ONLY_BUILTINS(REGISTER_BUILTIN)
 #undef REGISTER_BUILTIN
+    // Module-scoped internal builtins
+    internal_builtins.assign(static_cast<size_t>(InternalBuiltin::Count), Value{});
+    for (uint16_t id = 1; id < static_cast<uint16_t>(InternalBuiltin::Count); id++) {
+        if (ScriptRuntime::internal_builtin_fn(id)) {
+            internal_builtins[id] = ScriptRuntime::make_internal_function(id);
+        }
+    }
     // also register any extension builtins added via ScriptRuntime::register_extension()
     for (auto &[name, _] : ScriptRuntime::get_extension_table()) {
         register_builtin(name);

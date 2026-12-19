@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core_types.h"
+#include "module_origin.h"
 #include <map>
 #include <memory>
 #include <string>
@@ -38,6 +39,10 @@ struct ParseResult {
 
 // sets the source filename used by the lexer/parser for diagnostics.
 void set_source_filename(const std::string &filename);
+
+// sets the embedded-stdlib origin stamped on functions parsed next.
+void set_source_origin_module(nari::ModuleOrigin origin);
+nari::ModuleOrigin get_source_origin_module();
 void push_error_context(const std::string &ctx);
 void pop_error_context();
 

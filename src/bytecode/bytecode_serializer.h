@@ -69,7 +69,7 @@ Class table (present when header flags bit 0 is set):
 */
 
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
-static constexpr uint16_t FORMAT_VERSION = 13;
+static constexpr uint16_t FORMAT_VERSION = 14;
 
 class BytecodeSerializer {
   public:

@@ -367,7 +367,9 @@ static bool compile_and_run(
 
     // parse the stdlib (no top-level aggregator since it registers its own funcs)
     Parser::set_source_filename("<stdlib>");
+    Parser::set_source_origin_module(nari::ModuleOrigin::Prelude);
     FuncList stdlib_funcs = Parser::parse_program_from_source(stdlib_src, false);
+    Parser::set_source_origin_module(nari::ModuleOrigin::None);
 
     // Parse user code with the error-recovering parser for nicer diagnostics.
     Parser::set_source_filename("<repl>");

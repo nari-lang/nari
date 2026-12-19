@@ -1,24 +1,14 @@
 #pragma once
 
-// conditional builtin lists based on feature availability
-#ifndef DISABLE_HTTP
-#define BUILTIN_HTTP_LIST(X)                                                                                                               \
-    X("__net_createServer", builtin_net_createServer)                                                                                      \
-    X("__net_conn_read", builtin_net_conn_read)                                                                                            \
-    X("__net_conn_write", builtin_net_conn_write)                                                                                          \
-    X("__net_conn_close", builtin_net_conn_close)                                                                                          \
-    X("__net_connect", builtin_net_connect)                                                                                                \
-    X("__net_listen", builtin_net_listen)                                                                                                  \
-    X("__net_accept", builtin_net_accept)                                                                                                  \
-    X("__net_server_close", builtin_net_server_close)                                                                                      \
-    X("__udp_bind", builtin_udp_bind)                                                                                                      \
-    X("__udp_send", builtin_udp_send)                                                                                                      \
-    X("__udp_recv", builtin_udp_recv)                                                                                                      \
-    X("__udp_close", builtin_udp_close)                                                                                                    \
-    X("__http_fetch", builtin_http_fetch)
-#else
-#define BUILTIN_HTTP_LIST(X)
-#endif
+#include <cstdint>
+
+// Builtin visibility tiers:
+//
+//  - BUILTIN_FUNCTIONS: public globals, visible to every script by name.
+//  - METHOD_ONLY_BUILTINS: resolved through member-call syntax only.
+//  - INTERNAL_BUILTIN_*_LIST: module-scoped bindings.
+//      These have no global name, only code parsed from the owning embedded
+//      stdlib module
 
 #ifndef NARI_ESP_IDF
 #define BUILTIN_READLINE_LIST(X)                                                                                                           \
@@ -49,17 +39,13 @@
 #define BUILTIN_FFI_LIST(X)
 #endif
 
+// Compiler/runtime helpers for module imports. The archive bindings
+// themselves are internal to std/archive (INTERNAL_BUILTIN_ARCHIVE_LIST).
 #define BUILTIN_ARCHIVE_MODULE_LIST(X)                                                                                                     \
-    X("__archive_list", builtin_archive_list)                                                                                              \
-    X("__archive_extract", builtin_archive_extract)                                                                                        \
-    X("__archive_create", builtin_archive_create)                                                                                          \
     X("__module_import_namespace", builtin_module_import_namespace)                                                                        \
     X("__module_import_named", builtin_module_import_named)
 
-#define BUILTIN_REGEX_LIST(X) X("__regex_new", builtin_regex_new)
-
 #define BUILTIN_FUNCTIONS(X)                                                                                                               \
-    X("__process_exec", builtin_process_exec)                                                                                              \
     X("eval", builtin_eval)                                                                                                                \
     X("print", builtin_print)                                                                                                              \
     X("__write_stdout", builtin_write_stdout)                                                                                              \
@@ -68,46 +54,9 @@
     X("__nari_catch", builtin_nari_catch)                                                                                                  \
     X("__nari_invoke_with_this", builtin_nari_invoke_with_this)                                                                            \
     X("set_timeout", builtin_setTimeout)                                                                                                   \
-    X("__math_floor", builtin_math_floor)                                                                                                  \
-    X("__math_ceil", builtin_math_ceil)                                                                                                    \
-    X("__math_sqrt", builtin_math_sqrt)                                                                                                    \
-    X("__math_rand", builtin_math_rand)                                                                                                    \
-    X("__math_sin", builtin_math_sin)                                                                                                      \
-    X("__math_cos", builtin_math_cos)                                                                                                      \
-    X("__math_tan", builtin_math_tan)                                                                                                      \
-    X("__math_log", builtin_math_log)                                                                                                      \
-    X("__math_exp", builtin_math_exp)                                                                                                      \
-    X("__math_atan", builtin_math_atan)                                                                                                    \
-    X("__math_atan2", builtin_math_atan2)                                                                                                  \
-    X("__fs_readFile", builtin_fs_readFile)                                                                                                \
-    X("__fs_readFileBytes", builtin_fs_readFileBytes)                                                                                      \
-    X("__fs_writeFile", builtin_fs_writeFile)                                                                                              \
-    X("__fs_appendFile", builtin_fs_appendFile)                                                                                            \
-    X("__fs_fileExists", builtin_fs_fileExists)                                                                                            \
-    X("__fs_isDirectory", builtin_fs_isDirectory)                                                                                          \
-    X("__fs_isSymlink", builtin_fs_isSymlink)                                                                                              \
-    X("__fs_rename", builtin_fs_rename)                                                                                                    \
-    X("__fs_mkdirAll", builtin_fs_mkdirAll)                                                                                                \
-    X("__fs_deleteFile", builtin_fs_deleteFile)                                                                                            \
-    X("__fs_listDir", builtin_fs_listDir)                                                                                                  \
-    X("__platform_arch", builtin_platform_arch)                                                                                            \
-    X("__platform_os", builtin_platform_os)                                                                                                \
-    X("__platform_endianness", builtin_platform_endianness)                                                                                \
-    X("__platform_jit", builtin_platform_jit)                                                                                              \
-    X("__platform_hostname", builtin_platform_hostname)                                                                                    \
-    X("__platform_getenv", builtin_platform_getenv)                                                                                        \
-    X("__platform_environ", builtin_platform_environ)                                                                                      \
-    X("__platform_cwd", builtin_platform_cwd)                                                                                              \
-    X("__platform_isatty", builtin_platform_isatty)                                                                                        \
-    X("__stdlib_version", builtin_stdlib_version)                                                                                          \
-    X("__process_exit", builtin_process_exit)                                                                                              \
-    X("__process_argc", builtin_process_argc)                                                                                              \
-    X("__process_argv", builtin_process_argv)                                                                                              \
     X("set_interval", builtin_setInterval)                                                                                                 \
     X("clear_interval", builtin_clearInterval)                                                                                             \
     BUILTIN_READLINE_LIST(X)                                                                                                               \
-    BUILTIN_HTTP_LIST(X)                                                                                                                   \
-    X("__yield", builtin_yield)                                                                                                            \
     X("__shutdown_requested", builtin_shutdown_requested)                                                                                  \
     X("typeof", builtin_typeof)                                                                                                            \
     X("__js_to_number", builtin_js_toNumber)                                                                                               \
@@ -141,25 +90,8 @@
     X("random", builtin_random)                                                                                                            \
     X("range", builtin_range)                                                                                                              \
     X("contains", builtin_contains)                                                                                                        \
-    X("__json_parse", builtin_json_parse)                                                                                                  \
-    X("__json_stringify", builtin_json_stringify)                                                                                          \
-    X("__hash_sha1", builtin_hash_sha1)                                                                                                    \
-    X("__hash_sha256", builtin_hash_sha256)                                                                                                \
-    X("__hash_sha256_file", builtin_hash_sha256_file)                                                                                      \
-    BUILTIN_ARCHIVE_MODULE_LIST(X)                                                                                                         \
     X("from_char_code", builtin_from_char_code)                                                                                            \
-    X("__hex_encode", builtin_hex_encode)                                                                                                  \
-    X("__hex_decode", builtin_hex_decode)                                                                                                  \
-    X("__base64_encode", builtin_base64_encode)                                                                                            \
-    X("__base64_decode", builtin_base64_decode)                                                                                            \
-    BUILTIN_REGEX_LIST(X)                                                                                                                  \
-    X("__time_now_ms", builtin_time_now_ms)                                                                                                \
-    X("__time_components", builtin_time_components)                                                                                        \
-    X("__time_from_components", builtin_time_from_components)                                                                              \
-    X("__time_format", builtin_time_format)                                                                                                \
-    X("__time_parse_iso", builtin_time_parse_iso)                                                                                          \
-    X("__url_encode", builtin_url_encode)                                                                                                  \
-    X("__url_decode", builtin_url_decode)
+    BUILTIN_ARCHIVE_MODULE_LIST(X)
 
 // methods that are only accessible via type.method() syntax
 #define string_methods(X)                                                                                                                  \
@@ -227,3 +159,129 @@
 
 // combined method table
 #define METHOD_ONLY_BUILTINS(X) string_methods(X) array_methods(X) object_methods(X) regex_methods(X) bytes_methods(X) universal_methods(X)
+
+// Module scoped internal bindings.
+
+#define INTERNAL_BUILTIN_COMMON_LIST(X)                                                                                                    \
+    X("__math_floor", builtin_math_floor)                                                                                                  \
+    X("__math_ceil", builtin_math_ceil)                                                                                                    \
+    X("__math_sqrt", builtin_math_sqrt)                                                                                                    \
+    X("__math_rand", builtin_math_rand)                                                                                                    \
+    X("__math_sin", builtin_math_sin)                                                                                                      \
+    X("__math_cos", builtin_math_cos)                                                                                                      \
+    X("__math_tan", builtin_math_tan)                                                                                                      \
+    X("__math_log", builtin_math_log)                                                                                                      \
+    X("__math_exp", builtin_math_exp)                                                                                                      \
+    X("__math_atan", builtin_math_atan)                                                                                                    \
+    X("__math_atan2", builtin_math_atan2)                                                                                                  \
+    X("__platform_arch", builtin_platform_arch)                                                                                            \
+    X("__platform_os", builtin_platform_os)                                                                                                \
+    X("__platform_endianness", builtin_platform_endianness)                                                                                \
+    X("__platform_jit", builtin_platform_jit)                                                                                              \
+    X("__platform_hostname", builtin_platform_hostname)                                                                                    \
+    X("__platform_getenv", builtin_platform_getenv)                                                                                        \
+    X("__platform_environ", builtin_platform_environ)                                                                                      \
+    X("__platform_cwd", builtin_platform_cwd)                                                                                              \
+    X("__platform_isatty", builtin_platform_isatty)
+
+#define INTERNAL_BUILTIN_PRELUDE_LIST(X)                                                                                                   \
+    X("__stdlib_version", builtin_stdlib_version)                                                                                          \
+    X("__yield", builtin_yield)
+
+#define INTERNAL_BUILTIN_FS_LIST(X)                                                                                                        \
+    X("__fs_readFile", builtin_fs_readFile)                                                                                                \
+    X("__fs_readFileBytes", builtin_fs_readFileBytes)                                                                                      \
+    X("__fs_writeFile", builtin_fs_writeFile)                                                                                              \
+    X("__fs_appendFile", builtin_fs_appendFile)                                                                                            \
+    X("__fs_fileExists", builtin_fs_fileExists)                                                                                            \
+    X("__fs_isDirectory", builtin_fs_isDirectory)                                                                                          \
+    X("__fs_isSymlink", builtin_fs_isSymlink)                                                                                              \
+    X("__fs_rename", builtin_fs_rename)                                                                                                    \
+    X("__fs_mkdirAll", builtin_fs_mkdirAll)                                                                                                \
+    X("__fs_deleteFile", builtin_fs_deleteFile)                                                                                            \
+    X("__fs_listDir", builtin_fs_listDir)
+
+#define INTERNAL_BUILTIN_PROCESS_LIST(X)                                                                                                   \
+    X("__process_exec", builtin_process_exec)                                                                                              \
+    X("__process_exit", builtin_process_exit)                                                                                              \
+    X("__process_argc", builtin_process_argc)                                                                                              \
+    X("__process_argv", builtin_process_argv)
+
+#define INTERNAL_BUILTIN_DATE_LIST(X)                                                                                                      \
+    X("__time_now_ms", builtin_time_now_ms)                                                                                                \
+    X("__time_components", builtin_time_components)                                                                                        \
+    X("__time_from_components", builtin_time_from_components)                                                                              \
+    X("__time_format", builtin_time_format)                                                                                                \
+    X("__time_parse_iso", builtin_time_parse_iso)
+
+#define INTERNAL_BUILTIN_HASH_LIST(X)                                                                                                      \
+    X("__hash_sha1", builtin_hash_sha1)                                                                                                    \
+    X("__hash_sha256", builtin_hash_sha256)                                                                                                \
+    X("__hash_sha256_file", builtin_hash_sha256_file)
+
+#define INTERNAL_BUILTIN_ENCODING_LIST(X)                                                                                                  \
+    X("__hex_encode", builtin_hex_encode)                                                                                                  \
+    X("__hex_decode", builtin_hex_decode)                                                                                                  \
+    X("__base64_encode", builtin_base64_encode)                                                                                            \
+    X("__base64_decode", builtin_base64_decode)
+
+#define INTERNAL_BUILTIN_URL_LIST(X)                                                                                                       \
+    X("__url_encode", builtin_url_encode)                                                                                                  \
+    X("__url_decode", builtin_url_decode)
+
+#define INTERNAL_BUILTIN_ARCHIVE_LIST(X)                                                                                                   \
+    X("__archive_list", builtin_archive_list)                                                                                              \
+    X("__archive_extract", builtin_archive_extract)                                                                                        \
+    X("__archive_create", builtin_archive_create)
+
+#define INTERNAL_BUILTIN_SERIALIZATION_LIST(X)                                                                                             \
+    X("__json_parse", builtin_json_parse)                                                                                                  \
+    X("__json_stringify", builtin_json_stringify)
+
+#define INTERNAL_BUILTIN_REGEX_LIST(X) X("__regex_new", builtin_regex_new)
+
+#ifndef DISABLE_HTTP
+#define INTERNAL_BUILTIN_NET_LIST(X)                                                                                                       \
+    X("__net_createServer", builtin_net_createServer)                                                                                      \
+    X("__net_conn_read", builtin_net_conn_read)                                                                                            \
+    X("__net_conn_write", builtin_net_conn_write)                                                                                          \
+    X("__net_conn_close", builtin_net_conn_close)                                                                                          \
+    X("__net_connect", builtin_net_connect)                                                                                                \
+    X("__net_listen", builtin_net_listen)                                                                                                  \
+    X("__net_accept", builtin_net_accept)                                                                                                  \
+    X("__net_server_close", builtin_net_server_close)                                                                                      \
+    X("__udp_bind", builtin_udp_bind)                                                                                                      \
+    X("__udp_send", builtin_udp_send)                                                                                                      \
+    X("__udp_recv", builtin_udp_recv)                                                                                                      \
+    X("__udp_close", builtin_udp_close)
+
+#define INTERNAL_BUILTIN_HTTP_LIST(X) X("__http_fetch", builtin_http_fetch)
+#else
+#define INTERNAL_BUILTIN_NET_LIST(X)
+#define INTERNAL_BUILTIN_HTTP_LIST(X)
+#endif
+
+#define INTERNAL_BUILTIN_ALL_LISTS(X)                                                                                                      \
+    INTERNAL_BUILTIN_COMMON_LIST(X)                                                                                                        \
+    INTERNAL_BUILTIN_PRELUDE_LIST(X)                                                                                                       \
+    INTERNAL_BUILTIN_FS_LIST(X)                                                                                                            \
+    INTERNAL_BUILTIN_PROCESS_LIST(X)                                                                                                       \
+    INTERNAL_BUILTIN_DATE_LIST(X)                                                                                                          \
+    INTERNAL_BUILTIN_HASH_LIST(X)                                                                                                          \
+    INTERNAL_BUILTIN_ENCODING_LIST(X)                                                                                                      \
+    INTERNAL_BUILTIN_URL_LIST(X)                                                                                                           \
+    INTERNAL_BUILTIN_ARCHIVE_LIST(X)                                                                                                       \
+    INTERNAL_BUILTIN_SERIALIZATION_LIST(X)                                                                                                 \
+    INTERNAL_BUILTIN_REGEX_LIST(X)                                                                                                         \
+    INTERNAL_BUILTIN_NET_LIST(X)                                                                                                           \
+    INTERNAL_BUILTIN_HTTP_LIST(X)
+
+// Stable ids serialized into OP_LOAD_BUILTIN operands.
+// None is "no such binding", which the bytecode compiler checks for
+enum class InternalBuiltin : uint16_t {
+    None = 0,
+#define INTERNAL_BUILTIN_ENUM_ENTRY(bname, method) method,
+    INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_ENUM_ENTRY)
+#undef INTERNAL_BUILTIN_ENUM_ENTRY
+    Count,
+};

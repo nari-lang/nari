@@ -73,6 +73,7 @@ void clear_module_export_registry() {
 
 void reset_parse_session() {
     // Clear everything that accumulates across parse calls so that each independent session starts from a clean state.
+    current_origin_module = nari::ModuleOrigin::None;
     g_visited_files.clear();
     g_last_import_resolution_error.clear();
     g_pending_naric_imports.clear();

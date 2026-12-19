@@ -383,6 +383,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
     class_decl->line = nameTok.line;
     class_decl->col = nameTok.col;
     class_decl->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
+    class_decl->origin_module = current_origin_module;
 
     // parse generic parameters
     parse_generic_arguments(class_decl.get());
@@ -437,6 +438,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
             method.line = methodTok.line;
             method.col = methodTok.col;
             method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
+            method.origin_module = current_origin_module;
             method.is_constructor = true;
 
             if (!parse_parameter_list(method.params, "'(' for constructor parameters", "')' after constructor parameters")) {
@@ -463,6 +465,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
             method.line = methodTok.line;
             method.col = methodTok.col;
             method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
+            method.origin_module = current_origin_module;
 
             if (!parse_parameter_list(method.params, "'(' for method parameters", "')' after method parameters")) {
                 return {};

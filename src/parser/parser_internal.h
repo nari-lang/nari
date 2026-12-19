@@ -27,8 +27,23 @@ extern thread_local int g_naric_import_counter;
 extern thread_local std::unordered_set<std::string> g_visited_files;
 extern thread_local std::string g_last_import_resolution_error;
 
-// Token descriptions + type/enum/class registries (defined in type_registry.cpp).
+// Token descriptions + type/enum/class registries
 extern thread_local std::string current_filename;
+extern thread_local nari::ModuleOrigin current_origin_module;
+
+// stamp `origin` on everything parsed inside the scope, restore after.
+// Used only around parses of embedded stdlib source (std/* imports).
+struct OriginModuleGuard {
+    nari::ModuleOrigin prev;
+    explicit OriginModuleGuard(nari::ModuleOrigin origin) : prev(current_origin_module) {
+        current_origin_module = origin;
+    }
+    ~OriginModuleGuard() {
+        current_origin_module = prev;
+    }
+    OriginModuleGuard(const OriginModuleGuard &) = delete;
+    OriginModuleGuard &operator=(const OriginModuleGuard &) = delete;
+};
 extern thread_local std::vector<std::string> error_contexts;
 extern thread_local std::vector<nari::TypeDeclPtr> type_declarations;
 extern thread_local std::map<std::string, const nari::TypeDecl *> type_registry;

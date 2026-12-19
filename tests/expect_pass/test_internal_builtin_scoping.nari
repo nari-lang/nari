@@ -1,0 +1,60 @@
+// Module-scoped internal builtins must not be reachable from user code by name directly
+import fs from "std/fs";
+
+if (is_function(__fs_readFile)) { 
+    panic("__fs_readFile leaked into user scope");
+}
+if (is_function(__math_sqrt)) { 
+    panic("__math_sqrt leaked into user scope");
+}
+if (is_function(__time_now_ms)) {
+    panic("__time_now_ms leaked into user scope");
+}
+if (is_function(__regex_new)) {
+    panic("__regex_new leaked into user scope");
+}
+if (is_function(__stdlib_version)) {
+    panic("__stdlib_version leaked into user scope");
+}
+if (is_function(__yield)) {
+    panic("__yield leaked into user scope");
+}
+
+let via_eval = eval("__fs_readFile");
+if (is_function(via_eval)) { 
+    panic("__fs_readFile reachable through eval");
+}
+
+func probe() {
+    let hidden = __net_connect;
+    return is_function(hidden);
+}
+if (probe()) { 
+    panic("__net_connect leaked into a user function");
+}
+
+if (Math.sqrt(16) != 4) { 
+    panic("Math.sqrt (internal __math_sqrt) broke");
+}
+
+// A user local with the same name shadows as usual.
+func shadow() {
+    let __fs_readFile = func(x) { 
+        return x + 1;
+    };
+    return __fs_readFile(41);
+}
+if (shadow() != 42) { 
+    panic("local shadowing of an internal name broke");
+}
+
+// the stdlib wrappers that use the internal bindings still work.
+let file = "__internal_scope_test__.txt";
+fs.write_file(file, "hi").await;
+let content = fs.read_file(file).await.unwrap();
+fs.delete_file(file).await;
+if (content != "hi") {
+    panic("fs round-trip through internal bindings broke: " + content);
+}
+
+print("test_internal_builtin_scoping: PASS");

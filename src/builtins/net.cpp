@@ -52,9 +52,9 @@ void ScriptRuntime::queue_server_accept(int64_t id, Value callback) {
         root.add(&conn);
         // Preserve the connection methods exposed by create_server callbacks.
         ObjectObj *obj = conn.get_obj_ptr();
-        obj->set_field("read", Value::make_function("__net_conn_read"));
-        obj->set_field("write", Value::make_function("__net_conn_write"));
-        obj->set_field("close", Value::make_function("__net_conn_close"));
+        obj->set_field("read", make_internal_function(static_cast<uint16_t>(InternalBuiltin::builtin_net_conn_read)));
+        obj->set_field("write", make_internal_function(static_cast<uint16_t>(InternalBuiltin::builtin_net_conn_write)));
+        obj->set_field("close", make_internal_function(static_cast<uint16_t>(InternalBuiltin::builtin_net_conn_close)));
         queue_server_accept(id, callback);
         call_function_value(callback, { conn });
     };

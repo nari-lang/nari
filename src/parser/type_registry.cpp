@@ -22,6 +22,7 @@ std::string token_desc(const Token &tok) {
 
 // every mutable global is thread_local so that two threads can run independent parse sessions at the same time
 thread_local std::string current_filename;
+thread_local nari::ModuleOrigin current_origin_module = nari::ModuleOrigin::None;
 thread_local std::vector<std::string> error_contexts;
 
 thread_local std::vector<nari::TypeDeclPtr> type_declarations;
@@ -195,6 +196,14 @@ void clear_type_registry() {
 
 void set_source_filename(const std::string &file) {
     current_filename = file;
+}
+
+void set_source_origin_module(nari::ModuleOrigin origin) {
+    current_origin_module = origin;
+}
+
+nari::ModuleOrigin get_source_origin_module() {
+    return current_origin_module;
 }
 
 thread_local std::unordered_set<std::string> g_visited_files;

@@ -59,6 +59,7 @@ ExprPtr Parser::parse_function_expression() {
     func_expr->line = funcTok.line;
     func_expr->col = funcTok.col;
     func_expr->filename = funcTok.filename.empty() ? current_filename : funcTok.filename;
+    func_expr->origin_module = current_origin_module;
 
     if (!parse_parameter_list(func_expr->params, "function params start '('", "function params end ')'")) {
         return {};
@@ -115,6 +116,7 @@ ExprPtr Parser::parse_arrow_function_expression() {
     func_expr->line = parenTok.line;
     func_expr->col = parenTok.col;
     func_expr->filename = parenTok.filename.empty() ? current_filename : parenTok.filename;
+    func_expr->origin_module = current_origin_module;
 
     if (!parse_parameter_list(func_expr->params, "arrow function params start '('", "arrow function params end ')'")) {
         return {};
