@@ -1126,12 +1126,13 @@ using LayoutRegistry = std::unordered_map<std::string, ClassLayout>;
 LayoutRegistry &class_layout_registry();
 
 struct ClassInstance : HeapHeader, PooledHeapObject<ClassInstance> {
-    static constexpr size_t kInlineFieldCap = 8;
-    std::string class_name;
+    static constexpr size_t kInlineFieldCap = 6;
+    // place layout and inline fields in the first cache line
     const ClassLayout *layout = nullptr;
+    alignas(8) mutable uint8_t inline_fields_raw[kInlineFieldCap * sizeof(uint64_t)];
+    std::string class_name;
     Array field_values;
     bool inline_fields_active = false;
-    alignas(8) mutable uint8_t inline_fields_raw[kInlineFieldCap * sizeof(uint64_t)];
 
     NARI_ALWAYS_INLINE Value *inline_fields_ptr() const noexcept {
         return reinterpret_cast<Value *>(inline_fields_raw);

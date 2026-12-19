@@ -1826,7 +1826,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
         for (size_t read_pos = 0; read_pos < b.insts.size(); ++read_pos) {
             ValueId id = b.insts[read_pos];
             Inst &read = f.inst(id);
-            if (read.op != Op::LoadIndex || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.operands.size() < 2) {
                 continue;
             }
             const Inst &receiver = f.inst(read.operands[0]);
@@ -2076,7 +2076,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
     for (const Block &b : f.blocks) {
         for (size_t read_pos = 0; read_pos < b.insts.size(); ++read_pos) {
             Inst &read = f.inst(b.insts[read_pos]);
-            if (read.op != Op::LoadIndex || read.proven_inbounds || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.proven_inbounds || read.operands.size() < 2) {
                 continue;
             }
             const Inst &receiver = f.inst(read.operands[0]);

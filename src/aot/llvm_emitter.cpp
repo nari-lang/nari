@@ -2539,6 +2539,7 @@ bool LlvmModuleEmitter::emit_function(
     // detect short bounded loops that can skip shutdown polls
     std::vector<bool> aot_short_loop(f.blocks.size(), false);
     std::vector<int> aot_unroll_loop(f.blocks.size(), 0);
+    std::unordered_set<ValueId> flat2d_inbounds_loads;
     for (const Block &hb : f.blocks) {
         if (hb.short_bounded_loop) {
             aot_short_loop[hb.id] = true;
@@ -2552,12 +2553,14 @@ bool LlvmModuleEmitter::emit_function(
         const Inst &rhs = f.inst(cmp.operands[1]);
         if (lhs.op != Op::LoadSlot) continue;
         int64_t bound = -1;
+        uint32_t f2d_guard_vs = UINT32_MAX;
         if (rhs.op == Op::IConst) {
             bound = rhs.imm_int;
         } else if (rhs.op == Op::LoadSlot) {
             // accept slots assigned only a small constant
             int64_t only_c = -1;
             bool ok_c = true;
+            uint32_t f2d_vs = UINT32_MAX;
             for (const Block &cb : f.blocks) {
                 for (ValueId vid : cb.insts) {
                     const Inst &ci = f.inst(vid);
@@ -2574,12 +2577,22 @@ bool LlvmModuleEmitter::emit_function(
                                 if (only_c == -1 || only_c == 512) { only_c = 512; continue; }
                             }
                             if (f.inst(sv.operands[0]).op == Op::LoadSlot && flat2d_view_map.count(f.inst(sv.operands[0]).imm_u32)) {
-                                int64_t cl = flat2d_infos[flat2d_view_map[f.inst(sv.operands[0]).imm_u32]].degree;
-                                if (only_c == -1 || only_c == cl) { only_c = cl; continue; }
+                                uint32_t vs = f.inst(sv.operands[0]).imm_u32;
+                                int64_t cl = flat2d_infos[flat2d_view_map[vs]].degree;
+                                if (only_c == -1 || only_c == cl) {
+                                    only_c = cl;
+                                    f2d_vs = (f2d_vs == UINT32_MAX || f2d_vs == vs) ? vs : UINT32_MAX - 1;
+                                    continue;
+                                }
                             }
                             if (auto f2lv = flat2d_li_view.find(sv.operands[0]); f2lv != flat2d_li_view.end()) {
-                                int64_t cl = flat2d_infos[flat2d_view_map[f2lv->second]].degree;
-                                if (only_c == -1 || only_c == cl) { only_c = cl; continue; }
+                                uint32_t vs = f2lv->second;
+                                int64_t cl = flat2d_infos[flat2d_view_map[vs]].degree;
+                                if (only_c == -1 || only_c == cl) {
+                                    only_c = cl;
+                                    f2d_vs = (f2d_vs == UINT32_MAX || f2d_vs == vs) ? vs : UINT32_MAX - 1;
+                                    continue;
+                                }
                             }
                         }
                         ok_c = false;
@@ -2589,7 +2602,10 @@ bool LlvmModuleEmitter::emit_function(
                     }
                 }
             }
-            if (ok_c && only_c >= 0) bound = only_c;
+            if (ok_c && only_c >= 0) {
+                bound = only_c;
+                if (f2d_vs < UINT32_MAX - 1 && cmp.op == Op::ICmpLt) f2d_guard_vs = f2d_vs;
+            }
         }
         if (bound < 0 || bound > 4096) continue;
         // require a positive counter increment and no nested loops or general calls
@@ -2670,6 +2686,49 @@ bool LlvmModuleEmitter::emit_function(
                 aot_unroll_loop[hb.id] = 1;
             } else if (bound >= 32 && (bound % 2 == 0) && has_poly_leaf) {
                 aot_unroll_loop[hb.id] = 2;
+            }
+            if (f2d_guard_vs != UINT32_MAX) {
+                bool view_invariant = true;
+                bool iv_nonneg = true;
+                for (const Block &cb : f.blocks) {
+                    const bool in_body = vis[cb.id] || cb.id == hb.id;
+                    for (ValueId cvid : cb.insts) {
+                        const Inst &ci = f.inst(cvid);
+                        if (in_body && (ci.op == Op::StoreSlot || ci.op == Op::StoreImmSlot || ci.op == Op::CopySlot) &&
+                            ci.imm_u32 == f2d_guard_vs) {
+                            view_invariant = false;
+                        }
+                        if (!in_body && ci.imm_u32 == iv_slot) {
+                            if (ci.op == Op::StoreImmSlot && ci.imm_int >= 0) continue;
+                            if (ci.op == Op::StoreSlot && ci.operands.size() == 1) {
+                                const Inst &sv = f.inst(ci.operands[0]);
+                                if (sv.op == Op::IConst && sv.imm_int >= 0) continue;
+                                if (sv.op == Op::Dup && !sv.operands.empty() && f.inst(sv.operands[0]).op == Op::IConst &&
+                                    f.inst(sv.operands[0]).imm_int >= 0) continue;
+                                iv_nonneg = false;
+                            } else if (ci.op == Op::StoreImmSlot || ci.op == Op::CopySlot || ci.op == Op::StoreNSlot ||
+                                       ci.op == Op::StoreBImmSlot || ci.op == Op::StoreCSlot) {
+                                iv_nonneg = false;
+                            }
+                        }
+                    }
+                }
+                if (view_invariant && iv_nonneg) {
+                    for (BlockId bi = 0; bi < static_cast<BlockId>(f.blocks.size()); ++bi) {
+                        if (!vis[bi]) continue;
+                        for (ValueId lvid : f.blocks[bi].insts) {
+                            const Inst &li = f.inst(lvid);
+                            if (li.op == Op::LoadIndex && li.operands.size() == 2) {
+                                const Inst &obj = f.inst(li.operands[0]);
+                                const Inst &idx = f.inst(li.operands[1]);
+                                if (obj.op == Op::LoadSlot && obj.imm_u32 == f2d_guard_vs &&
+                                    idx.op == Op::LoadSlot && idx.imm_u32 == iv_slot) {
+                                    flat2d_inbounds_loads.insert(lvid);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -4918,7 +4977,33 @@ bool LlvmModuleEmitter::emit_function(
                         const uint32_t vs = f.inst(in.operands[0]).imm_u32;
                         const auto &fi = flat2d_infos[flat2d_view_map[vs]];
                         std::string id = std::to_string(fi.adj_slot);
-                        std::string rv = tmp("f2rv"), rok = tmp("f2rok"), idx = as_i64(in.operands[1]);
+                        std::string idx = as_i64(in.operands[1]);
+                        if (flat2d_inbounds_loads.count(vid)) {
+                            std::string rv = tmp("f2rv"), fp = tmp("f2fp"), base = tmp("f2bs"), pos = tmp("f2ps"), ep = tmp("f2ep"), val = tmp("f2vl");
+                            line("  " + rv + " = load i64, ptr %f2v_" + std::to_string(vs));
+                            line("  " + fp + " = load ptr, ptr %f2p_" + id);
+                            line("  " + base + " = mul nuw nsw i64 " + rv + ", " + std::to_string(fi.degree));
+                            line("  " + pos + " = add nuw nsw i64 " + base + ", " + idx);
+                            if (fi.use_i32) {
+                                std::string v32 = tmp("f2v32");
+                                line("  " + ep + " = getelementptr inbounds i32, ptr " + fp + ", i64 " + pos);
+                                line("  " + v32 + " = load i32, ptr " + ep);
+                                line("  " + val + " = sext i32 " + v32 + " to i64");
+                            } else {
+                                line("  " + ep + " = getelementptr inbounds i64, ptr " + fp + ", i64 " + pos);
+                                line("  " + val + " = load i64, ptr " + ep);
+                            }
+                            if (in.type == Ty::Int48) {
+                                vname[vid] = val;
+                            } else {
+                                ua_raw_i64[vid] = val;
+                                std::string bx = tmp("f2bx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + val + ")");
+                                vname[vid] = convert_from_boxed(bx, in.type);
+                            }
+                            break;
+                        }
+                        std::string rv = tmp("f2rv"), rok = tmp("f2rok");
                         std::string jok = tmp("f2jok"), ok = tmp("f2ok");
                         std::string l_hit = "f2lh_" + std::to_string(tmp_id_++);
                         std::string l_oob = "f2lo_" + std::to_string(tmp_id_++);
