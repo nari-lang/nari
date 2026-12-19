@@ -3772,7 +3772,9 @@ bool LlvmModuleEmitter::emit_function(
     };
 
     // Emit each basic block
+    std::unordered_set<BlockId> skip_blocks;
     for (const Block &b : f.blocks) {
+        if (skip_blocks.count(b.id)) continue;
         if (aot_unroll_loop[b.id]) {
             line("latch_b" + std::to_string(b.id) + ":");
             line("  br label %b" + std::to_string(b.id) + ", !llvm.loop " + unroll_loop_md[b.id]);
@@ -7622,6 +7624,142 @@ bool LlvmModuleEmitter::emit_function(
                 const bool t_unroll = term.target0 <= b.id && aot_unroll_loop[term.target0];
                 const bool f_unroll = term.target1 <= b.id && aot_unroll_loop[term.target1];
                 if (!t_has_phi && !f_has_phi && !t_back && !f_back && !t_unroll && !f_unroll) {
+                    // branchless merge diamond for sorted array merges
+                    const BlockId t0 = term.target0, t1 = term.target1;
+                    if (t0 > b.id && t1 > b.id && t0 != t1 &&
+                        f.blocks[t0].preds.size() == 1 && f.blocks[t1].preds.size() == 1 &&
+                        f.blocks[t0].phis.empty() && f.blocks[t1].phis.empty() &&
+                        f.blocks[t0].terminator != InvalidValue && f.blocks[t1].terminator != InvalidValue) {
+                        const Inst &tm0 = f.inst(f.blocks[t0].terminator);
+                        const Inst &tm1 = f.inst(f.blocks[t1].terminator);
+                        if (tm0.op == Op::Jump && tm1.op == Op::Jump && tm0.target0 == tm1.target0 &&
+                            tm0.target0 >= 0 && static_cast<size_t>(tm0.target0) < f.blocks.size() &&
+                            f.blocks[tm0.target0].phis.empty() && tm0.target0 > b.id) {
+                            const Inst &cmp = f.inst(term.operands[0]);
+                            if ((cmp.op == Op::ICmpLe || cmp.op == Op::ICmpLt || cmp.op == Op::ICmpGe || cmp.op == Op::ICmpGt) &&
+                                cmp.operands.size() == 2) {
+                                const Inst &li0 = f.inst(cmp.operands[0]);
+                                const Inst &li1 = f.inst(cmp.operands[1]);
+                                if (li0.op == Op::LoadIndex && li1.op == Op::LoadIndex &&
+                                    li0.operands.size() == 2 && li1.operands.size() == 2 &&
+                                    li0.type == Ty::Int48 && li1.type == Ty::Int48 &&
+                                    f.inst(li0.operands[0]).op == Op::LoadSlot && f.inst(li1.operands[0]).op == Op::LoadSlot &&
+                                    f.inst(li0.operands[0]).imm_u32 == f.inst(li1.operands[0]).imm_u32 &&
+                                    f.inst(li0.operands[1]).op == Op::LoadSlot && f.inst(li1.operands[1]).op == Op::LoadSlot) {
+                                    const uint32_t src_s = f.inst(li0.operands[0]).imm_u32;
+                                    const uint32_t i_s = f.inst(li0.operands[1]).imm_u32;
+                                    const uint32_t j_s = f.inst(li1.operands[1]).imm_u32;
+                                    if (src_s < orig_slots && slot_unboxed_arr[src_s] && !slot_ua_is_boxed[src_s] &&
+                                        i_s != j_s && i_s < orig_slots && j_s < orig_slots &&
+                                        slot_in_alloca[i_s] && slot_in_alloca[j_s] &&
+                                        slot_alloca_ty[i_s] == Ty::Int48 && slot_alloca_ty[j_s] == Ty::Int48) {
+                                        auto match_arm = [&](const Block &ab, uint32_t idx_s, uint32_t &out_dst, uint32_t &out_k) -> bool {
+                                            int stores = 0, incs = 0;
+                                            for (ValueId avid : ab.insts) {
+                                                const Inst &ai = f.inst(avid);
+                                                if (ai.op == Op::LoadSlot || ai.op == Op::Pop || ai.op == Op::IConst) continue;
+                                                if (ai.op == Op::LoadIndex && ai.operands.size() == 2 &&
+                                                    f.inst(ai.operands[0]).op == Op::LoadSlot && f.inst(ai.operands[0]).imm_u32 == src_s &&
+                                                    f.inst(ai.operands[1]).op == Op::LoadSlot && f.inst(ai.operands[1]).imm_u32 == idx_s) continue;
+                                                if (ai.op == Op::StoreIndex && ai.operands.size() == 3 &&
+                                                    f.inst(ai.operands[0]).op == Op::LoadSlot &&
+                                                    f.inst(ai.operands[1]).op == Op::LoadSlot &&
+                                                    f.inst(ai.operands[2]).op == Op::LoadIndex) {
+                                                    const Inst &rli = f.inst(ai.operands[2]);
+                                                    if (f.inst(rli.operands[0]).op == Op::LoadSlot && f.inst(rli.operands[0]).imm_u32 == src_s &&
+                                                        f.inst(rli.operands[1]).op == Op::LoadSlot && f.inst(rli.operands[1]).imm_u32 == idx_s) {
+                                                        out_dst = f.inst(ai.operands[0]).imm_u32;
+                                                        out_k = f.inst(ai.operands[1]).imm_u32;
+                                                        stores++;
+                                                        continue;
+                                                    }
+                                                }
+                                                if (ai.op == Op::IAdd && ai.operands.size() == 2 &&
+                                                    f.inst(ai.operands[0]).op == Op::LoadSlot && f.inst(ai.operands[0]).imm_u32 == idx_s &&
+                                                    f.inst(ai.operands[1]).op == Op::IConst && f.inst(ai.operands[1]).imm_int == 1) continue;
+                                                if (ai.op == Op::StoreSlot && ai.imm_u32 == idx_s && ai.operands.size() == 1 &&
+                                                    f.inst(ai.operands[0]).op == Op::IAdd) {
+                                                    incs++;
+                                                    continue;
+                                                }
+                                                return false;
+                                            }
+                                            return stores == 1 && incs == 1;
+                                        };
+                                        uint32_t d0 = UINT32_MAX, k0 = UINT32_MAX, d1 = UINT32_MAX, k1 = UINT32_MAX;
+                                        if (match_arm(f.blocks[t0], i_s, d0, k0) &&
+                                            match_arm(f.blocks[t1], j_s, d1, k1) &&
+                                            d0 == d1 && k0 == k1 && d0 != src_s &&
+                                            d0 < orig_slots && slot_unboxed_arr[d0] && !slot_ua_is_boxed[d0] &&
+                                            k0 != i_s && k0 != j_s && k0 < orig_slots &&
+                                            slot_in_alloca[k0] && slot_alloca_ty[k0] == Ty::Int48) {
+                                            std::string av = as_i64(cmp.operands[0]);
+                                            std::string bv = as_i64(cmp.operands[1]);
+                                            std::string sv = tmp("mdv");
+                                            std::string iv = tmp("mdi"), jv = tmp("mdj"), iv1 = tmp("mdi1"), jv1 = tmp("mdj1");
+                                            std::string ni = tmp("mdni"), nj = tmp("mdnj"), kv = tmp("mdk");
+                                            line("  " + sv + " = select i1 " + cond + ", i64 " + av + ", i64 " + bv);
+                                            line("  " + iv + " = load i64, ptr %slot_" + std::to_string(i_s));
+                                            line("  " + jv + " = load i64, ptr %slot_" + std::to_string(j_s));
+                                            line("  " + iv1 + " = add nsw i64 " + iv + ", 1");
+                                            line("  " + jv1 + " = add nsw i64 " + jv + ", 1");
+                                            line("  " + ni + " = select i1 " + cond + ", i64 " + iv1 + ", i64 " + iv);
+                                            line("  " + nj + " = select i1 " + cond + ", i64 " + jv + ", i64 " + jv1);
+                                            line("  store i64 " + ni + ", ptr %slot_" + std::to_string(i_s));
+                                            line("  store i64 " + nj + ", ptr %slot_" + std::to_string(j_s));
+                                            line("  " + kv + " = load i64, ptr %slot_" + std::to_string(k0));
+                                            const std::string ds_id = std::to_string(d0);
+                                            const bool is_i32_ua = slot_ua_is_i32[d0];
+                                            std::string dp = tmp("mdp"), dln = tmp("mdl"), dinb = tmp("mdb");
+                                            std::string l_f = "mdf_" + std::to_string(tmp_id_++);
+                                            std::string l_s = "mds_" + std::to_string(tmp_id_++);
+                                            std::string l_d = "mdd_" + std::to_string(tmp_id_++);
+                                            line("  " + dp + " = load ptr, ptr %uap_" + ds_id);
+                                            line("  " + dln + " = load i64, ptr %ual_" + ds_id);
+                                            line("  " + dinb + " = icmp ult i64 " + kv + ", " + dln);
+                                            line("  br i1 " + dinb + ", label %" + l_f + ", label %" + l_s + ", !prof !7");
+                                            line(l_f + ":");
+                                            std::string ep = tmp("mdep");
+                                            if (is_i32_ua) {
+                                                std::string v32 = tmp("mdv32");
+                                                line("  " + v32 + " = trunc i64 " + sv + " to i32");
+                                                line("  " + ep + " = getelementptr inbounds i32, ptr " + dp + ", i64 " + kv);
+                                                line("  store i32 " + v32 + ", ptr " + ep);
+                                            } else {
+                                                line("  " + ep + " = getelementptr inbounds i64, ptr " + dp + ", i64 " + kv);
+                                                line("  store i64 " + sv + ", ptr " + ep);
+                                            }
+                                            line("  br label %" + l_d);
+                                            line(l_s + ":");
+                                            std::string cap = tmp("mdc"), sr = tmp("mdsr"), np = tmp("mdnp"), nl = tmp("mdnl"), nc = tmp("mdnc");
+                                            line("  " + cap + " = load i64, ptr %uac_" + ds_id);
+                                            if (is_i32_ua) {
+                                                std::string v32 = tmp("mdv32");
+                                                line("  " + v32 + " = trunc i64 " + sv + " to i32");
+                                                line("  " + sr + " = call { ptr, i64, i64 } @aot_ua_store_slow32(ptr " + dp + ", ptr %uas_" + ds_id +
+                                                     ", i64 " + dln + ", i64 " + cap + ", i64 " + kv + ", i32 " + v32 + ") #0");
+                                            } else {
+                                                line("  " + sr + " = call { ptr, i64, i64 } @aot_ua_store_slow(ptr " + dp + ", ptr %uas_" + ds_id +
+                                                     ", i64 " + dln + ", i64 " + cap + ", i64 " + kv + ", i64 " + sv + ", i64 -9223372036854775808) #0");
+                                            }
+                                            line("  " + np + " = extractvalue { ptr, i64, i64 } " + sr + ", 0");
+                                            line("  " + nl + " = extractvalue { ptr, i64, i64 } " + sr + ", 1");
+                                            line("  " + nc + " = extractvalue { ptr, i64, i64 } " + sr + ", 2");
+                                            line("  store ptr " + np + ", ptr %uap_" + ds_id);
+                                            line("  store i64 " + nl + ", ptr %ual_" + ds_id);
+                                            line("  store i64 " + nc + ", ptr %uac_" + ds_id);
+                                            line("  br label %" + l_d);
+                                            line(l_d + ":");
+                                            line("  br label %b" + std::to_string(tm0.target0));
+                                            skip_blocks.insert(t0);
+                                            skip_blocks.insert(t1);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     line("  br i1 " + cond + ", label %b" + std::to_string(term.target0) + ", label %b" + std::to_string(term.target1));
                 } else {
                     std::string lt = "bt_" + std::to_string(tmp_id_++);
