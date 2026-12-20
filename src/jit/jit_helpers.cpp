@@ -2526,34 +2526,27 @@ void aot_delegate_prepare(VM *vm, uint64_t delegate_bits) {
     }
 }
 
-uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
+__attribute__((always_inline)) uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
     Value callee = Value::from_raw(callee_bits);
     DelegateData *d = callee.is_delegate() ? callee.get_delegate() : nullptr;
-    if (NARI_LIKELY(d && d->trap_fast_entry[3] != nullptr && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
-        static constexpr size_t kScratchDepth = 4;
-        thread_local uint32_t scratch_depth = 0;
-        thread_local ArrayObj scratch_arrs[kScratchDepth];
-        const bool use_scratch = d->trap_call_no_escape && scratch_depth < kScratchDepth &&
-                                 !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() &&
-                                 !Value::from_raw(a2).is_heap();
-        if (NARI_LIKELY(use_scratch)) {
-            ArrayObj *arr_obj = &scratch_arrs[scratch_depth++];
-            arr_obj->type_tag = ValueTag::Array;
-            if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) arr_obj->v.reserve(3);
-            Value *dst = arr_obj->v.storage_begin;
-            dst[0] = Value::from_raw(a0);
-            dst[1] = Value::from_raw(a1);
-            dst[2] = Value::from_raw(a2);
-            arr_obj->v.storage_end = dst + 3;
-            const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
-            vm->jit_call_depth++;
-            const uint64_t rbits =
-                reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
-            vm->jit_call_depth--;
-            scratch_depth--;
-            if (NARI_UNLIKELY(vm->jit_bail)) return UINT64_MAX;
-            return rbits;
-        }
+    if (NARI_LIKELY(d && d->trap_fast_entry[3] != nullptr && d->trap_call_no_escape &&
+                    !vm->gdb_nari_active && vm->jit_call_depth < 512 &&
+                    !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() &&
+                    !Value::from_raw(a2).is_heap())) {
+        Value buf[3] = { Value::from_raw(a0), Value::from_raw(a1), Value::from_raw(a2) };
+        ArrayObj arr_obj;
+        arr_obj.type_tag = ValueTag::Array;
+        arr_obj.v.storage_begin = buf;
+        arr_obj.v.storage_end = buf + 3;
+        arr_obj.v.storage_capacity = buf + 3;
+        const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(&arr_obj);
+        vm->jit_call_depth++;
+        const uint64_t rbits =
+            reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+        vm->jit_call_depth--;
+        arr_obj.v.reset_empty_without_free();
+        if (NARI_UNLIKELY(vm->jit_bail)) return UINT64_MAX;
+        return rbits;
     }
     return UINT64_MAX;
 }
