@@ -196,9 +196,6 @@ __attribute__((always_inline)) inline void GarbageCollector::track_new_fast(Heap
     allocation_count++;
     total_allocated++;
     estimated_memory_usage += est;
-    if (NARI_UNLIKELY(next > peak_tracked)) {
-        peak_tracked = next;
-    }
     if (NARI_UNLIKELY(next >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
         trigger_collection = true;
     }
@@ -227,10 +224,7 @@ inline void GarbageCollector::track_sized(HeapHeader *p, uint32_t est) noexcept 
     allocation_count++;
     total_allocated++;
     estimated_memory_usage += est;
-    if (NARI_UNLIKELY(tracked_count > peak_tracked)) {
-        peak_tracked = tracked_count;
-    }
-    if (NARI_UNLIKELY(tracked_count >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
+    if (NARI_UNLIKELY(next >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
         trigger_collection = true;
     }
 }

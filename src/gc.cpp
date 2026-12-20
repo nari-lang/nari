@@ -348,6 +348,9 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
         return 0;
     }
     this->total_collections++;
+    if (this->tracked_count > this->peak_tracked) {
+        this->peak_tracked = this->tracked_count;
+    }
     for (const Value *root : roots) {
         if (root) {
             mark_value(*root);
@@ -377,5 +380,6 @@ size_t GarbageCollector::force_collect(const std::vector<const Value *> &roots) 
 
 // TODO?: consolidate these variables into the Stats struct so that we can just directly return that instead of copying
 GarbageCollector::Stats GarbageCollector::get_stats() const {
-    return Stats{tracked_count, allocation_count, total_collections, total_collected, total_allocated, peak_tracked, collection_threshold, enabled};
+    const size_t peak = (tracked_count > peak_tracked) ? tracked_count : peak_tracked;
+    return Stats{tracked_count, allocation_count, total_collections, total_collected, total_allocated, peak, collection_threshold, enabled};
 }
