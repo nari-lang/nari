@@ -122,7 +122,7 @@ func test_builtin_result_surface() {
     assert(ok.unwrap != other.unwrap, "capturing methods must have fresh identity");
     assert(ok.unwrap == ok.unwrap, "repeated method reads must preserve identity");
     assert(keys(ok).length() == 13, "fast Ok keys differ");
-    let reflected = values(other);
+    let reflected = other.values();
     assert(typeof(reflected[6]) == "function", "values() must materialize lazy methods");
 
     let err = JSON.parse("{");

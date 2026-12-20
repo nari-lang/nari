@@ -1,0 +1,36 @@
+// std/platform and std/process are native modules. 
+// Constants are made by C++ at import time, functions wrap internal builtins directly.
+import { arch, os, jit } from "std/platform";
+import platform from "std/platform";
+import proc from "std/process";
+
+if (!is_string(arch) || arch.length() == 0) { 
+    panic("platform.arch bad");
+}
+if (!is_string(os) || os.length() == 0) {
+    panic("platform.os bad");
+}
+if (!is_bool(jit)) {
+    panic("platform.jit bad");
+}
+if (platform.hostname.length() == 0) {
+    panic("platform.hostname bad");
+}
+
+if (!is_number(proc.argc) || proc.argc < 1) {
+    panic("process.argc bad");
+}
+if (!is_array(proc.argv)) {
+    panic("process.argv bad");
+}
+if (!is_function(proc.stdin.read)) {
+    panic("process.stdin.read bad");
+}
+if (!is_function(proc.stdin.read_line)) {
+    panic("process.stdin.read_line bad");
+}
+if (proc.getenv("__NARI_TEST_INVALID__") != "") {
+    panic("process.getenv bad");
+}
+
+print("test_native_platform_process: PASS");

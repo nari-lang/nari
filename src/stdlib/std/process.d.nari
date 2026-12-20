@@ -1,0 +1,10 @@
+// std/process is a native module. This file is declarations for the LSP only.
+export func getenv(var) {}
+export func exec(command) {}
+export func exit(code) {}
+export const argc = 0;
+export const argv = [];
+export const stdin = { 
+    read: func() {},
+    read_line: func() {}
+};

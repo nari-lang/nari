@@ -649,10 +649,9 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
 }
 
 void VM::register_all_builtins() {
-// any new builtin added to BUILTIN_FUNCTIONS or METHOD_ONLY_BUILTINS is automatically available
+    // Public globals only!
 #define REGISTER_BUILTIN(bname, method) register_builtin(bname);
     BUILTIN_FUNCTIONS(REGISTER_BUILTIN)
-    METHOD_ONLY_BUILTINS(REGISTER_BUILTIN)
 #undef REGISTER_BUILTIN
     // Module-scoped internal builtins
     internal_builtins.assign(static_cast<size_t>(InternalBuiltin::Count), Value{});
@@ -665,8 +664,6 @@ void VM::register_all_builtins() {
     for (auto &[name, _] : ScriptRuntime::get_extension_table()) {
         register_builtin(name);
     }
-    // mark push as an inlineable native builtin (kind 1 = array_push)
-    builtins["push"].get_function().jit_native_kind = 1;
 }
 
 Value VM::call_builtin(const std::string &name, Value *argv, size_t argc) {

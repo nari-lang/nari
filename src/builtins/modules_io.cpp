@@ -8,6 +8,26 @@ Value ScriptRuntime::builtin_module_import_namespace(Value *argvals, size_t argc
     }
 
     const std::string module_name = argvals[0].get_string();
+
+    // Native module: build the object here. Constants are made by calling
+    // their builtin once, now.
+    if (module_name.rfind("<std>/", 0) == 0) {
+        const auto &native = native_module_exports(nari::module_origin_for_std_name(module_name.substr(6)));
+        if (!native.empty()) {
+            Value obj = Value::make_object();
+            ObjectObj *o = obj.get_obj_ptr();
+            for (const auto &e : native) {
+                if (e.is_constant) {
+                    BuiltinFn maker = internal_builtin_fn(e.builtin_id);
+                    o->set_field(e.name, maker ? call_builtin_member(maker, nullptr, 0, nullptr) : Value::none());
+                } else {
+                    o->set_field(e.name, make_internal_function(e.builtin_id));
+                }
+            }
+            return obj;
+        }
+    }
+
     const auto &exports = Parser::get_module_exports(module_name);
     Value result_ns = Value::make_object();
     ObjectObj *ns_oobj = result_ns.get_obj_ptr();

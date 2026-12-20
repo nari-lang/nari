@@ -224,20 +224,16 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 const auto &exports = native_module_exports(nari::module_origin_for_std_name(mod_name));
                 if (!exports.empty()) {
                     handled_native = true;
-                    // Native module: no source to parse.
-                    // Register the exports and build the namespace object here.
-                    auto obj_expr = std::make_unique<nari::ObjectLiteralExpr>();
-                    obj_expr->filename = inc_path;
-                    for (const auto &[export_name, id] : exports) {
-                        module_export_registry[inc_path].push_back(ModuleExportBinding{ export_name, export_name });
-                        auto value_expr = std::make_unique<nari::IdentExpr>(export_name);
-                        value_expr->filename = inc_path;
-                        value_expr->internal_builtin_id = id;
-                        obj_expr->entries.push_back({ export_name, std::move(value_expr) });
+                    // Native module: no source to parse. 
+                    // Register the exports, the namespace object is built at runtime.
+                    for (const auto &e : exports) {
+                        module_export_registry[inc_path].push_back(ModuleExportBinding{ e.name, e.name });
                     }
                     std::string ns_global = "__module_namespace_" + std::to_string(g_module_namespace_counter++) + "__";
                     module_namespace_registry[inc_path] = ns_global;
-                    auto decl = std::make_unique<nari::VarDeclStmt>(ns_global, std::move(obj_expr), VarDeclCtrl::GLOBAL);
+                    auto call = std::make_unique<nari::CallExpr>(std::make_unique<nari::IdentExpr>("__module_import_namespace"));
+                    call->args.push_back(std::make_unique<nari::StringExpr>(inc_path));
+                    auto decl = std::make_unique<nari::VarDeclStmt>(ns_global, std::move(call), VarDeclCtrl::GLOBAL);
                     decl->filename = inc_path;
                     top_block->stmts.push_back(std::move(decl));
                 }

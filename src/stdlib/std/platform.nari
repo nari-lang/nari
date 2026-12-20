@@ -1,5 +1,0 @@
-export const arch = __platform_arch();
-export const os = __platform_os();
-export const endianness = __platform_endianness();
-export const jit = __platform_jit();
-export const hostname = __platform_hostname();

@@ -234,6 +234,25 @@ Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nar
     _exit(exit_code);
 }
 
+// Makes the stdin object for std/process. read/read_line are public
+// builtins, so reuse their function values.
+Value ScriptRuntime::builtin_process_stdin(Value *, size_t, const CallExpr *) {
+    auto fn_value = [](ScriptRuntime *rt, const char *name) {
+        BuiltinFn f = rt->lookup_builtin_member(name);
+        if (!f) {
+            return Value::none();
+        }
+        Value v = Value::make_function(name);
+        v.get_function().jit_builtin_id = intern_jit_builtin(f);
+        return v;
+    };
+    Value obj = Value::make_object();
+    ObjectObj *o = obj.get_obj_ptr();
+    o->set_field("read", fn_value(this, "read_all"));
+    o->set_field("read_line", fn_value(this, "read_line"));
+    return obj;
+}
+
 Value ScriptRuntime::builtin_process_exec(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc >= 1 && argvals[0].is_string()) {
         std::string command = argvals[0].get_string();

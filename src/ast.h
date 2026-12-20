@@ -120,7 +120,6 @@ struct Expr : ASTNode {
 
 struct IdentExpr : Expr {
     std::string name;
-    uint16_t internal_builtin_id = 0; // parser-set InternalBuiltin id, 0 = none
 
     explicit IdentExpr(std::string n) : name(std::move(n)) {
         kind = ExprKind::Ident;

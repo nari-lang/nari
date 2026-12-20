@@ -84,8 +84,8 @@ struct FileDescriptor {
     }
 };
 
-// A broken pipe is an I/O error, not a reason to terminate the process. Block
-// SIGPIPE on this thread and consume only a newly generated write signal.
+// A broken pipe is an I/O error, not a reason to terminate the process.
+// Block SIGPIPE on this thread and consume only a newly generated write signal.
 struct PipeSignalGuard {
     sigset_t signal_set{}, previous{}, pending{};
     int status;

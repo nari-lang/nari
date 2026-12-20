@@ -2095,8 +2095,7 @@ bool VM::execute_instruction() {
                     }
                     stack.resize(obj_idx); // pop obj + args in one shot
 
-                    // inline cache: once resolved, call the builtin member pointer directly,
-                    // skipping builtins.find + runtime->call_builtin's own table lookups
+                    // IC hit: call the resolved builtin directly.
                     if (name_idx < method_ic_state.size() && method_ic_state[name_idx] == 1) {
                         if (!push_builtin_result(call_builtin_member(method_ic_fn[name_idx], argv, n))) {
                             return false;
@@ -2104,14 +2103,13 @@ bool VM::execute_instruction() {
                         break;
                     }
 
-                    auto bit = builtins.find(method_name);
-                    if (bit != builtins.end()) {
-                        if (name_idx < method_ic_state.size()) {
-                            ScriptRuntime::BuiltinFn fn = runtime->lookup_builtin_member(method_name);
-                            if (fn) {
-                                method_ic_fn[name_idx] = fn;
-                                method_ic_state[name_idx] = 1;
-                            }
+                    // Method names live in the runtime table, not `builtins`.
+                    // Extensions live in `builtins` only.
+                    ScriptRuntime::BuiltinFn fn = runtime->lookup_method_builtin(method_name);
+                    if (fn || builtins.find(method_name) != builtins.end()) {
+                        if (fn && name_idx < method_ic_state.size()) {
+                            method_ic_fn[name_idx] = fn;
+                            method_ic_state[name_idx] = 1;
                         }
                         if (!push_builtin_result(call_builtin(method_name, argv, n))) {
                             return false;

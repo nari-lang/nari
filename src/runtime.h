@@ -410,6 +410,18 @@ class ScriptRuntime {
         return nullptr;
     }
 
+    // Public + method tables only, no internal.
+    BuiltinFn lookup_method_builtin(const std::string &name) const {
+        const auto &gt = get_global_builtin_table();
+        auto it = gt.find(name);
+        if (it != gt.end()) {
+            return it->second;
+        }
+        const auto &mt = get_method_builtin_table();
+        auto it2 = mt.find(name);
+        return (it2 != mt.end()) ? it2->second : nullptr;
+    }
+
     // invoke a previously-resolved builtin member pointer directly.
     Value call_builtin_member(BuiltinFn fn, Value *argv, size_t argc, const CallExpr *callExpr) {
         return (this->*fn)(argv, argc, callExpr);
@@ -903,6 +915,7 @@ class ScriptRuntime {
     Value builtin_process_argv(Value *, size_t, const CallExpr *);
     Value builtin_process_exec(Value *, size_t, const CallExpr *);
     Value builtin_process_exit(Value *, size_t, const CallExpr *);
+    Value builtin_process_stdin(Value *, size_t, const CallExpr *);
 
     Value builtin_gc_collect(Value *, size_t, const CallExpr *);
     Value builtin_gc_stats(Value *, size_t, const CallExpr *);

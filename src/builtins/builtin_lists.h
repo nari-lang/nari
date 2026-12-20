@@ -3,7 +3,6 @@
 #include "module_origin.h"
 
 #include <cstdint>
-#include <utility>
 #include <vector>
 
 // Builtin visibility tiers:
@@ -209,7 +208,8 @@
     X("__process_exec", builtin_process_exec)                                                                                              \
     X("__process_exit", builtin_process_exit)                                                                                              \
     X("__process_argc", builtin_process_argc)                                                                                              \
-    X("__process_argv", builtin_process_argv)
+    X("__process_argv", builtin_process_argv)                                                                                              \
+    X("__process_stdin", builtin_process_stdin)
 
 #define INTERNAL_BUILTIN_DATE_LIST(X)                                                                                                      \
     X("__time_now_ms", builtin_time_now_ms)                                                                                                \
@@ -290,8 +290,9 @@ enum class InternalBuiltin : uint16_t {
     Count,
 };
 
-// Native std modules: flat exports, each a direct builtin call.
-#define NATIVE_MODULE_FS_EXPORTS(X)                                                                                                        \
+// Native std modules: each a function or a constant.
+
+#define NATIVE_MODULE_FS_FUNCTIONS(X)                                                                                                      \
     X("read_file", builtin_fs_readFile)                                                                                                    \
     X("read_file_bytes", builtin_fs_readFileBytes)                                                                                         \
     X("write_file", builtin_fs_writeFile)                                                                                                  \
@@ -305,18 +306,52 @@ enum class InternalBuiltin : uint16_t {
     X("delete_file", builtin_fs_deleteFile)                                                                                                \
     X("list_dir", builtin_fs_listDir)
 
-#define NATIVE_EXPORT_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method) },
+#define NATIVE_MODULE_PLATFORM_CONSTANTS(X)                                                                                                \
+    X("arch", builtin_platform_arch)                                                                                                       \
+    X("os", builtin_platform_os)                                                                                                           \
+    X("endianness", builtin_platform_endianness)                                                                                           \
+    X("jit", builtin_platform_jit)                                                                                                         \
+    X("hostname", builtin_platform_hostname)
 
-// Export name -> InternalBuiltin id, per module origin. Empty = not native.
-inline const std::vector<std::pair<const char *, uint16_t>> &native_module_exports(nari::ModuleOrigin origin) {
-    static const std::vector<std::pair<const char *, uint16_t>> empty;
+#define NATIVE_MODULE_PROCESS_FUNCTIONS(X)                                                                                                 \
+    X("getenv", builtin_platform_getenv)                                                                                                   \
+    X("exec", builtin_process_exec)                                                                                                        \
+    X("exit", builtin_process_exit)
+
+#define NATIVE_MODULE_PROCESS_CONSTANTS(X)                                                                                                 \
+    X("argc", builtin_process_argc)                                                                                                        \
+    X("argv", builtin_process_argv)                                                                                                        \
+    X("stdin", builtin_process_stdin)
+
+struct NativeExport {
+    const char *name;
+    uint16_t builtin_id;
+    bool is_constant;
+};
+
+#define NATIVE_FN_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method), false },
+#define NATIVE_CONST_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method), true },
+
+// Native exports per module origin. Empty = not native.
+inline const std::vector<NativeExport> &native_module_exports(nari::ModuleOrigin origin) {
+    static const std::vector<NativeExport> empty;
     switch (origin) {
         case nari::ModuleOrigin::Fs: {
-            static const std::vector<std::pair<const char *, uint16_t>> table = { NATIVE_MODULE_FS_EXPORTS(NATIVE_EXPORT_ENTRY) };
+            static const std::vector<NativeExport> table = { NATIVE_MODULE_FS_FUNCTIONS(NATIVE_FN_ENTRY) };
+            return table;
+        }
+        case nari::ModuleOrigin::Platform: {
+            static const std::vector<NativeExport> table = { NATIVE_MODULE_PLATFORM_CONSTANTS(NATIVE_CONST_ENTRY) };
+            return table;
+        }
+        case nari::ModuleOrigin::Process: {
+            static const std::vector<NativeExport> table = { NATIVE_MODULE_PROCESS_FUNCTIONS(NATIVE_FN_ENTRY)
+                                                                 NATIVE_MODULE_PROCESS_CONSTANTS(NATIVE_CONST_ENTRY) };
             return table;
         }
         default:
             return empty;
     }
 }
-#undef NATIVE_EXPORT_ENTRY
+#undef NATIVE_FN_ENTRY
+#undef NATIVE_CONST_ENTRY

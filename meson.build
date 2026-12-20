@@ -225,8 +225,6 @@ std_module_names = [
     'logger',
     'net',
     'path',
-    'platform',
-    'process',
     'random',
     'regex',
     'serialization',
@@ -242,11 +240,13 @@ foreach name : std_module_names
     std_module_specs += name + '=' + module_path
 endforeach
 
-# fs is native (see NATIVE_MODULE_FS_EXPORTS). 
-# The .d.nari file holds declarations for the LSP only!
-fs_decl_input = stdlib_dir / 'std' / 'fs.d.nari'
-std_module_inputs += fs_decl_input
-std_module_specs += 'fs=' + fs_decl_input
+# These three are native (see NATIVE_MODULE_* in builtin_lists.h).
+# Their .d.nari files are declarations for the LSP only!
+foreach name : ['fs', 'platform', 'process']
+    decl_input = stdlib_dir / 'std' / (name + '.d.nari')
+    std_module_inputs += decl_input
+    std_module_specs += name + '=' + decl_input
+endforeach
 
 embed_target = custom_target(
     'embed-stdlib',

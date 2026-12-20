@@ -1,0 +1,6 @@
+// std/platform is a native module. This file is declarations for the LSP only.
+export const arch = "";
+export const os = "";
+export const endianness = "";
+export const jit = false;
+export const hostname = "";

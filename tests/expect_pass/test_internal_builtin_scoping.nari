@@ -20,6 +20,20 @@ if (is_function(__yield)) {
     panic("__yield leaked into user scope");
 }
 
+// Method-only builtins must not load as bare globals, but method syntax still works.
+if (is_function(substr)) {
+    panic("substr leaked into user scope");
+}
+if (is_function(split)) {
+    panic("split leaked into user scope");
+}
+if ("hello".substr(1, 2) != "el") {
+    panic("substr method broke");
+}
+if ("a,b".split(",").length() != 2) {
+    panic("split method broke");
+}
+
 let via_eval = eval("__fs_readFile");
 if (is_function(via_eval)) { 
     panic("__fs_readFile reachable through eval");
