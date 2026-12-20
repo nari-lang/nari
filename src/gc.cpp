@@ -15,6 +15,18 @@
 GarbageCollector GarbageCollector::singleton;
 
 // if the tracking map can't grow due to OOM, drop the entry rather than throw
+void GarbageCollector::grow_tracked() {
+    const size_t new_cap = (tracked_cap == 0) ? 16384 : (tracked_cap * 2);
+    HeapHeader **no = static_cast<HeapHeader **>(std::realloc(tracked_objs, new_cap * sizeof(HeapHeader *)));
+    uint8_t *nf = static_cast<uint8_t *>(std::realloc(tracked_fls, new_cap * sizeof(uint8_t)));
+    if (!no || !nf) {
+        std::abort();
+    }
+    tracked_objs = no;
+    tracked_fls = nf;
+    tracked_cap = new_cap;
+}
+
 void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     if (!p || !enabled || p->gc_tracked) {
         return;
@@ -49,18 +61,20 @@ void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     }
 
     p->gc_est = (est > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(est);
-    // Allocation failure aborts process-wide (new_handler installed in main),
-    // so push_back here cannot throw.
-    p->gc_index = tracked_objects.size();
-    tracked_objects.push_back(p);
+    const size_t idx = tracked_count;
+    if (NARI_UNLIKELY(idx >= tracked_cap)) {
+        grow_tracked();
+    }
+    p->gc_index = idx;
+    tracked_objs[idx] = p;
     uint8_t fl = 0;
     if (p->gc_fast_obj) {
         const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
         fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
     }
-    tracked_flags.push_back(fl);
+    tracked_fls[idx] = fl;
     p->gc_tracked = true;
-    tracked_count = tracked_objects.size();
+    tracked_count = idx + 1;
 
     allocation_count++;
     total_allocated++;
@@ -84,8 +98,8 @@ void GarbageCollector::mark_value(const Value &root) {
             HeapHeader *p = v.heap_ptr();
             if (p && !p->gc_marked) {
                 p->gc_marked = true;
-                if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
-                    tracked_flags[p->gc_index] |= kGcFlagMarked;
+                if (p->gc_tracked && p->gc_index < tracked_count) {
+                    tracked_fls[p->gc_index] |= kGcFlagMarked;
                 }
                 mark_stack.push_back(v.raw_bits());
             }
@@ -224,9 +238,9 @@ size_t GarbageCollector::sweep() {
     // Single-pass forward sweep using the compact parallel `tracked_flags` array:
     // dead inline-only ObjectObjs are reclaimed without dereferencing their heap
     // cache lines at all, avoiding L3/DRAM misses on bulk short-lived objects.
-    HeapHeader **const objs = tracked_objects.data();
-    uint8_t *const fls = tracked_flags.data();
-    const size_t total = tracked_objects.size();
+    HeapHeader **const objs = tracked_objs;
+    uint8_t *const fls = tracked_fls;
+    const size_t total = tracked_count;
     size_t live_count = 0;
     size_t freed_est = 0;
     ObjectObj::pool.reserve_free(total);
@@ -324,8 +338,6 @@ size_t GarbageCollector::sweep() {
     const size_t garbage_count = total - live_count;
     tracked_count = live_count;
     estimated_memory_usage = (estimated_memory_usage >= freed_est) ? estimated_memory_usage - freed_est : 0;
-    tracked_objects.resize(live_count);
-    tracked_flags.resize(live_count);
 
     return garbage_count;
 }

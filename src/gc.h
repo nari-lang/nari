@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -126,21 +127,23 @@ class GarbageCollector {
   private:
     static GarbageCollector singleton;
     GarbageCollector() = default;
-    ~GarbageCollector() = default;
+    ~GarbageCollector() {
+        std::free(tracked_objs);
+        std::free(tracked_fls);
+    }
     GarbageCollector(const GarbageCollector &) = delete;
     GarbageCollector &operator=(const GarbageCollector &) = delete;
 
-    // Compact registry of all tracked heap objects. Sequential full-heap scans
-    // are substantially cheaper than chasing intrusive-list pointers.
-    // `tracked_flags` mirrors `tracked_objects` (bit 0 = marked, bit 1 = fast_obj,
-    // bits 2..4 = inline field count) so sweep() reclaims dead inline ObjectObjs
-    // without touching their 128-byte heap cache lines.
-    std::vector<HeapHeader *> tracked_objects;
+    // compact registry of tracked heap objects
+    // tracked_fls mirrors tracked_objs with mark, fast_obj and inline field flags
+    __attribute__((noinline, cold)) void grow_tracked();
+    HeapHeader **tracked_objs = nullptr;
+    uint8_t *tracked_fls = nullptr;
+    size_t tracked_count = 0;
+    size_t tracked_cap = 0;
     std::vector<StringObj *> recycled_strings;
     std::vector<StringObj *> recycled_strings_heap;
     std::vector<ArrayObj *> recycled_arrays;
-    std::vector<uint8_t> tracked_flags;
-    size_t tracked_count = 0;
 
     size_t allocation_count = 0;
     size_t collection_threshold = 131072;

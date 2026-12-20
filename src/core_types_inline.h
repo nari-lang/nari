@@ -167,8 +167,8 @@ inline Value Value::make_bool(bool val) {
 inline void GarbageCollector::clear_fast_obj_flag(HeapHeader *p) noexcept {
     if (p) {
         p->gc_fast_obj = 0;
-        if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
-            tracked_flags[p->gc_index] &= static_cast<uint8_t>(~kGcFlagFastObj);
+        if (p->gc_tracked && p->gc_index < tracked_count) {
+            tracked_fls[p->gc_index] &= static_cast<uint8_t>(~kGcFlagFastObj);
         }
     }
 }
@@ -177,24 +177,29 @@ __attribute__((always_inline)) inline void GarbageCollector::track_new_fast(Heap
     if (NARI_UNLIKELY(!enabled)) {
         return;
     }
+    const size_t idx = tracked_count;
+    if (NARI_UNLIKELY(idx >= tracked_cap)) {
+        grow_tracked();
+    }
     p->gc_est = est;
-    p->gc_index = tracked_objects.size();
-    tracked_objects.push_back(p);
+    p->gc_index = idx;
+    p->gc_tracked = true;
+    tracked_objs[idx] = p;
     uint8_t fl = 0;
     if (p->gc_fast_obj) {
         const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
         fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
     }
-    tracked_flags.push_back(fl);
-    p->gc_tracked = true;
-    tracked_count = tracked_objects.size();
+    tracked_fls[idx] = fl;
+    const size_t next = idx + 1;
+    tracked_count = next;
     allocation_count++;
     total_allocated++;
     estimated_memory_usage += est;
-    if (NARI_UNLIKELY(tracked_count > peak_tracked)) {
-        peak_tracked = tracked_count;
+    if (NARI_UNLIKELY(next > peak_tracked)) {
+        peak_tracked = next;
     }
-    if (NARI_UNLIKELY(tracked_count >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
+    if (NARI_UNLIKELY(next >= collection_target || (memory_target > 0 && estimated_memory_usage > memory_target))) {
         trigger_collection = true;
     }
 }
@@ -203,17 +208,22 @@ inline void GarbageCollector::track_sized(HeapHeader *p, uint32_t est) noexcept 
     if (NARI_UNLIKELY(!p || !enabled || p->gc_tracked)) {
         return;
     }
+    const size_t idx = tracked_count;
+    if (NARI_UNLIKELY(idx >= tracked_cap)) {
+        grow_tracked();
+    }
     p->gc_est = est;
-    p->gc_index = tracked_objects.size();
-    tracked_objects.push_back(p);
+    p->gc_index = idx;
+    p->gc_tracked = true;
+    tracked_objs[idx] = p;
     uint8_t fl = 0;
     if (p->gc_fast_obj) {
         const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
         fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
     }
-    tracked_flags.push_back(fl);
-    p->gc_tracked = true;
-    tracked_count = tracked_objects.size();
+    tracked_fls[idx] = fl;
+    const size_t next = idx + 1;
+    tracked_count = next;
     allocation_count++;
     total_allocated++;
     estimated_memory_usage += est;
