@@ -2092,8 +2092,39 @@ bool LlvmModuleEmitter::emit_function(
             }
             if (ok && bound > 0) slot_from_f2d_lt[s] = bound;
         }
-    }    {
-        std::vector<bool> slot_fits_i32(orig_slots, false);
+    }
+    std::vector<bool> slot_nonneg(orig_slots, false);
+    for (uint32_t s = 0; s < orig_slots; ++s) {
+        if (s < f.num_params) continue;
+        bool has_write = false;
+        bool ok = true;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                 in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                 in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                 in.op == Op::StrAppendSlot) && in.imm_u32 == s);
+                if (!w) continue;
+                has_write = true;
+                if (in.op == Op::StoreImmSlot && in.imm_int >= 0) continue;
+                if (in.op == Op::StoreSlot && in.operands.size() == 1) {
+                    const Inst &rhs = f.inst(in.operands[0]);
+                    if (rhs.op == Op::IConst && rhs.imm_int >= 0) continue;
+                    if (rhs.op == Op::IAdd && rhs.operands.size() == 2 &&
+                        f.inst(rhs.operands[0]).op == Op::LoadSlot &&
+                        f.inst(rhs.operands[0]).imm_u32 == s &&
+                        f.inst(rhs.operands[1]).op == Op::IConst &&
+                        f.inst(rhs.operands[1]).imm_int >= 0) continue;
+                }
+                ok = false;
+                break;
+            }
+            if (!ok) break;
+        }
+        if (ok && has_write) slot_nonneg[s] = true;
+    }
+    {        std::vector<bool> slot_fits_i32(orig_slots, false);
         for (const Block &hb : f.blocks) {
             if (hb.terminator == InvalidValue) continue;
             const Inst &tm = f.inst(hb.terminator);
@@ -2830,7 +2861,7 @@ bool LlvmModuleEmitter::emit_function(
             aot_short_loop[hb.id] = true;
             if (bound <= 32 && reads_const_arr) {
                 aot_unroll_loop[hb.id] = 1;
-            } else if (bound >= 32 && (bound % 2 == 0) && has_poly_leaf) {
+            } else if (bound >= 32 && (bound % 4 == 0) && has_poly_leaf) {
                 aot_unroll_loop[hb.id] = 2;
             }
             if (f2d_guard_vs != UINT32_MAX) {
@@ -3123,7 +3154,7 @@ bool LlvmModuleEmitter::emit_function(
                                     bool only_pop_after = true;
                                     for (size_t tj = ti + 1; tj < tb.insts.size(); ++tj) {
                                         const Op top = f.inst(tb.insts[tj]).op;
-                                        if (top != Op::Pop && top != Op::CheckType) {
+                                        if (top != Op::Pop && top != Op::CheckType && top != Op::NConst) {
                                             only_pop_after = false;
                                             break;
                                         }
@@ -5355,11 +5386,14 @@ bool LlvmModuleEmitter::emit_function(
                             idx = tmp("uaui");
                             line("  " + idx + " = call i64 @nb_unbox_int(i64 " + ib + ")");
                         }
+                        const bool idx_nonneg = idx_is_i48 && f.inst(in.operands[1]).op == Op::LoadSlot &&
+                                                f.inst(in.operands[1]).imm_u32 < orig_slots &&
+                                                slot_nonneg[f.inst(in.operands[1]).imm_u32];
                         std::string p = tmp("uap"), ln = tmp("ual"), inb = tmp("uab");
                         line("  " + p + " = load ptr, ptr %uap_" + ss_id);
                         line("  " + ln + " = load i64, ptr %ual_" + ss_id);
                         line("  " + inb + " = icmp ult i64 " + idx + ", " + ln);
-                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
+                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + (idx_nonneg ? l_oob : l_slow) + ", !prof !7");
                         line(l_fast + ":");
                         std::string ep = tmp("uaep"), v = tmp("uav");
                         if (is_i32_ua) {
@@ -5632,10 +5666,11 @@ bool LlvmModuleEmitter::emit_function(
                         }
                         std::string p = tmp("uap"), ln = tmp("ual"), inb = tmp("uab");
                         std::string l_append = "uasa_" + std::to_string(tmp_id_++);
+                        const bool skip_inline_append = (ua_filled_min_len[ua_s] > 0);
                         line("  " + p + " = load ptr, ptr %uap_" + ss_id);
                         line("  " + ln + " = load i64, ptr %ual_" + ss_id);
                         line("  " + inb + " = icmp ult i64 " + idx + ", " + ln);
-                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + l_append + ", !prof !7");
+                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + (skip_inline_append ? l_slow : l_append) + ", !prof !7");
                         line(l_fast + ":");
                         std::string ep = tmp("uaep");
                         if (is_i32_ua) {
@@ -8477,7 +8512,7 @@ void LlvmModuleEmitter::emit_common_metadata() {
     line("!8 = !{!\"branch_weights\", i32 1, i32 2000}");
     line("!9 = distinct !{!9, !10}");
     line("!10 = !{!\"llvm.loop.unroll.full\"}");
-    line("!11 = !{!\"llvm.loop.unroll.count\", i32 2}");
+    line("!11 = !{!\"llvm.loop.unroll.count\", i32 4}");
 }
 
 void LlvmModuleEmitter::emit_shard_footer() {
