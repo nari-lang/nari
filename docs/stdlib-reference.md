@@ -493,13 +493,13 @@ Set: ordered string-keyed set built on top of Map, stringifies values at insert 
 
 ### Map
 
-#### `create()`
+#### `constructor()`
 
 _No description._
 
 ### Set
 
-#### `create(initial)`
+#### `constructor(initial)`
 
 _No description._
 

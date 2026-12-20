@@ -1,95 +1,88 @@
 // Map / Set stdlib: ordered string-keyed containers.
 
+import { assert } from "../lib/assert.nari";
 import { Map, Set } from "std/collections";
 
-func check(name, cond) {
-    if (!cond) { panic("Collections test failed: " + name); }
-}
 
-let m = Map.create();
-check("empty size", m.size() == 0);
-check("empty has", !m.has("x"));
-check("empty get", m.get("x") == null);
+let m = new Map();
+assert(m.size() == 0, "empty size");
+assert(!m.has("x"), "empty has");
+assert(m.get("x").is_none(), "empty get");
 
 m.set("a", 1);
 m.set("b", 2);
 m.set("c", 3);
-check("size after 3 sets", m.size() == 3);
-check("has a", m.has("a"));
-check("has b", m.has("b"));
-check("get a", m.get("a") == 1);
-check("get b", m.get("b") == 2);
+assert(m.size() == 3, "size after 3 sets");
+assert(m.has("a"), "has a");
+assert(m.has("b"), "has b");
+assert(m.get("a").expect("a should not be none") == 1, "get a");
+assert(m.get("b").expect("b should not be none") == 2, "get b");
 
 // overwrite preserves order
 m.set("a", 100);
-check("overwrite value", m.get("a") == 100);
-check("overwrite size", m.size() == 3);
+assert(m.get("a").expect("a should not be none") == 100, "overwrite value");
+assert(m.size() == 3, "overwrite size");
 let keys = m.keys();
-check("order[0]", keys[0] == "a");
-check("order[1]", keys[1] == "b");
-check("order[2]", keys[2] == "c");
+assert(keys[0] == "a", "order[0]");
+assert(keys[1] == "b", "order[1]");
+assert(keys[2] == "c", "order[2]");
 
 // values and entries
 let vals = m.values();
-check("values[0]", vals[0] == 100);
-check("values[2]", vals[2] == 3);
+assert(vals[0] == 100, "values[0]");
+assert(vals[2] == 3, "values[2]");
 let ents = m.entries();
-check("entries[1][0]", ents[1][0] == "b");
-check("entries[1][1]", ents[1][1] == 2);
+assert(ents[1][0] == "b", "entries[1][0]");
+assert(ents[1][1] == 2, "entries[1][1]");
 
 // delete
-check("delete existing", m.delete("b"));
-check("delete missing", !m.delete("zzz"));
-check("size after delete", m.size() == 2);
-check("get deleted", m.get("b") == null);
+assert(m.delete("b").is_some(), "delete existing");
+assert(m.delete("zzz").is_none(), "delete missing");
+assert(m.size() == 2, "size after delete");
+assert(m.get("b").is_none(), "get deleted");
 let keys2 = m.keys();
-check("order after delete[0]", keys2[0] == "a");
-check("order after delete[1]", keys2[1] == "c");
+assert(keys2[0] == "a", "order after delete[0]");
+assert(keys2[1] == "c", "order after delete[1]");
 
 // for_each
 let acc = 0;
 m.for_each(func(v, k) { acc = acc + v; });
-check("for_each sum", acc == 103);
+assert(acc == 103, "for_each sum");
 
 // clear
 m.clear();
-check("clear size", m.size() == 0);
-check("clear keys", m.keys().length() == 0);
-
-// stringified keys: 1 and "1" collide
-m.set(1, "int");
-check("int-key get via int", m.get(1) == "int");
-check("int-key get via str", m.get("1") == "int");
+assert(m.size() == 0, "clear size");
+assert(m.keys().length() == 0, "clear keys");
 
 // Set
-let s = Set.create();
-check("set empty", s.size() == 0);
+let s =  new Set();
+assert(s.size() == 0, "set empty");
 s.add("x");
 s.add("y");
 s.add("x");
-check("dedup size", s.size() == 2);
-check("set has x", s.has("x"));
-check("set has y", s.has("y"));
-check("set has missing", !s.has("z"));
+assert(s.size() == 2, "dedup size");
+assert(s.has("x"), "set has x");
+assert(s.has("y"), "set has y");
+assert(!s.has("z"), "set has missing");
 
 let sv = s.values();
-check("set values len", sv.length() == 2);
+assert(sv.length() == 2, "set values len");
 
-check("set delete hit", s.delete("x"));
-check("set delete miss", !s.delete("zzz"));
-check("set size after del", s.size() == 1);
+assert(s.delete("x").is_some(), "set delete hit");
+assert(s.delete("zzz").is_none(), "set delete miss");
+assert(s.size() == 1, "set size after del");
 
 // initial-values constructor
-let s2 = Set.create([1, 2, 3, 2, 1]);
-check("set init dedup", s2.size() == 3);
-check("set init has 1", s2.has(1));
+let s2 = new Set([1, 2, 3, 2, 1]);
+assert(s2.size() == 3, "set init dedup");
+assert(s2.has(1), "set init has 1");
 
 // for_each
 let count = 0;
 s2.for_each(func(v) { count = count + 1; });
-check("set for_each count", count == 3);
+assert(count == 3, "set for_each count");
 
 s2.clear();
-check("set clear", s2.size() == 0);
+assert(s2.size() == 0, "set clear");
 
 print("Collections stdlib OK");
