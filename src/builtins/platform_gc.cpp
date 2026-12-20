@@ -88,24 +88,26 @@ Value ScriptRuntime::builtin_platform_arch(Value *, size_t, const nari::CallExpr
     return Value::make_string(get_architecture_name());
 }
 
-Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *) {
+constexpr const char *get_os_name() {
 #if defined(__EMSCRIPTEN__)
-    return Value::make_string("emscripten");
-#endif
-
-#if defined(_WIN32)
-    return Value::make_string("windows");
+    return "emscripten";
+#elif defined(_WIN32)
+    return "windows";
 #elif defined(__ANDROID__)
-    return Value::make_string("android");
+    return "android";
 #elif defined(__APPLE__) && defined(__MACH__)
-    return Value::make_string("macos");
+    return "macos";
 #elif defined(__linux__)
-    return Value::make_string("linux");
+    return "linux";
 #elif defined(__unix__) || defined(__unix)
-    return Value::make_string("unix");
+    return "unix";
 #else
-    return Value::make_string("unknown");
+    return "unknown";
 #endif
+}
+
+Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *) {
+    return Value::make_string(get_os_name());
 }
 
 #ifdef __BYTE_ORDER
