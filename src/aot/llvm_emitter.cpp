@@ -70,6 +70,7 @@ static constexpr int64_t kDelegateTrapShapeOff = static_cast<int64_t>(__builtin_
 static constexpr int64_t kDelegateTrapSlotsOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_slots));
 static constexpr int64_t kDelegateTrapFnRawOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fn_raw));
 static constexpr int64_t kDelegateTrapFastEntryOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fast_entry));
+static constexpr int64_t kDelegateTrapCallNoEscapeOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_call_no_escape));
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
@@ -3419,6 +3420,10 @@ bool LlvmModuleEmitter::emit_function(
     line("  store i32 0, ptr %poll_ctr");
     line("  %tmp_i64 = alloca i64");
     line("  %tmp_i1 = alloca i1");
+    if (!prepared_delegate_slots.empty()) {
+        line("  %dc3_buf = alloca [3 x i64], align 8");
+        line("  %dc3_arr = alloca [48 x i8], align 8");
+    }
     // cache ArrayObj begin and length for read-only IterArray locals in fast_no_stack functions
     std::unordered_set<uint32_t> iter_arr_slots;
     std::unordered_map<ValueId, uint32_t> iter_arr_def_slot;
@@ -6867,10 +6872,90 @@ bool LlvmModuleEmitter::emit_function(
                         line(l_call + ":");
                         const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
                                               prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
-                        line("  " + dv + " = call i64 @" + (prep_del ? "aot_call_delegate_3_prepared" : "aot_call_delegate_3_raw") +
-                             "(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
-                        line("  " + dok + " = icmp ne i64 " + dv + ", -1");
-                        line("  br i1 " + dok + ", label %" + l_hit + ", label %" + l_slow + ", !prof !7");
+                        if (prep_del) {
+                            // inline prepared 3-arg delegate call with a stack ArrayObj
+                            std::string fnp = tmp("dc3fp"), fn = tmp("dc3fn"), fn_ok = tmp("dc3fno");
+                            std::string nep = tmp("dc3np"), ne = tmp("dc3ne"), ne_ok = tmp("dc3neo");
+                            std::string h0 = tmp("dc3h0"), h1 = tmp("dc3h1"), h2 = tmp("dc3h2");
+                            std::string h01 = tmp("dc3h01"), h012 = tmp("dc3h012"), noh = tmp("dc3nh");
+                            std::string gbp = tmp("dc3gbp"), gbv = tmp("dc3gbv"), gb_ok = tmp("dc3gbo");
+                            std::string dpp = tmp("dc3dpp"), dpv = tmp("dc3dpv"), dp_ok = tmp("dc3dpo");
+                            std::string ok1 = tmp("dc3o1"), ok2 = tmp("dc3o2"), ok3 = tmp("dc3o3"), ok4 = tmp("dc3o4");
+                            std::string l_inl = "dc3i_" + std::to_string(tmp_id_++);
+                            std::string l_fb = "dc3f_" + std::to_string(tmp_id_++);
+                            std::string l_end = "dc3e_" + std::to_string(tmp_id_++);
+                            line("  " + fnp + " = getelementptr inbounds i8, ptr " + chp + ", i64 " + std::to_string(kDelegateTrapFastEntryOff + 24));
+                            line("  " + fn + " = load ptr, ptr " + fnp + ", !tbaa !5");
+                            line("  " + fn_ok + " = icmp ne ptr " + fn + ", null");
+                            line("  " + nep + " = getelementptr inbounds i8, ptr " + chp + ", i64 " + std::to_string(kDelegateTrapCallNoEscapeOff));
+                            line("  " + ne + " = load i8, ptr " + nep + ", !tbaa !5");
+                            line("  " + ne_ok + " = icmp ne i8 " + ne + ", 0");
+                            line("  " + h0 + " = call i1 @nb_is_heap(i64 " + a0 + ")");
+                            line("  " + h1 + " = call i1 @nb_is_heap(i64 " + a1 + ")");
+                            line("  " + h2 + " = call i1 @nb_is_heap(i64 " + a2 + ")");
+                            line("  " + h01 + " = or i1 " + h0 + ", " + h1);
+                            line("  " + h012 + " = or i1 " + h01 + ", " + h2);
+                            line("  " + noh + " = xor i1 " + h012 + ", true");
+                            line("  " + gbp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
+                            line("  " + gbv + " = load i8, ptr " + gbp + ", !tbaa !4");
+                            line("  " + gb_ok + " = icmp eq i8 " + gbv + ", 0");
+                            line("  " + dpp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMJitCallDepthOff));
+                            line("  " + dpv + " = load i32, ptr " + dpp + ", !tbaa !4");
+                            line("  " + dp_ok + " = icmp slt i32 " + dpv + ", 512");
+                            line("  " + ok1 + " = and i1 " + fn_ok + ", " + ne_ok);
+                            line("  " + ok2 + " = and i1 " + ok1 + ", " + noh);
+                            line("  " + ok3 + " = and i1 " + ok2 + ", " + gb_ok);
+                            line("  " + ok4 + " = and i1 " + ok3 + ", " + dp_ok);
+                            line("  br i1 " + ok4 + ", label %" + l_inl + ", label %" + l_fb + ", !prof !7");
+                            line(l_inl + ":");
+                            std::string abuf = "%dc3_buf", aobj = "%dc3_arr";
+                            std::string bp0 = tmp("dc3p0"), bp1 = tmp("dc3p1"), bp2 = tmp("dc3p2"), bend = tmp("dc3be");
+                            std::string vst = tmp("dc3vs"), ven = tmp("dc3ve"), ttp = tmp("dc3tt");
+                            std::string aoi = tmp("dc3ai"), abits = tmp("dc3ab");
+                            std::string tgp = tmp("dc3tgp"), tgv = tmp("dc3tgv");
+                            std::string dp1 = tmp("dc3dp1"), res = tmp("dc3rv"), dp2 = tmp("dc3dp2");
+                            line("  " + bp0 + " = getelementptr inbounds [3 x i64], ptr " + abuf + ", i64 0, i64 0");
+                            line("  " + bp1 + " = getelementptr inbounds [3 x i64], ptr " + abuf + ", i64 0, i64 1");
+                            line("  " + bp2 + " = getelementptr inbounds [3 x i64], ptr " + abuf + ", i64 0, i64 2");
+                            line("  " + bend + " = getelementptr inbounds [3 x i64], ptr " + abuf + ", i64 0, i64 3");
+                            line("  store i64 " + a0 + ", ptr " + bp0);
+                            line("  store i64 " + a1 + ", ptr " + bp1);
+                            line("  store i64 " + a2 + ", ptr " + bp2);
+                            line("  " + ttp + " = getelementptr inbounds i8, ptr " + aobj + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+                            line("  store i8 " + std::to_string(tag._array) + ", ptr " + ttp);
+                            line("  " + vst + " = getelementptr inbounds i8, ptr " + aobj + ", i64 " + std::to_string(ArrayVecStartOff));
+                            line("  " + ven + " = getelementptr inbounds i8, ptr " + aobj + ", i64 " + std::to_string(ArrayVecFinishOff));
+                            line("  store ptr " + bp0 + ", ptr " + vst);
+                            line("  store ptr " + bend + ", ptr " + ven);
+                            line("  " + aoi + " = ptrtoint ptr " + aobj + " to i64");
+                            line("  " + abits + " = or i64 " + aoi + ", " + std::to_string(Value::NB_HEAP_TAG));
+                            line("  " + tgp + " = getelementptr inbounds i8, ptr " + chp + ", i64 " + std::to_string(kDelegateTargetOff));
+                            line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
+                            line("  " + dp1 + " = add i32 " + dpv + ", 1");
+                            line("  store i32 " + dp1 + ", ptr " + dpp + ", !tbaa !4");
+                            line("  " + res + " = call i64 " + fn + "(ptr %vm, i64 " + tgv + ", i64 " + abits + ", i64 " + std::to_string(nb.none_tag) + ")");
+                            line("  " + dp2 + " = load i32, ptr " + dpp + ", !tbaa !4");
+                            std::string dp3 = tmp("dc3dp3");
+                            line("  " + dp3 + " = sub i32 " + dp2 + ", 1");
+                            line("  store i32 " + dp3 + ", ptr " + dpp + ", !tbaa !4");
+                            std::string bp_p = tmp("dc3bp"), bp_v = tmp("dc3bv"), b_ok = tmp("dc3bk");
+                            line("  " + bp_p + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(VMJitBailOff));
+                            line("  " + bp_v + " = load i8, ptr " + bp_p);
+                            line("  " + b_ok + " = icmp eq i8 " + bp_v + ", 0");
+                            line("  br i1 " + b_ok + ", label %" + l_end + ", label %" + l_slow + ", !prof !7");
+                            line(l_fb + ":");
+                            std::string fbrv = tmp("dc3fr"), fbok = tmp("dc3fk");
+                            line("  " + fbrv + " = call i64 @aot_call_delegate_3_prepared(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
+                            line("  " + fbok + " = icmp ne i64 " + fbrv + ", -1");
+                            line("  br i1 " + fbok + ", label %" + l_end + ", label %" + l_slow + ", !prof !7");
+                            line(l_end + ":");
+                            line("  " + dv + " = phi i64 [ " + res + ", %" + l_inl + " ], [ " + fbrv + ", %" + l_fb + " ]");
+                            line("  br label %" + l_hit);
+                        } else {
+                            line("  " + dv + " = call i64 @aot_call_delegate_3_raw(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
+                            line("  " + dok + " = icmp ne i64 " + dv + ", -1");
+                            line("  br i1 " + dok + ", label %" + l_hit + ", label %" + l_slow + ", !prof !7");
+                        }
                         line(l_hit + ":");
                         line("  br label %" + l_done);
                         line(l_slow + ":");
