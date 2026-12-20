@@ -3,6 +3,7 @@
   Parser class methods split verbatim from parser.cpp.
 */
 
+#include "builtins/builtin_lists.h"
 #include "parser/parser.h"
 
 namespace Parser {
@@ -280,8 +281,12 @@ StmtPtr Parser::parse_stmt_core() {
                 }
                 std::string lib_path = next().text;
 
-                // create `let var_name = __ffi_load_library("path");`
-                auto load_call = std::make_unique<nari::CallExpr>(std::make_unique<nari::IdentExpr>("__ffi_load_library"));
+                // create `let var_name = ffi.load_library("path");`
+                auto load_ident = std::make_unique<nari::IdentExpr>("__ffi_load_library");
+#ifndef DISABLE_FFI
+                load_ident->internal_builtin_id = static_cast<uint16_t>(InternalBuiltin::builtin_ffi_load_library);
+#endif
+                auto load_call = std::make_unique<nari::CallExpr>(std::move(load_ident));
                 load_call->args.push_back(std::make_unique<nari::StringExpr>(lib_path));
 
                 if (peek().kind == TokenKind::TK_SEMICOLON) {

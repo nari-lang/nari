@@ -1,3 +1,4 @@
+import ffi from "std/ffi";
 import platform from "std/platform";
 let libc_name = "libc.so.6"
 if (platform.os == "macos") {
@@ -5,9 +6,9 @@ if (platform.os == "macos") {
 } else if (platform.os == "windows") {
     libc_name = "msvcrt.dll"
 }
-let libc = __ffi_load_library(libc_name)
+let libc = ffi.load_library(libc_name)
 
-let negative = __ffi_call(libc, "printf", {
+let negative = ffi.call(libc, "printf", {
     returns: "int",
     params: [],
     variadic: -1
@@ -16,7 +17,7 @@ if (negative != null) {
     panic("negative variadic fixed count was accepted")
 }
 
-let excessive = __ffi_call(libc, "printf", {
+let excessive = ffi.call(libc, "printf", {
     returns: "int",
     params: [],
     variadic: 1
@@ -25,7 +26,7 @@ if (excessive != null) {
     panic("excessive variadic fixed count was accepted")
 }
 
-let object_arg = __ffi_call(libc, "printf", {
+let object_arg = ffi.call(libc, "printf", {
     returns: "int",
     params: ["string"],
     variadic: true
@@ -34,7 +35,7 @@ if (object_arg != null) {
     panic("inferred variadic object argument was accepted")
 }
 
-let array_arg = __ffi_call(libc, "printf", {
+let array_arg = ffi.call(libc, "printf", {
     returns: "int",
     params: ["string"],
     variadic: true

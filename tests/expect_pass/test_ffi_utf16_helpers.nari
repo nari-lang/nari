@@ -1,23 +1,24 @@
-let p1 = __ffi_utf16("hello")
+import ffi from "std/ffi";
+let p1 = ffi.utf16("hello")
 if (p1 == 0) {
-    panic("__ffi_utf16 returned null for ascii input");
+    panic("ffi.utf16 returned null for ascii input");
 }
-__ffi_free(p1)
+ffi.free(p1)
 
-let p2 = __ffi_utf16("Hello 👋 Привет こんにちは")
+let p2 = ffi.utf16("Hello 👋 Привет こんにちは")
 if (p2 == 0) {
-    panic("__ffi_utf16 returned null for unicode input");
+    panic("ffi.utf16 returned null for unicode input");
 }
-let s2 = __ffi_utf16_read(p2)
+let s2 = ffi.utf16_read(p2)
 if (s2 != "Hello 👋 Привет こんにちは") {
-    panic("__ffi_utf16_read did not return the original string!");
+    panic("ffi.utf16_read did not return the original string!");
 }
-__ffi_free(p2)
+ffi.free(p2)
 
-let p3 = __ffi_utf16("")
+let p3 = ffi.utf16("")
 if (p3 == 0) {
-    panic("__ffi_utf16 returned null for empty string");
+    panic("ffi.utf16 returned null for empty string");
 }
-__ffi_free(p3)
+ffi.free(p3)
 
 print("ffi utf16 helper test passed")

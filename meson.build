@@ -240,9 +240,9 @@ foreach name : std_module_names
     std_module_specs += name + '=' + module_path
 endforeach
 
-# These three are native (see NATIVE_MODULE_* in builtin_lists.h).
+# These four are native (see NATIVE_MODULE_* in builtin_lists.h).
 # Their .d.nari files are declarations for the LSP only!
-foreach name : ['fs', 'platform', 'process']
+foreach name : ['fs', 'platform', 'process', 'ffi']
     decl_input = stdlib_dir / 'std' / (name + '.d.nari')
     std_module_inputs += decl_input
     std_module_specs += name + '=' + decl_input

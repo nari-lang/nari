@@ -19,6 +19,12 @@ if (is_function(__stdlib_version)) {
 if (is_function(__yield)) {
     panic("__yield leaked into user scope");
 }
+if (is_function(__ffi_call)) {
+    panic("__ffi_call leaked into user scope");
+}
+if (is_function(__ffi_load_library)) {
+    panic("__ffi_load_library leaked into user scope");
+}
 
 // Method-only builtins must not load as bare globals, but method syntax still works.
 if (is_function(substr)) {

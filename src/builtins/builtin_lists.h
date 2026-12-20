@@ -21,8 +21,9 @@
 #define BUILTIN_READLINE_LIST(X)
 #endif
 
+// Internal only; std/ffi is the public face.
 #ifndef DISABLE_FFI
-#define BUILTIN_FFI_LIST(X)                                                                                                                \
+#define INTERNAL_BUILTIN_FFI_LIST(X)                                                                                                       \
     X("__ffi_load_library", builtin_ffi_load_library)                                                                                      \
     X("__ffi_get_symbol", builtin_ffi_get_symbol)                                                                                          \
     X("__ffi_call", builtin_ffi_call)                                                                                                      \
@@ -39,7 +40,7 @@
     X("__ffi_create_callback", builtin_ffi_create_callback)                                                                                \
     X("__ffi_free_callback", builtin_ffi_free_callback)
 #else
-#define BUILTIN_FFI_LIST(X)
+#define INTERNAL_BUILTIN_FFI_LIST(X)
 #endif
 
 // Compiler/runtime helpers for module imports. The archive bindings
@@ -81,7 +82,6 @@
     X("delegate_target", builtin_delegateTarget)                                                                                           \
     X("delegate_handler", builtin_delegateHandler)                                                                                         \
     X("time", builtin_time)                                                                                                                \
-    BUILTIN_FFI_LIST(X)                                                                                                                    \
     X("__gc_collect", builtin_gc_collect)                                                                                                  \
     X("__gc_stats", builtin_gc_stats)                                                                                                      \
     X("__gc_enable", builtin_gc_enable)                                                                                                    \
@@ -277,6 +277,7 @@
     INTERNAL_BUILTIN_ARCHIVE_LIST(X)                                                                                                       \
     INTERNAL_BUILTIN_SERIALIZATION_LIST(X)                                                                                                 \
     INTERNAL_BUILTIN_REGEX_LIST(X)                                                                                                         \
+    INTERNAL_BUILTIN_FFI_LIST(X)                                                                                                           \
     INTERNAL_BUILTIN_NET_LIST(X)                                                                                                           \
     INTERNAL_BUILTIN_HTTP_LIST(X)
 
@@ -323,6 +324,25 @@ enum class InternalBuiltin : uint16_t {
     X("argv", builtin_process_argv)                                                                                                        \
     X("stdin", builtin_process_stdin)
 
+#ifndef DISABLE_FFI
+#define NATIVE_MODULE_FFI_FUNCTIONS(X)                                                                                                     \
+    X("load_library", builtin_ffi_load_library)                                                                                            \
+    X("get_symbol", builtin_ffi_get_symbol)                                                                                                \
+    X("call", builtin_ffi_call)                                                                                                            \
+    X("membersof", builtin_ffi_membersof)                                                                                                  \
+    X("alloc", builtin_ffi_alloc)                                                                                                          \
+    X("alloc_struct", builtin_ffi_alloc_struct)                                                                                            \
+    X("managed_struct", builtin_ffi_managed_struct)                                                                                        \
+    X("read_struct", builtin_ffi_read_struct)                                                                                              \
+    X("write_struct", builtin_ffi_write_struct)                                                                                            \
+    X("sizeof", builtin_ffi_sizeof)                                                                                                        \
+    X("utf16", builtin_ffi_utf16)                                                                                                          \
+    X("utf16_read", builtin_ffi_utf16_read)                                                                                                \
+    X("free", builtin_ffi_free)                                                                                                            \
+    X("create_callback", builtin_ffi_create_callback)                                                                                      \
+    X("free_callback", builtin_ffi_free_callback)
+#endif
+
 struct NativeExport {
     const char *name;
     uint16_t builtin_id;
@@ -349,6 +369,12 @@ inline const std::vector<NativeExport> &native_module_exports(nari::ModuleOrigin
                                                                  NATIVE_MODULE_PROCESS_CONSTANTS(NATIVE_CONST_ENTRY) };
             return table;
         }
+#ifndef DISABLE_FFI
+        case nari::ModuleOrigin::Ffi: {
+            static const std::vector<NativeExport> table = { NATIVE_MODULE_FFI_FUNCTIONS(NATIVE_FN_ENTRY) };
+            return table;
+        }
+#endif
         default:
             return empty;
     }

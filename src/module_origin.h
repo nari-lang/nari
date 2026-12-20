@@ -25,6 +25,7 @@ enum class ModuleOrigin : uint8_t {
     Serialization,
     Regex,
     Platform,
+    Ffi,
 };
 
 // Map an embedded std module name to its origin.
@@ -64,6 +65,9 @@ inline ModuleOrigin module_origin_for_std_name(std::string_view name) {
     }
     if (name == "platform") {
         return ModuleOrigin::Platform;
+    }
+    if (name == "ffi") {
+        return ModuleOrigin::Ffi;
     }
     if (name == "prelude") {
         return ModuleOrigin::Prelude;

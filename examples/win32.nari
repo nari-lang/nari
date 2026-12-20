@@ -1,4 +1,5 @@
 import platform from "std/platform";
+import ffi from "std/ffi";
 if (platform.os != "windows") {
     panic("This example is only for Windows! Current OS: " + platform.os);
 }
@@ -145,7 +146,7 @@ let SIG_UNREGISTERHOTKEY = { returns: "bool", params: ["pointer", "int"] };
 let SIG_DESTROYWINDOW = { returns: "bool", params: ["pointer"] };
 let SIG_UPDATEWINDOW = { returns: "bool", params: ["pointer"] };
 let SIG_REGISTERCLASS_W = { returns: "u16", params: ["pointer"] };
-let SIG_REGISTERCLASSEX_W = { returns: "u16", params: [__ffi_membersof(WNDCLASSEXW)] };
+let SIG_REGISTERCLASSEX_W = { returns: "u16", params: [ffi.membersof(WNDCLASSEXW)] };
 let SIG_UNREGISTERCLASS_W = { returns: "bool", params: ["pointer", "pointer"] };
 let SIG_DEFWINDOWPROC_W = { returns: "long", params: ["pointer", "u32", "u64", "i64"] };
 
@@ -159,85 +160,85 @@ let SIG_POSTQUITMESSAGE = { returns: "void", params: ["int"] };
 
 global kernel32 = {
     GetModuleHandleW: func(moduleNameOrNull) {
-        let moduleW = moduleNameOrNull == null ? 0 : __ffi_utf16(moduleNameOrNull);
-        let h = __ffi_call(kernel32_lib, "GetModuleHandleW", SIG_GETMODULEHANDLE_W, [moduleW]);
+        let moduleW = moduleNameOrNull == null ? 0 : ffi.utf16(moduleNameOrNull);
+        let h = ffi.call(kernel32_lib, "GetModuleHandleW", SIG_GETMODULEHANDLE_W, [moduleW]);
         if (moduleW != 0) {
-            __ffi_free(moduleW);
+            ffi.free(moduleW);
         }
         return h;
     },
 
     Sleep: func(ms) {
-        return __ffi_call(kernel32_lib, "Sleep", SIG_SLEEP, [ms]);
+        return ffi.call(kernel32_lib, "Sleep", SIG_SLEEP, [ms]);
     },
 
     GetLastError: func() {
-        return __ffi_call(kernel32_lib, "GetLastError", SIG_GETLASTERROR, []);
+        return ffi.call(kernel32_lib, "GetLastError", SIG_GETLASTERROR, []);
     }
 };
 
 global user32 = {
     MessageBoxA: func(hwnd, lpText, lpCaption, uType) {
-        return __ffi_call(user32_lib, "MessageBoxA", SIG_MESSAGEBOX_A, [hwnd, lpText, lpCaption, uType]);
+        return ffi.call(user32_lib, "MessageBoxA", SIG_MESSAGEBOX_A, [hwnd, lpText, lpCaption, uType]);
     },
 
     MessageBoxExA: func(hwnd, lpText, lpCaption, uType, wLanguageId) {
-        return __ffi_call(user32_lib, "MessageBoxExA", { returns: "int", params: ["pointer", "pointer", "pointer", "u32", "u16"] }, [hwnd, lpText, lpCaption, uType, wLanguageId]);
+        return ffi.call(user32_lib, "MessageBoxExA", { returns: "int", params: ["pointer", "pointer", "pointer", "u32", "u16"] }, [hwnd, lpText, lpCaption, uType, wLanguageId]);
     },
 
     MessageBoxW: func(hwnd, lpText, lpCaption, uType) {
-        let textW = __ffi_utf16(lpText);
-        let captionW = __ffi_utf16(lpCaption);
+        let textW = ffi.utf16(lpText);
+        let captionW = ffi.utf16(lpCaption);
 
-        let result = __ffi_call(
+        let result = ffi.call(
             user32_lib,
             "MessageBoxW",
             SIG_MESSAGEBOX_W,
             [hwnd, textW, captionW, uType]
         );
 
-        __ffi_free(textW);
-        __ffi_free(captionW);
+        ffi.free(textW);
+        ffi.free(captionW);
 
         return result;
     },
 
     FindWindowW: func(classNameOrNull, windowNameOrNull) {
-        let classW = classNameOrNull == null ? 0 : __ffi_utf16(classNameOrNull);
-        let nameW = windowNameOrNull == null ? 0 : __ffi_utf16(windowNameOrNull);
+        let classW = classNameOrNull == null ? 0 : ffi.utf16(classNameOrNull);
+        let nameW = windowNameOrNull == null ? 0 : ffi.utf16(windowNameOrNull);
 
-        let hwnd = __ffi_call(user32_lib, "FindWindowW", SIG_FINDWINDOW_W, [classW, nameW]);
+        let hwnd = ffi.call(user32_lib, "FindWindowW", SIG_FINDWINDOW_W, [classW, nameW]);
 
         if (classW != 0) {
-            __ffi_free(classW);
+            ffi.free(classW);
         }
         if (nameW != 0) {
-            __ffi_free(nameW);
+            ffi.free(nameW);
         }
 
         return hwnd;
     },
 
     FindWindowExW: func(parentHwnd, childAfterHwnd, classNameOrNull, windowNameOrNull) {
-        let classW = classNameOrNull == null ? 0 : __ffi_utf16(classNameOrNull);
-        let nameW = windowNameOrNull == null ? 0 : __ffi_utf16(windowNameOrNull);
+        let classW = classNameOrNull == null ? 0 : ffi.utf16(classNameOrNull);
+        let nameW = windowNameOrNull == null ? 0 : ffi.utf16(windowNameOrNull);
 
-        let hwnd = __ffi_call(user32_lib, "FindWindowExW", SIG_FINDWINDOWEX_W, [parentHwnd, childAfterHwnd, classW, nameW]);
+        let hwnd = ffi.call(user32_lib, "FindWindowExW", SIG_FINDWINDOWEX_W, [parentHwnd, childAfterHwnd, classW, nameW]);
 
         if (classW != 0) {
-            __ffi_free(classW);
+            ffi.free(classW);
         }
         if (nameW != 0) {
-            __ffi_free(nameW);
+            ffi.free(nameW);
         }
 
         return hwnd;
     },
 
     SetWindowTextW: func(hwnd, text) {
-        let textW = __ffi_utf16(text);
-        let ok = __ffi_call(user32_lib, "SetWindowTextW", SIG_SETWINDOWTEXT_W, [hwnd, textW]);
-        __ffi_free(textW);
+        let textW = ffi.utf16(text);
+        let ok = ffi.call(user32_lib, "SetWindowTextW", SIG_SETWINDOWTEXT_W, [hwnd, textW]);
+        ffi.free(textW);
         return ok;
     },
 
@@ -248,18 +249,18 @@ global user32 = {
         }
 
         let bufBytes = maxChars * 2;
-        let buf = __ffi_alloc(bufBytes);
+        let buf = ffi.alloc(bufBytes);
         if (buf == 0) {
             return "";
         }
 
-        let charsWritten = __ffi_call(user32_lib, "GetWindowTextW", SIG_GETWINDOWTEXT_W, [hwnd, buf, maxChars]);
+        let charsWritten = ffi.call(user32_lib, "GetWindowTextW", SIG_GETWINDOWTEXT_W, [hwnd, buf, maxChars]);
         let out = "";
         if (charsWritten > 0) {
-            out = __ffi_utf16_read(buf, charsWritten);
+            out = ffi.utf16_read(buf, charsWritten);
         }
 
-        __ffi_free(buf);
+        ffi.free(buf);
         return out;
     },
 
@@ -269,18 +270,18 @@ global user32 = {
             return "";
         }
 
-        let buf = __ffi_alloc(maxChars);
+        let buf = ffi.alloc(maxChars);
         if (buf == 0) {
             return "";
         }
 
-        let charsWritten = __ffi_call(user32_lib, "GetClassNameA", SIG_GETCLASSNAME_A, [hwnd, buf, maxChars]);
+        let charsWritten = ffi.call(user32_lib, "GetClassNameA", SIG_GETCLASSNAME_A, [hwnd, buf, maxChars]);
         let out = "";
         if (charsWritten > 0) {
-            out = __ffi_utf16_read(buf, charsWritten);
+            out = ffi.utf16_read(buf, charsWritten);
         }
 
-        __ffi_free(buf);
+        ffi.free(buf);
         return out;
     },
 
@@ -291,163 +292,163 @@ global user32 = {
         }
 
         let bufBytes = maxChars * 2;
-        let buf = __ffi_alloc(bufBytes);
+        let buf = ffi.alloc(bufBytes);
         if (buf == 0) {
             return "";
         }
 
-        let charsWritten = __ffi_call(user32_lib, "GetClassNameW", SIG_GETCLASSNAME_W, [hwnd, buf, maxChars]);
+        let charsWritten = ffi.call(user32_lib, "GetClassNameW", SIG_GETCLASSNAME_W, [hwnd, buf, maxChars]);
         let out = "";
         if (charsWritten > 0) {
-            out = __ffi_utf16_read(buf, charsWritten);
+            out = ffi.utf16_read(buf, charsWritten);
         }
 
-        __ffi_free(buf);
+        ffi.free(buf);
         return out;
     },
 
     ShowWindow: func(hwnd, cmdShow) {
-        return __ffi_call(user32_lib, "ShowWindow", SIG_SHOWWINDOW, [hwnd, cmdShow]);
+        return ffi.call(user32_lib, "ShowWindow", SIG_SHOWWINDOW, [hwnd, cmdShow]);
     },
 
     IsWindow: func(hwnd) {
-        return __ffi_call(user32_lib, "IsWindow", SIG_ISWINDOW, [hwnd]);
+        return ffi.call(user32_lib, "IsWindow", SIG_ISWINDOW, [hwnd]);
     },
 
     IsWindowVisible: func(hwnd) {
-        return __ffi_call(user32_lib, "IsWindowVisible", SIG_ISWINDOWVISIBLE, [hwnd]);
+        return ffi.call(user32_lib, "IsWindowVisible", SIG_ISWINDOWVISIBLE, [hwnd]);
     },
 
     SetActiveWindow: func(hwnd) {
-        return __ffi_call(user32_lib, "SetActiveWindow", SIG_SETACTIVEWINDOW, [hwnd]);
+        return ffi.call(user32_lib, "SetActiveWindow", SIG_SETACTIVEWINDOW, [hwnd]);
     },
 
     GetActiveWindow: func() {
-        return __ffi_call(user32_lib, "GetActiveWindow", SIG_GETACTIVEWINDOW, []);
+        return ffi.call(user32_lib, "GetActiveWindow", SIG_GETACTIVEWINDOW, []);
     },
 
     SetFocus: func(hwnd) {
-        return __ffi_call(user32_lib, "SetFocus", SIG_SETFOCUS, [hwnd]);
+        return ffi.call(user32_lib, "SetFocus", SIG_SETFOCUS, [hwnd]);
     },
 
     GetFocus: func() {
-        return __ffi_call(user32_lib, "GetFocus", SIG_GETFOCUS, []);
+        return ffi.call(user32_lib, "GetFocus", SIG_GETFOCUS, []);
     },
 
     SetForegroundWindow: func(hwnd) {
-        return __ffi_call(user32_lib, "SetForegroundWindow", SIG_SETFOREGROUNDWINDOW, [hwnd]);
+        return ffi.call(user32_lib, "SetForegroundWindow", SIG_SETFOREGROUNDWINDOW, [hwnd]);
     },
 
     GetForegroundWindow: func() {
-        return __ffi_call(user32_lib, "GetForegroundWindow", SIG_GETFOREGROUNDWINDOW, []);
+        return ffi.call(user32_lib, "GetForegroundWindow", SIG_GETFOREGROUNDWINDOW, []);
     },
 
     GetDesktopWindow: func() {
-        return __ffi_call(user32_lib, "GetDesktopWindow", SIG_GETDESKTOPWINDOW, []);
+        return ffi.call(user32_lib, "GetDesktopWindow", SIG_GETDESKTOPWINDOW, []);
     },
 
     BringWindowToTop: func(hwnd) {
-        return __ffi_call(user32_lib, "BringWindowToTop", SIG_BRINGWINDOWTOTOP, [hwnd]);
+        return ffi.call(user32_lib, "BringWindowToTop", SIG_BRINGWINDOWTOTOP, [hwnd]);
     },
 
     EnableWindow: func(hwnd, enable) {
-        return __ffi_call(user32_lib, "EnableWindow", SIG_ENABLEWINDOW, [hwnd, enable]);
+        return ffi.call(user32_lib, "EnableWindow", SIG_ENABLEWINDOW, [hwnd, enable]);
     },
 
     SetWindowPos: func(hwnd, hwndInsertAfter, x, y, cx, cy, flags) {
-        return __ffi_call(user32_lib, "SetWindowPos", SIG_SETWINDOWPOS, [hwnd, hwndInsertAfter, x, y, cx, cy, flags]);
+        return ffi.call(user32_lib, "SetWindowPos", SIG_SETWINDOWPOS, [hwnd, hwndInsertAfter, x, y, cx, cy, flags]);
     },
 
     PostMessageW: func(hwnd, msg, wParam, lParam) {
-        return __ffi_call(user32_lib, "PostMessageW", SIG_POSTMESSAGE_W, [hwnd, msg, wParam, lParam]);
+        return ffi.call(user32_lib, "PostMessageW", SIG_POSTMESSAGE_W, [hwnd, msg, wParam, lParam]);
     },
 
     SendMessageW: func(hwnd, msg, wParam, lParam) {
-        return __ffi_call(user32_lib, "SendMessageW", SIG_SENDMESSAGE_W, [hwnd, msg, wParam, lParam]);
+        return ffi.call(user32_lib, "SendMessageW", SIG_SENDMESSAGE_W, [hwnd, msg, wParam, lParam]);
     },
 
     GetWindowThreadProcessId: func(hwnd, processIdOutPtrOrNull) {
         let outPtr = processIdOutPtrOrNull == null ? 0 : processIdOutPtrOrNull;
-        return __ffi_call(user32_lib, "GetWindowThreadProcessId", SIG_GETWINDOWTHREADPROCESSID, [hwnd, outPtr]);
+        return ffi.call(user32_lib, "GetWindowThreadProcessId", SIG_GETWINDOWTHREADPROCESSID, [hwnd, outPtr]);
     },
 
     CreateWindowExW: func(exStyle, className, windowName, style, x, y, width, height, parentHwnd, menuHandle, instanceHandleOrNull, paramOrNull) {
-        let classW = __ffi_utf16(className);
-        let nameW = __ffi_utf16(windowName);
+        let classW = ffi.utf16(className);
+        let nameW = ffi.utf16(windowName);
         let hinst = instanceHandleOrNull == null ? kernel32.GetModuleHandleW(null) : instanceHandleOrNull;
         let parent = parentHwnd == null ? 0 : parentHwnd;
         let menu = menuHandle == null ? 0 : menuHandle;
         let lparam = paramOrNull == null ? 0 : paramOrNull;
 
-        let hwnd = __ffi_call(
+        let hwnd = ffi.call(
             user32_lib,
             "CreateWindowExW",
             SIG_CREATEWINDOWEX_W,
             [exStyle, classW, nameW, style, x, y, width, height, parent, menu, hinst, lparam]
         );
 
-        __ffi_free(classW);
-        __ffi_free(nameW);
+        ffi.free(classW);
+        ffi.free(nameW);
 
         return hwnd;
     },
 
     RegisterHotKey: func(hwndOrNull, hotkeyId, modifiers, vkey) {
         let h = hwndOrNull == null ? 0 : hwndOrNull;
-        return __ffi_call(user32_lib, "RegisterHotKey", SIG_REGISTERHOTKEY, [h, hotkeyId, modifiers, vkey]);
+        return ffi.call(user32_lib, "RegisterHotKey", SIG_REGISTERHOTKEY, [h, hotkeyId, modifiers, vkey]);
     },
 
     UnregisterHotKey: func(hwndOrNull, hotkeyId) {
         let h = hwndOrNull == null ? 0 : hwndOrNull;
-        return __ffi_call(user32_lib, "UnregisterHotKey", SIG_UNREGISTERHOTKEY, [h, hotkeyId]);
+        return ffi.call(user32_lib, "UnregisterHotKey", SIG_UNREGISTERHOTKEY, [h, hotkeyId]);
     },
 
     DestroyWindow: func(hwnd) {
-        return __ffi_call(user32_lib, "DestroyWindow", SIG_DESTROYWINDOW, [hwnd]);
+        return ffi.call(user32_lib, "DestroyWindow", SIG_DESTROYWINDOW, [hwnd]);
     },
 
     UpdateWindow: func(hwnd) {
-        return __ffi_call(user32_lib, "UpdateWindow", SIG_UPDATEWINDOW, [hwnd]);
+        return ffi.call(user32_lib, "UpdateWindow", SIG_UPDATEWINDOW, [hwnd]);
     },
 
     DefWindowProcW: func(hwnd, msg, wParam, lParam) {
-        return __ffi_call(user32_lib, "DefWindowProcW", SIG_DEFWINDOWPROC_W, [hwnd, msg, wParam, lParam]);
+        return ffi.call(user32_lib, "DefWindowProcW", SIG_DEFWINDOWPROC_W, [hwnd, msg, wParam, lParam]);
     },
 
     RegisterClassExW: func(wndClass) {
-        return __ffi_call(user32_lib, "RegisterClassExW", SIG_REGISTERCLASSEX_W, [wndClass]);
+        return ffi.call(user32_lib, "RegisterClassExW", SIG_REGISTERCLASSEX_W, [wndClass]);
     },
 
     UnregisterClassW: func(className, hInstance) {
-        let classW = __ffi_utf16(className);
-        let result = __ffi_call(user32_lib, "UnregisterClassW", SIG_UNREGISTERCLASS_W, [classW, hInstance]);
-        __ffi_free(classW);
+        let classW = ffi.utf16(className);
+        let result = ffi.call(user32_lib, "UnregisterClassW", SIG_UNREGISTERCLASS_W, [classW, hInstance]);
+        ffi.free(classW);
         return result;
     },
 
     MessageLoop: func() {
-        let msgBuf = __ffi_alloc_struct("MSG");
+        let msgBuf = ffi.alloc_struct("MSG");
 
         while (true) {
-            let ret = __ffi_call(user32_lib, "GetMessageW", SIG_GETMESSAGE_W, [msgBuf, 0, 0, 0]);
+            let ret = ffi.call(user32_lib, "GetMessageW", SIG_GETMESSAGE_W, [msgBuf, 0, 0, 0]);
 
             if (ret == -1) {
-                __ffi_free(msgBuf);
+                ffi.free(msgBuf);
                 return -1;
             }
 
             if (ret == 0) {
-                __ffi_free(msgBuf);
+                ffi.free(msgBuf);
                 return 0;
             }
 
-            __ffi_call(user32_lib, "TranslateMessage", SIG_TRANSLATEMESSAGE, [msgBuf]);
-            __ffi_call(user32_lib, "DispatchMessageW", SIG_DISPATCHMESSAGE_W, [msgBuf]);
+            ffi.call(user32_lib, "TranslateMessage", SIG_TRANSLATEMESSAGE, [msgBuf]);
+            ffi.call(user32_lib, "DispatchMessageW", SIG_DISPATCHMESSAGE_W, [msgBuf]);
         }
     },
 
     PostQuit: func(exitCodeOrNull) {
         let code = exitCodeOrNull == null ? 0 : exitCodeOrNull;
-        return __ffi_call(user32_lib, "PostQuitMessage", SIG_POSTQUITMESSAGE, [code]);
+        return ffi.call(user32_lib, "PostQuitMessage", SIG_POSTQUITMESSAGE, [code]);
     },
 }

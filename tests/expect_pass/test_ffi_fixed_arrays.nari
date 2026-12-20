@@ -1,3 +1,4 @@
+import ffi from "std/ffi";
 type FixedArrayLayout {
     prefix: u8;
     values: u16[3];
@@ -10,7 +11,7 @@ type FixedArrayAliasLayout {
     values: FixedArrayWordAlias[3];
 }
 
-let members = __ffi_membersof("FixedArrayLayout")
+let members = ffi.membersof("FixedArrayLayout")
 if (members.fields.length != 3) {
     panic("fixed FFI array was expanded into multiple logical fields")
 }
@@ -19,19 +20,19 @@ if (members.fields[1].name != "values" || members.fields[1].count != 3) {
 }
 
 // C ABI layout: prefix@0, values@2, suffix@8, sizeof=12.
-if (__ffi_sizeof("FixedArrayLayout") != 12) {
+if (ffi.sizeof("FixedArrayLayout") != 12) {
     panic("fixed FFI array layout has the wrong ABI size")
 }
-if (__ffi_sizeof("FixedArrayAliasLayout") != 6) {
+if (ffi.sizeof("FixedArrayAliasLayout") != 6) {
     panic("primitive aliases were not resolved in fixed FFI arrays")
 }
 
-let ptr = __ffi_alloc_struct("FixedArrayLayout")
+let ptr = ffi.alloc_struct("FixedArrayLayout")
 if (ptr == 0) {
     panic("could not allocate fixed-array FFI struct")
 }
 
-if (!__ffi_write_struct(ptr, "FixedArrayLayout", {
+if (!ffi.write_struct(ptr, "FixedArrayLayout", {
     prefix: 7,
     values: [100, 200, 300],
     suffix: 400000
@@ -39,7 +40,7 @@ if (!__ffi_write_struct(ptr, "FixedArrayLayout", {
     panic("valid fixed FFI array write failed")
 }
 
-if (__ffi_write_struct(ptr, "FixedArrayLayout", {
+if (ffi.write_struct(ptr, "FixedArrayLayout", {
     prefix: 9,
     values: [1, 2],
     suffix: 10
@@ -47,8 +48,8 @@ if (__ffi_write_struct(ptr, "FixedArrayLayout", {
     panic("wrong-length fixed FFI array write succeeded")
 }
 
-let value = __ffi_read_struct(ptr, "FixedArrayLayout")
-__ffi_free(ptr)
+let value = ffi.read_struct(ptr, "FixedArrayLayout")
+ffi.free(ptr)
 
 if (value.prefix != 7 || value.suffix != 400000) {
     panic("fixed FFI array corrupted neighboring fields")

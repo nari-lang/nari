@@ -1,3 +1,4 @@
+import ffi from "std/ffi";
 import platform from "std/platform";
 union FFIUnionPayload {
     bytes: u8[12];
@@ -11,7 +12,7 @@ type FFIUnionEnvelope {
     tail: u16;
 }
 
-let members = __ffi_membersof("FFIUnionPayload")
+let members = ffi.membersof("FFIUnionPayload")
 if (members.union != "FFIUnionPayload" || members.struct != null) {
     panic("union declaration kind was not preserved")
 }
@@ -20,20 +21,20 @@ if (members.fields.length != 3 || members.fields[0].count != 12) {
 }
 
 // max(sizeof(u8[12]), sizeof(u32), sizeof(u64)) rounded to alignof(u64).
-if (__ffi_sizeof("FFIUnionPayload") != 16) {
+if (ffi.sizeof("FFIUnionPayload") != 16) {
     panic("union has the wrong ABI size")
 }
 // tag@0, payload@8, tail@24, rounded to 8-byte alignment.
-if (__ffi_sizeof("FFIUnionEnvelope") != 32) {
+if (ffi.sizeof("FFIUnionEnvelope") != 32) {
     panic("embedded union has the wrong ABI layout")
 }
 
-let ptr = __ffi_alloc_struct("FFIUnionPayload")
-if (!__ffi_write_struct(ptr, "FFIUnionPayload", { bytes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })) {
+let ptr = ffi.alloc_struct("FFIUnionPayload")
+if (!ffi.write_struct(ptr, "FFIUnionPayload", { bytes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })) {
     panic("union write failed")
 }
-let value = __ffi_read_struct(ptr, "FFIUnionPayload")
-__ffi_free(ptr)
+let value = ffi.read_struct(ptr, "FFIUnionPayload")
+ffi.free(ptr)
 if (value.word == 0 || value.wide == 0 || value.bytes[0] != 1 || value.bytes[11] != 12) {
     panic("union fields did not overlap at offset zero")
 }
@@ -46,8 +47,8 @@ if (platform.os == "macos") {
 } else if (platform.os == "windows") {
     libc_name = "msvcrt.dll"
 }
-let libc = __ffi_load_library(libc_name)
-let rejected = __ffi_call(libc, "memset", {
+let libc = ffi.load_library(libc_name)
+let rejected = ffi.call(libc, "memset", {
     returns: "pointer",
     params: [members, "int", "ulong"]
 }, [{ word: 0 }, 0, 0])

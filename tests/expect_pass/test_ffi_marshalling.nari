@@ -1,3 +1,4 @@
+import ffi from "std/ffi";
 import platform from "std/platform";
 let libc_name = "libc.so.6"
 if (platform.os == "macos") {
@@ -5,9 +6,9 @@ if (platform.os == "macos") {
 } else if (platform.os == "windows") {
     libc_name = "msvcrt.dll"
 }
-let libc = __ffi_load_library(libc_name)
+let libc = ffi.load_library(libc_name)
 
-let parsed = __ffi_call(libc, "strtod", {
+let parsed = ffi.call(libc, "strtod", {
     returns: "double",
     params: ["string", "pointer"]
 }, ["12.5", 0])
@@ -15,7 +16,7 @@ if (parsed != 12.5) {
     panic("fixed FFI scalar marshalling failed")
 }
 
-let written = __ffi_call(libc, "printf", {
+let written = ffi.call(libc, "printf", {
     returns: "int",
     params: ["string"],
     variadic: true

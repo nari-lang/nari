@@ -655,6 +655,11 @@ void Compiler::compile_expr(const Expr *expr) {
 
     if ((expr) != nullptr && (expr)->kind == ExprKind::Ident) {
         const auto *var = static_cast<const IdentExpr *>(expr);
+        // Parser-made ref to an internal builtin (FFI library load). Load by id.
+        if (var->internal_builtin_id != 0) {
+            ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, var->internal_builtin_id);
+            return;
+        }
         uint16_t idx = ctx->resolve_local(var->name);
         if (idx != 0xFFFF) {
             ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);

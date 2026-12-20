@@ -105,14 +105,15 @@ def main():
         tmp = Path(temporary)
 
         # A real compiled file should still work.
-        (tmp / "ok.nari").write_text("""union NaricRoundtripUnion {
+        (tmp / "ok.nari").write_text("""import ffi from "std/ffi";
+union NaricRoundtripUnion {
   bytes: u8[12];
   wide: u64;
 }
 
 func start() {
-  let members = __ffi_membersof("NaricRoundtripUnion");
-  if (members.union != "NaricRoundtripUnion" || members.fields[0].count != 12 || __ffi_sizeof("NaricRoundtripUnion") != 16) {
+  let members = ffi.membersof("NaricRoundtripUnion");
+  if (members.union != "NaricRoundtripUnion" || members.fields[0].count != 12 || ffi.sizeof("NaricRoundtripUnion") != 16) {
     panic("union metadata did not survive .naric round-trip");
   }
 }

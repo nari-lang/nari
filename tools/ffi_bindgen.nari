@@ -1566,7 +1566,7 @@ func toFfiExpr(typeRef, aliases, aggregateNames) {
         if (structName == null || aggregateNames == null || !aggregateNames.has_key(structName)) {
             return null
         }
-        return "__ffi_membersof(\"" + structName + "\")"
+        return "ffi.membersof(\"" + structName + "\")"
     }
     if (typeTag(resolved) == "named") {
         return null
@@ -2698,6 +2698,7 @@ func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macr
     lines.push("// ABI model: " + abi)
     lines.push("")
     lines.push("import platform from \"std/platform\";")
+    lines.push("import ffi from \"std/ffi\";")
     lines.push("")
 
     if (skipped.length() > 0) {
@@ -2942,7 +2943,7 @@ func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macr
             let callTarget = null
             if (libs == null) {
                 // single-lib: direct call.
-                callTarget = "__ffi_call(" + sanitizeIdentifier(wrapperName) + "_lib, \"" + fnName + "\", " + sigVar + ", "
+                callTarget = "ffi.call(" + sanitizeIdentifier(wrapperName) + "_lib, \"" + fnName + "\", " + sigVar + ", "
             } else {
                 // multi-lib: route through the cached call helper.
                 callTarget = callHelperName + "(\"" + fnName + "\", " + sigVar + ", "
@@ -3038,7 +3039,7 @@ func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macr
             lines.push("    let lib = " + loaderVar + ".cache[name]")
             lines.push("    if (lib == null) {")
             lines.push("        for (entry in " + loaderVar + ".libs) {")
-            lines.push("            if (__ffi_get_symbol(entry.lib, name) != null) {")
+            lines.push("            if (ffi.get_symbol(entry.lib, name) != null) {")
             lines.push("                lib = entry.lib")
             lines.push("                " + loaderVar + ".cache[name] = lib")
             lines.push("                break")
@@ -3048,7 +3049,7 @@ func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macr
             lines.push("            panic(\"" + wrapperName + ": symbol '\" + name + \"' is not exported by any loaded library\")")
             lines.push("        }")
             lines.push("    }")
-            lines.push("    return __ffi_call(lib, name, sig, args)")
+            lines.push("    return ffi.call(lib, name, sig, args)")
             lines.push("}")
             lines.push("")
         }

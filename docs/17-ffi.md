@@ -2,6 +2,8 @@
 
 The Nari language supports calling C library functions directly through its Foreign Function Interface (FFI). This allows you to use existing C libraries without needing to write wrapper code.
 
+Import the FFI module first: `import ffi from "std/ffi";`
+
 ## Loading Libraries
 
 Use the `import` syntax to load a shared library:
@@ -54,10 +56,10 @@ if (libc.loaded) {
 
 ## Calling C Functions
 
-Use the `__ffi_call` builtin to call C functions:
+Use the `ffi.call` builtin to call C functions:
 
 ```nari
-__ffi_call(library, "function_name", signature, arguments)
+ffi.call(library, "function_name", signature, arguments)
 ```
 
 ### Parameters
@@ -71,40 +73,40 @@ __ffi_call(library, "function_name", signature, arguments)
 
 For Windows `W` APIs (such as `MessageBoxW`) that expect UTF-16 pointers, use:
 
-- `__ffi_utf16(str)` -> returns a pointer (as integer) to a null-terminated UTF-16 buffer
-- `__ffi_alloc(sizeBytes)` -> allocates a zeroed writable buffer for output parameters
-- `__ffi_utf16_read(ptr, maxUnits?)` -> reads UTF-16 memory back into a Nari UTF-8 string
-- `__ffi_free(ptr)` -> frees memory previously allocated by `__ffi_utf16`
+- `ffi.utf16(str)` -> returns a pointer (as integer) to a null-terminated UTF-16 buffer
+- `ffi.alloc(sizeBytes)` -> allocates a zeroed writable buffer for output parameters
+- `ffi.utf16_read(ptr, maxUnits?)` -> reads UTF-16 memory back into a Nari UTF-8 string
+- `ffi.free(ptr)` -> frees memory previously allocated by `ffi.utf16`
 
 Example:
 
 ```nari
 import user32 from "user32.dll"
 
-let textW = __ffi_utf16("Hello")
-let titleW = __ffi_utf16("Nari")
+let textW = ffi.utf16("Hello")
+let titleW = ffi.utf16("Nari")
 
-let result = __ffi_call(user32, "MessageBoxW", {
+let result = ffi.call(user32, "MessageBoxW", {
     returns: "int",
     params: ["pointer", "pointer", "pointer", "u32"]
 }, [0, textW, titleW, 0])
 
-__ffi_free(textW)
-__ffi_free(titleW)
+ffi.free(textW)
+ffi.free(titleW)
 ```
 
 For output APIs like `GetClassNameW(HWND, LPWSTR, int)`:
 
 ```nari
 let maxChars = 256
-let buf = __ffi_alloc(maxChars * 2) // WCHAR is 2 bytes
-let n = __ffi_call(user32, "GetClassNameW", {
+let buf = ffi.alloc(maxChars * 2) // WCHAR is 2 bytes
+let n = ffi.call(user32, "GetClassNameW", {
     returns: "int",
     params: ["pointer", "pointer", "int"]
 }, [hwnd, buf, maxChars])
 
-let className = n > 0 ? __ffi_utf16_read(buf, n) : ""
-__ffi_free(buf)
+let className = n > 0 ? ffi.utf16_read(buf, n) : ""
+ffi.free(buf)
 ```
 
 ### Function Signature
@@ -142,7 +144,7 @@ let str_sig = {
     params: ["string"]
 }
 
-let len = __ffi_call(libc, "strlen", str_sig, ["Hello, World!"])
+let len = ffi.call(libc, "strlen", str_sig, ["Hello, World!"])
 print("Length: " + len + "\n")  // Output: Length: 13
 ```
 
@@ -154,7 +156,7 @@ let abs_sig = {
     params: ["int"]
 }
 
-let result = __ffi_call(libc, "abs", abs_sig, [-42])
+let result = ffi.call(libc, "abs", abs_sig, [-42])
 print("abs(-42) = " + result + "\n")  // Output: abs(-42) = 42
 ```
 
@@ -166,7 +168,7 @@ let strcmp_sig = {
     params: ["string", "string"]
 }
 
-let cmp = __ffi_call(libc, "strcmp", strcmp_sig, ["hello", "world"])
+let cmp = ffi.call(libc, "strcmp", strcmp_sig, ["hello", "world"])
 if (cmp < 0) {
     print("hello comes before world\n")
 }
@@ -180,7 +182,7 @@ let puts_sig = {
     params: ["string"]
 }
 
-__ffi_call(libc, "puts", puts_sig, ["Hello from Nari!"])
+ffi.call(libc, "puts", puts_sig, ["Hello from Nari!"])
 ```
 
 ### Getting Current Time
@@ -191,7 +193,7 @@ let time_sig = {
     params: ["pointer"]
 }
 
-let timestamp = __ffi_call(libc, "time", time_sig, [0])
+let timestamp = ffi.call(libc, "time", time_sig, [0])
 print("Unix timestamp: " + timestamp + "\n")
 ```
 
@@ -207,14 +209,14 @@ let puts_sig = { returns: "int", params: ["string"] }
 
 // Call functions
 let message = "FFI is awesome!"
-let len = __ffi_call(libc, "strlen", str_len_sig, [message])
+let len = ffi.call(libc, "strlen", str_len_sig, [message])
 
-__ffi_call(libc, "puts", puts_sig, ["Message: " + message])
+ffi.call(libc, "puts", puts_sig, ["Message: " + message])
 print("Length: " + len + "\n")
 
 let numbers = [-10, -5, 0, 5, 10]
 for (num in numbers) {
-    let abs_val = __ffi_call(libc, "abs", abs_sig, [num])
+    let abs_val = ffi.call(libc, "abs", abs_sig, [num])
     print("abs(" + num + ") = " + abs_val + "\n")
 }
 ```
@@ -242,7 +244,7 @@ For more complex headers, a Clang AST backend is also available:
 ### Multiple libraries
 
 By default the generator emits a single `import lib from "<name>"` and calls
-`__ffi_call(lib, ...)` directly in each wrapper. To spread symbols across several
+`ffi.call(lib, ...)` directly in each wrapper. To spread symbols across several
 shared libraries, pass `--module-name <Name>` and `--libs lib1,lib2,...`:
 
 ```bash
@@ -314,7 +316,7 @@ The generator preprocesses the header with `cc -E -P` (or `clang-cl /EP` when
 - `type` aliases for supported `typedef`s
 - `type Name { ... }` declarations for supported `struct`s
 - pooled `global SIG_* = { returns: ..., params: [...] }` signature objects shared across matching function shapes
-- a `load_<Name>()` helper plus `<Name> = { ... }` wrapper object that calls through `__ffi_call(...)` (single lib) or a `<Name>_call(name, sig, args)` indirection that resolves the right library lazily (multi-lib mode)
+- a `load_<Name>()` helper plus `<Name> = { ... }` wrapper object that calls through `ffi.call(...)` (single lib) or a `<Name>_call(name, sig, args)` indirection that resolves the right library lazily (multi-lib mode)
 - object-like `#define` constants for supported macros, including integer aliases and simple `CLITERAL(Type){ ... }` struct literals
 
 The `legacy` backend is fast and works well for simpler C headers. The
@@ -380,7 +382,7 @@ let format_sig = {
 }
 
 // Call with variadic arguments
-let result = __ffi_call(raylib, "TextFormat", format_sig, [
+let result = ffi.call(raylib, "TextFormat", format_sig, [
     "Player: %s, Score: %d, Health: %.1f",
     "Alice",
     1000,
@@ -415,13 +417,13 @@ func TextFormat(format, arg1, arg2, arg3) {
     }
     
     if (arg3 != null) {
-        return __ffi_call(raylib, "TextFormat", sig, [format, arg1, arg2, arg3])
+        return ffi.call(raylib, "TextFormat", sig, [format, arg1, arg2, arg3])
     } else if (arg2 != null) {
-        return __ffi_call(raylib, "TextFormat", sig, [format, arg1, arg2])
+        return ffi.call(raylib, "TextFormat", sig, [format, arg1, arg2])
     } else if (arg1 != null) {
-        return __ffi_call(raylib, "TextFormat", sig, [format, arg1])
+        return ffi.call(raylib, "TextFormat", sig, [format, arg1])
     } else {
-        return __ffi_call(raylib, "TextFormat", sig, [format])
+        return ffi.call(raylib, "TextFormat", sig, [format])
     }
 }
 
@@ -466,9 +468,9 @@ Struct fields support these types:
 - `"double"` - Double-precision float
 - `"pointer"` - Pointer/string
 
-### Using `__ffi_membersof()` to Avoid Repetition
+### Using `ffi.membersof()` to Avoid Repetition
 
-Instead of manually specifying struct fields, use the `__ffi_membersof()` builtin to automatically extract field information from a Nari type declaration:
+Instead of manually specifying struct fields, use the `ffi.membersof()` builtin to automatically extract field information from a Nari type declaration:
 
 ```nari
 // Declare the type once
@@ -479,17 +481,17 @@ type Rectangle {
     height: f32;
 }
 
-// Use __ffi_membersof() in FFI signature
+// Use ffi.membersof() in FFI signature
 let draw_rect_sig = {
     returns: "void",
     params: [
-        __ffi_membersof("Rectangle"),  // Automatically extracts struct definition
+        ffi.membersof("Rectangle"),  // Automatically extracts struct definition
         "int"
     ]
 }
 ```
 
-The `__ffi_membersof()` function:
+The `ffi.membersof()` function:
 - Takes a type name as a string argument
 - Returns an object with `struct` and `fields` properties
 - Preserves field order from the type declaration
@@ -514,7 +516,7 @@ let rectangle = {
     height: 150.0
 }
 
-__ffi_call(raylib, "DrawRectangleRec", rect_sig, [rectangle, color])
+ffi.call(raylib, "DrawRectangleRec", rect_sig, [rectangle, color])
 ```
 
 ### Complete Raylib Example
@@ -530,11 +532,11 @@ type Rectangle {
     height: f32;
 }
 
-// Use __ffi_membersof() in the signature - no repetition!
+// Use ffi.membersof() in the signature - no repetition!
 let draw_rect_sig = {
     returns: "void",
     params: [
-        __ffi_membersof("Rectangle"),
+        ffi.membersof("Rectangle"),
         "int"
     ]
 }
@@ -549,7 +551,7 @@ let rect = {
 
 // Initialize window
 let init_sig = { returns: "void", params: ["int", "int", "string"] }
-__ffi_call(raylib, "InitWindow", init_sig, [800, 600, "Struct FFI Test"])
+ffi.call(raylib, "InitWindow", init_sig, [800, 600, "Struct FFI Test"])
 
 // Main loop
 let should_close_sig = { returns: "int", params: [] }
@@ -557,25 +559,25 @@ let begin_sig = { returns: "void", params: [] }
 let end_sig = { returns: "void", params: [] }
 let clear_sig = { returns: "void", params: ["int"] }
 
-while (!__ffi_call(raylib, "WindowShouldClose", should_close_sig, [])) {
-    __ffi_call(raylib, "BeginDrawing", begin_sig, [])
-    __ffi_call(raylib, "ClearBackground", clear_sig, [0x181818FF])
+while (!ffi.call(raylib, "WindowShouldClose", should_close_sig, [])) {
+    ffi.call(raylib, "BeginDrawing", begin_sig, [])
+    ffi.call(raylib, "ClearBackground", clear_sig, [0x181818FF])
     
     // Draw rectangle using struct
-    __ffi_call(raylib, "DrawRectangleRec", draw_rect_sig, [rect, 0xFF0000FF])
+    ffi.call(raylib, "DrawRectangleRec", draw_rect_sig, [rect, 0xFF0000FF])
     
-    __ffi_call(raylib, "EndDrawing", end_sig, [])
+    ffi.call(raylib, "EndDrawing", end_sig, [])
 }
 
 let close_sig = { returns: "void", params: [] }
-__ffi_call(raylib, "CloseWindow", close_sig, [])
+ffi.call(raylib, "CloseWindow", close_sig, [])
 ```
 
 ### Struct Return Values
 
 Structs can also be returned from C functions. The FFI will automatically unpack them into Nari objects.
 
-The recommended approach is to use `__ffi_membersof()`:
+The recommended approach is to use `ffi.membersof()`:
 
 ```nari
 type Vector2 {
@@ -584,11 +586,11 @@ type Vector2 {
 }
 
 let get_mouse_pos_sig = {
-    returns: __ffi_membersof("Vector2"),
+    returns: ffi.membersof("Vector2"),
     params: []
 }
 
-let pos = __ffi_call(raylib, "GetMousePosition", get_mouse_pos_sig, [])
+let pos = ffi.call(raylib, "GetMousePosition", get_mouse_pos_sig, [])
 print("Mouse: " + pos.x + ", " + pos.y + "\n")
 ```
 
@@ -606,7 +608,7 @@ let get_mouse_pos_sig = {
     params: []
 }
 
-let pos = __ffi_call(raylib, "GetMousePosition", get_mouse_pos_sig, [])
+let pos = ffi.call(raylib, "GetMousePosition", get_mouse_pos_sig, [])
 print("Mouse: " + pos.x + ", " + pos.y + "\n")
 ```
 
@@ -629,7 +631,7 @@ For advanced FFI usage, you can work with struct pointers directly. This is esse
 
 ### Struct Pointer Functions
 
-#### `__ffi_sizeof(typename)`
+#### `ffi.sizeof(typename)`
 Returns the size in bytes of a struct type, including proper alignment.
 
 ```nari
@@ -638,30 +640,30 @@ type Point {
     y: f32;
 }
 
-let size = __ffi_sizeof("Point");  // Returns 8 (2 floats x 4 bytes)
+let size = ffi.sizeof("Point");  // Returns 8 (2 floats x 4 bytes)
 ```
 
-#### `__ffi_alloc_struct(typename)`
+#### `ffi.alloc_struct(typename)`
 Allocates zero-initialized memory for a struct and returns a pointer to it as an integer.
 
 ```nari
-let ptr = __ffi_alloc_struct("Point");  // Returns pointer as int64
+let ptr = ffi.alloc_struct("Point");  // Returns pointer as int64
 ```
 
-#### `__ffi_read_struct(ptr, typename)`
+#### `ffi.read_struct(ptr, typename)`
 Reads a struct from memory and returns it as a Nari object.
 
 ```nari
-let point = __ffi_read_struct(ptr, "Point");
+let point = ffi.read_struct(ptr, "Point");
 print("x: " + to_string(point.x) + ", y: " + to_string(point.y));
 ```
 
-#### `__ffi_write_struct(ptr, typename, object)`
+#### `ffi.write_struct(ptr, typename, object)`
 Writes a Nari object to struct memory.
 
 ```nari
 let point_obj = { x: 10.5, y: 20.7 };
-__ffi_write_struct(ptr, "Point", point_obj);
+ffi.write_struct(ptr, "Point", point_obj);
 ```
 
 ### Pointer Type Syntax
@@ -701,25 +703,25 @@ let SIG_DISPATCHMESSAGE_W = { returns: "long", params: ["MSG*"] };
 
 // Implement message loop in pure Nari
 func MessageLoop() {
-    let msgBuf = __ffi_alloc_struct("MSG");
+    let msgBuf = ffi.alloc_struct("MSG");
     
     while (true) {
-        let ret = __ffi_call(user32_lib, "GetMessageW", SIG_GETMESSAGE_W, [msgBuf, 0, 0, 0]);
+        let ret = ffi.call(user32_lib, "GetMessageW", SIG_GETMESSAGE_W, [msgBuf, 0, 0, 0]);
         
         if (ret == -1) {
-            __ffi_free(msgBuf);
+            ffi.free(msgBuf);
             return -1;
         }
         
         if (ret == 0) {
             // WM_QUIT received, read wParam from MSG
-            let msg = __ffi_read_struct(msgBuf, "MSG");
-            __ffi_free(msgBuf);
+            let msg = ffi.read_struct(msgBuf, "MSG");
+            ffi.free(msgBuf);
             return msg.wParam;
         }
         
-        __ffi_call(user32_lib, "TranslateMessage", SIG_TRANSLATEMESSAGE, [msgBuf]);
-        __ffi_call(user32_lib, "DispatchMessageW", SIG_DISPATCHMESSAGE_W, [msgBuf]);
+        ffi.call(user32_lib, "TranslateMessage", SIG_TRANSLATEMESSAGE, [msgBuf]);
+        ffi.call(user32_lib, "DispatchMessageW", SIG_DISPATCHMESSAGE_W, [msgBuf]);
     }
 }
 ```
@@ -729,9 +731,9 @@ func MessageLoop() {
 Always free allocated struct memory when done:
 
 ```nari
-let ptr = __ffi_alloc_struct("MyStruct");
+let ptr = ffi.alloc_struct("MyStruct");
 // ... use the struct ...
-__ffi_free(ptr);  // Clean up
+ffi.free(ptr);  // Clean up
 ```
 
 ### Struct Pointer Implementation Details
@@ -748,7 +750,7 @@ Nari supports creating native C function pointers from Nari functions, enabling 
 
 ### Creating Callbacks
 
-Use `__ffi_create_callback` to create a native function pointer:
+Use `ffi.create_callback` to create a native function pointer:
 
 ```nari
 func MyCallback(arg1, arg2, arg3) {
@@ -761,18 +763,18 @@ let callback_sig = {
     params: ["int", "pointer", "float"]
 }
 
-let callback_ptr = __ffi_create_callback(callback_sig, MyCallback);
+let callback_ptr = ffi.create_callback(callback_sig, MyCallback);
 // callback_ptr is now a native function pointer (as an integer)
 ```
 
 ### Callback Signature
 
-The signature object is the same format as `__ffi_call`:
+The signature object is the same format as `ffi.call`:
 - `returns`: Return type as a string
 - `params`: Array of parameter types
 
 **Supported Types:**
-- All the same types as `__ffi_call`: `void`, `int`, `long`, `float`, `double`, `bool`, `pointer`, etc.
+- All the same types as `ffi.call`: `void`, `int`, `long`, `float`, `double`, `bool`, `pointer`, etc.
 - Pointer syntax: `"MSG*"`, `"HWND*"`, etc.
 
 ### Freeing Callbacks
@@ -780,7 +782,7 @@ The signature object is the same format as `__ffi_call`:
 Always free callbacks when done to avoid memory leaks:
 
 ```nari
-__ffi_free_callback(callback_ptr);
+ffi.free_callback(callback_ptr);
 ```
 
 ### Win32 Window Procedure Example
@@ -794,7 +796,7 @@ import kernel32 from "kernel32.dll";
 // Define window procedure
 func MyWndProc(hwnd, msg, wParam, lParam) {
     if (msg == 0x0002) {  // WM_DESTROY
-        __ffi_call(user32, "PostQuitMessage", {
+        ffi.call(user32, "PostQuitMessage", {
             returns: "void",
             params: ["int"]
         }, [0]);
@@ -802,7 +804,7 @@ func MyWndProc(hwnd, msg, wParam, lParam) {
     }
     
     // Default window processing
-    return __ffi_call(user32, "DefWindowProcW", {
+    return ffi.call(user32, "DefWindowProcW", {
         returns: "long",
         params: ["pointer", "u32", "u64", "i64"]
     }, [hwnd, msg, wParam, lParam]);
@@ -825,23 +827,23 @@ type WNDCLASSEXW {
 }
 
 // Create callback for window procedure
-let wndproc = __ffi_create_callback({
+let wndproc = ffi.create_callback({
     returns: "long",
     params: ["pointer", "u32", "u64", "i64"]
 }, MyWndProc);
 
 // Get module handle
-let hInstance = __ffi_call(kernel32, "GetModuleHandleW", {
+let hInstance = ffi.call(kernel32, "GetModuleHandleW", {
     returns: "pointer",
     params: ["pointer"]
 }, [0]);
 
 // Create class name
-let className = __ffi_utf16("NariWindow");
+let className = ffi.utf16("NariWindow");
 
 // Register window class
 let wc = {
-    cbSize: __ffi_sizeof("WNDCLASSEXW"),
+    cbSize: ffi.sizeof("WNDCLASSEXW"),
     style: 0x0003,  // CS_HREDRAW | CS_VREDRAW
     lpfnWndProc: wndproc,  // Our callback!
     cbClsExtra: 0,
@@ -855,17 +857,17 @@ let wc = {
     hIconSm: 0
 };
 
-let atom = __ffi_call(user32, "RegisterClassExW", {
+let atom = ffi.call(user32, "RegisterClassExW", {
     returns: "u16",
-    params: [__ffi_membersof("WNDCLASSEXW")]
+    params: [ffi.membersof("WNDCLASSEXW")]
 }, [wc]);
 
 if (atom != 0) {
     print("Window class registered successfully!\n");
     
     // Create the window
-    let windowName = __ffi_utf16("My Nari Window");
-    let hwnd = __ffi_call(user32, "CreateWindowExW", {
+    let windowName = ffi.utf16("My Nari Window");
+    let hwnd = ffi.call(user32, "CreateWindowExW", {
         returns: "pointer",
         params: ["u32", "pointer", "pointer", "u32", 
                  "i32", "i32", "i32", "i32",
@@ -876,7 +878,7 @@ if (atom != 0) {
     
     if (hwnd != 0) {
         // Show window
-        __ffi_call(user32, "ShowWindow", {
+        ffi.call(user32, "ShowWindow", {
             returns: "bool",
             params: ["pointer", "int"]
         }, [hwnd, 5]);  // SW_SHOW
@@ -884,18 +886,18 @@ if (atom != 0) {
         // Message loop would go here...
     }
     
-    __ffi_free(windowName);
+    ffi.free(windowName);
 }
 
-__ffi_free(className);
+ffi.free(className);
 
 // Clean up callback when done
-__ffi_free_callback(wndproc);
+ffi.free_callback(wndproc);
 ```
 
 ### How Callbacks Work
 
-1. **Create**: `__ffi_create_callback` allocates executable memory and sets up a trampoline
+1. **Create**: `ffi.create_callback` allocates executable memory and sets up a trampoline
 2. **Trampoline**: When native code calls the function pointer, it enters a bridge function
 3. **Marshal**: C arguments are converted to Nari Values
 4. **Execute**: The Nari function is called with the converted arguments
@@ -903,7 +905,7 @@ __ffi_free_callback(wndproc);
 
 ### Callback Memory Management
 
-- Callbacks remain valid until `__ffi_free_callback` is called
+- Callbacks remain valid until `ffi.free_callback` is called
 - The Nari function is kept alive (GC-safe) while the callback exists
 - Always free callbacks to avoid memory leaks
 - Be careful not to free callbacks that native code is still using
@@ -921,7 +923,7 @@ __ffi_free_callback(wndproc);
 2. **Struct Arrays**: Arrays of structs or structs containing arrays are not yet supported
 3. **Variadic Callbacks**: Cannot create callbacks with variadic parameters
 4. **Variadic Structs**: Passing structs to variadic functions is not well-supported
-5. **Struct Pointer Limitations**: When using `__ffi_read_struct` and `__ffi_write_struct`:
+5. **Struct Pointer Limitations**: When using `ffi.read_struct` and `ffi.write_struct`:
    - Struct fields must match the type declaration exactly
    - Missing fields in write operations will trigger warnings but continue
    - No support for nested structs or arrays within structs
@@ -947,7 +949,7 @@ If a library fails to load, the returned object will have:
 }
 ```
 
-If a symbol is not found, `__ffi_call` returns `<null>`.
+If a symbol is not found, `ffi.call` returns `<null>`.
 
 ## Platform-Specific Notes
 

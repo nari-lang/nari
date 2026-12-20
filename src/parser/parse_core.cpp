@@ -224,7 +224,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 const auto &exports = native_module_exports(nari::module_origin_for_std_name(mod_name));
                 if (!exports.empty()) {
                     handled_native = true;
-                    // Native module: no source to parse. 
+                    // Native module: no source to parse.
                     // Register the exports, the namespace object is built at runtime.
                     for (const auto &e : exports) {
                         module_export_registry[inc_path].push_back(ModuleExportBinding{ e.name, e.name });
@@ -549,8 +549,12 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                     return true;
                 }
 
-                // transform into `let var_name = __ffi_load_library("path");`
-                auto load_call = std::make_unique<nari::CallExpr>(std::make_unique<nari::IdentExpr>("__ffi_load_library"));
+                // transform into `let var_name = ffi.load_library("path");`
+                auto load_ident = std::make_unique<nari::IdentExpr>("__ffi_load_library");
+#ifndef DISABLE_FFI
+                load_ident->internal_builtin_id = static_cast<uint16_t>(InternalBuiltin::builtin_ffi_load_library);
+#endif
+                auto load_call = std::make_unique<nari::CallExpr>(std::move(load_ident));
                 load_call->args.push_back(std::make_unique<nari::StringExpr>(lib_path));
 
                 auto var_decl = std::make_unique<nari::VarDeclStmt>(var_name, std::move(load_call), VarDeclCtrl::LOCAL);

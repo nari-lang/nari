@@ -1,0 +1,16 @@
+// std/ffi is a native module. This file is declarations for the LSP only.
+export func load_library(path) {}
+export func get_symbol(lib, name) {}
+export func call(lib, name, sig, args) {}
+export func membersof(type) {}
+export func alloc(size) {}
+export func alloc_struct(type) {}
+export func managed_struct(type) {}
+export func read_struct(ptr, type) {}
+export func write_struct(ptr, type, value) {}
+export func sizeof(type) {}
+export func utf16(str) {}
+export func utf16_read(ptr) {}
+export func free(ptr) {}
+export func create_callback(fn, sig) {}
+export func free_callback(cb) {}
