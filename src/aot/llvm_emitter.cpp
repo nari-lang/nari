@@ -1550,6 +1550,7 @@ bool LlvmModuleEmitter::emit_function(
         uint32_t row_slot = UINT32_MAX;
         int64_t degree = 0;
         bool use_i32 = false;
+        int64_t elem_nonneg_lt = 0;
         std::vector<uint32_t> view_slots;
     };
     std::vector<Flat2DInfo> flat2d_infos;
@@ -1907,6 +1908,43 @@ bool LlvmModuleEmitter::emit_function(
             info.row_slot = row_s;
             info.degree = degree;
             info.use_i32 = true;
+            int64_t max_nonneg_lt = 0;
+            bool all_nonneg_bounded = true;
+            auto is_slot_nonneg = [&](uint32_t ns) -> bool {
+                if (ns >= orig_slots) return false;
+                bool saw_w = false;
+                for (const Block &nb : f.blocks) {
+                    for (ValueId nvid : nb.insts) {
+                        const Inst &ni = f.inst(nvid);
+                        if ((ni.op == Op::StoreSlot || ni.op == Op::StoreImmSlot || ni.op == Op::CopySlot ||
+                             ni.op == Op::StoreNSlot || ni.op == Op::StoreBImmSlot || ni.op == Op::StoreCSlot) &&
+                            ni.imm_u32 == ns) {
+                            saw_w = true;
+                            if (ni.op == Op::StoreImmSlot && ni.imm_int >= 0) continue;
+                            if (ni.op == Op::StoreSlot && ni.operands.size() == 1) {
+                                const Inst &rv = f.inst(unwrap_dup(ni.operands[0]));
+                                if (rv.op == Op::IConst && rv.imm_int >= 0) continue;
+                                // match an LCG multiply and modulo with safe bounds
+                                if (rv.op == Op::IMod && rv.operands.size() == 2) {
+                                    int64_t mv = 0;
+                                    const Inst &mi = f.inst(rv.operands[1]);
+                                    if (mi.op == Op::IConst) mv = mi.imm_int;
+                                    else if (mi.op == Op::LoadGlobal && global_const_ints.count(mi.imm_u32))
+                                        mv = global_const_ints.at(mi.imm_u32);
+                                    const Inst &li = f.inst(rv.operands[0]);
+                                    if (mv > 0 && mv <= 2147483647LL && li.op == Op::IMul && li.operands.size() == 2 &&
+                                        is_slot_load(li.operands[0], ns) && f.inst(li.operands[1]).op == Op::IConst &&
+                                        f.inst(li.operands[1]).imm_int > 0 && f.inst(li.operands[1]).imm_int <= 1000000LL) {
+                                        continue;
+                                    }
+                                }
+                            }
+                            return false;
+                        }
+                    }
+                }
+                return saw_w;
+            };
             for (const Block &b : f.blocks) {
                 for (ValueId vid : b.insts) {
                     const Inst &in = f.inst(vid);
@@ -1920,8 +1958,23 @@ bool LlvmModuleEmitter::emit_function(
                              f.inst(val_i.operands[1]).imm_int >= 1 &&
                              f.inst(val_i.operands[1]).imm_int <= 2147483647LL);
                         if (!ok_i32) info.use_i32 = false;
+                        if (val_i.op == Op::IConst && val_i.imm_int >= 0 && val_i.imm_int < 2147483647LL) {
+                            max_nonneg_lt = std::max(max_nonneg_lt, val_i.imm_int + 1);
+                        } else if (val_i.op == Op::IMod && val_i.operands.size() == 2 &&
+                                   f.inst(val_i.operands[1]).op == Op::IConst &&
+                                   f.inst(val_i.operands[1]).imm_int >= 1 &&
+                                   f.inst(val_i.operands[1]).imm_int <= 2147483647LL &&
+                                   f.inst(unwrap_dup(val_i.operands[0])).op == Op::LoadSlot &&
+                                   is_slot_nonneg(f.inst(unwrap_dup(val_i.operands[0])).imm_u32)) {
+                            max_nonneg_lt = std::max(max_nonneg_lt, f.inst(val_i.operands[1]).imm_int);
+                        } else {
+                            all_nonneg_bounded = false;
+                        }
                     }
                 }
+            }
+            if (all_nonneg_bounded && max_nonneg_lt > 0) {
+                info.elem_nonneg_lt = max_nonneg_lt;
             }
             info.view_slots.assign(view_set.begin(), view_set.end());
             flat2d_infos.push_back(std::move(info));
@@ -1946,7 +1999,99 @@ bool LlvmModuleEmitter::emit_function(
         }
     }
     // compact unboxed int arrays to i32 when all writes fit in i32
+    std::vector<int64_t> ua_filled_min_len(orig_slots, 0);
+    std::vector<int64_t> slot_from_f2d_lt(orig_slots, 0);
     {
+        // detect unboxed arrays filled by a counted push loop
+        for (const Block &hb : f.blocks) {
+            if (hb.terminator == InvalidValue) continue;
+            const Inst &tm = f.inst(hb.terminator);
+            if (tm.op != Op::Branch || tm.operands.empty()) continue;
+            const Inst &cmp = f.inst(tm.operands[0]);
+            if (cmp.op != Op::ICmpLt || cmp.operands.size() != 2) continue;
+            const Inst &cl = f.inst(cmp.operands[0]);
+            const Inst &cr = f.inst(cmp.operands[1]);
+            if (cl.op != Op::LoadSlot || cr.op != Op::IConst || cr.imm_int <= 0 || cr.imm_int > 100000000LL) continue;
+            const uint32_t cs = cl.imm_u32;
+            const int64_t N = cr.imm_int;
+            const BlockId body_id = tm.target0;
+            if (body_id < 0 || static_cast<size_t>(body_id) >= f.blocks.size()) continue;
+            const Block &body = f.blocks[body_id];
+            bool init_zero = false;
+            bool inc_one = false;
+            for (const Block &pb : f.blocks) {
+                if (pb.id == body_id || pb.id == hb.id) continue;
+                for (ValueId pvid : pb.insts) {
+                    const Inst &pi = f.inst(pvid);
+                    if (pi.op == Op::StoreImmSlot && pi.imm_u32 == cs && pi.imm_int == 0) init_zero = true;
+                }
+            }
+            for (ValueId bvid : body.insts) {
+                const Inst &bi = f.inst(bvid);
+                if (bi.op == Op::StoreSlot && bi.imm_u32 == cs && bi.operands.size() == 1) {
+                    const Inst &rhs = f.inst(bi.operands[0]);
+                    if (rhs.op == Op::IAdd && rhs.operands.size() == 2 &&
+                        f.inst(rhs.operands[1]).op == Op::IConst && f.inst(rhs.operands[1]).imm_int == 1) {
+                        inc_one = true;
+                    }
+                }
+            }
+            if (!init_zero || !inc_one) continue;
+            for (ValueId bvid : body.insts) {
+                const Inst &bi = f.inst(bvid);
+                if (bi.op == Op::CallMethod && bi.imm_u32 == push_method_idx && bi.imm_int == 1 &&
+                    bi.operands.size() == 2 && f.inst(bi.operands[0]).op == Op::LoadSlot) {
+                    const uint32_t arr_s = f.inst(bi.operands[0]).imm_u32;
+                    if (arr_s < orig_slots && slot_unboxed_arr[arr_s] && !slot_ua_is_boxed[arr_s]) {
+                        // require a single MakeArray and no later reallocation
+                        int ma_cnt = 0;
+                        for (const Block &ab : f.blocks) {
+                            for (ValueId avid : ab.insts) {
+                                const Inst &ai = f.inst(avid);
+                                if (ai.op == Op::MakeArray && make_array_ua_slot.count(avid) && make_array_ua_slot[avid] == arr_s) {
+                                    ma_cnt++;
+                                }
+                            }
+                        }
+                        if (ma_cnt == 1 && N > ua_filled_min_len[arr_s]) {
+                            ua_filled_min_len[arr_s] = N;
+                        }
+                    }
+                }
+            }
+        }
+        // track slots assigned only from flat2d views with known non-negative bounds
+        for (uint32_t s = 0; s < orig_slots; ++s) {
+            int64_t bound = 0;
+            bool ok = true;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    const bool w = ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot ||
+                                     in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot ||
+                                     in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                                     in.op == Op::StrAppendSlot) && in.imm_u32 == s);
+                    if (!w) continue;
+                    if (in.op == Op::StoreSlot && in.operands.size() == 1) {
+                        const Inst &rhs = f.inst(in.operands[0]);
+                        if (rhs.op == Op::LoadIndex && rhs.operands.size() == 2 &&
+                            f.inst(rhs.operands[0]).op == Op::LoadSlot &&
+                            flat2d_view_map.count(f.inst(rhs.operands[0]).imm_u32)) {
+                            const auto &fi = flat2d_infos[flat2d_view_map[f.inst(rhs.operands[0]).imm_u32]];
+                            if (fi.elem_nonneg_lt > 0) {
+                                bound = std::max(bound, fi.elem_nonneg_lt);
+                                continue;
+                            }
+                        }
+                    }
+                    ok = false;
+                    break;
+                }
+                if (!ok) break;
+            }
+            if (ok && bound > 0) slot_from_f2d_lt[s] = bound;
+        }
+    }    {
         std::vector<bool> slot_fits_i32(orig_slots, false);
         for (const Block &hb : f.blocks) {
             if (hb.terminator == InvalidValue) continue;
@@ -5159,7 +5304,11 @@ bool LlvmModuleEmitter::emit_function(
                         const bool is_i32_ua = slot_ua_is_i32[ua_s];
                         const bool idx_is_i48 = f.inst(in.operands[1]).type == Ty::Int48;
                         std::string ss_id = std::to_string(ua_s);
-                        if (!is_boxed_ua && in.proven_inbounds && idx_is_i48 && in.type == Ty::Int48) {
+                        const bool f2d_inb = idx_is_i48 && f.inst(in.operands[1]).op == Op::LoadSlot &&
+                                             f.inst(in.operands[1]).imm_u32 < orig_slots &&
+                                             slot_from_f2d_lt[f.inst(in.operands[1]).imm_u32] > 0 &&
+                                             slot_from_f2d_lt[f.inst(in.operands[1]).imm_u32] <= ua_filled_min_len[ua_s];
+                        if (!is_boxed_ua && (in.proven_inbounds || f2d_inb) && idx_is_i48) {
                             std::string idx = as_i64(in.operands[1]);
                             std::string p = tmp("uap"), ep = tmp("uaep"), v = tmp("uav");
                             line("  " + p + " = load ptr, ptr %uap_" + ss_id);
@@ -5172,7 +5321,14 @@ bool LlvmModuleEmitter::emit_function(
                                 line("  " + ep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + idx);
                                 line("  " + v + " = load i64, ptr " + ep);
                             }
-                            vname[vid] = v;
+                            if (in.type == Ty::Int48) {
+                                vname[vid] = v;
+                            } else {
+                                ua_raw_i64[vid] = v;
+                                std::string bx = tmp("uabx");
+                                line("  " + bx + " = call i64 @nb_box_int(i64 " + v + ")");
+                                vname[vid] = convert_from_boxed(bx, in.type);
+                            }
                             break;
                         }
                         const std::string slot = "%tmp_i64";
@@ -5425,7 +5581,11 @@ bool LlvmModuleEmitter::emit_function(
                         const bool idx_is_i48 = f.inst(in.operands[1]).type == Ty::Int48;
                         std::string ss_id = std::to_string(ua_s);
                         std::string val = is_boxed_ua ? as_boxed(in.operands[2]) : as_i64(in.operands[2]);
-                        if (in.proven_inbounds && idx_is_i48) {
+                        const bool f2d_inb_st = idx_is_i48 && f.inst(in.operands[1]).op == Op::LoadSlot &&
+                                                f.inst(in.operands[1]).imm_u32 < orig_slots &&
+                                                slot_from_f2d_lt[f.inst(in.operands[1]).imm_u32] > 0 &&
+                                                slot_from_f2d_lt[f.inst(in.operands[1]).imm_u32] <= ua_filled_min_len[ua_s];
+                        if ((in.proven_inbounds || f2d_inb_st) && idx_is_i48) {
                             std::string idx = as_i64(in.operands[1]);
                             std::string p = tmp("uap"), ep = tmp("uaep");
                             line("  " + p + " = load ptr, ptr %uap_" + ss_id);
