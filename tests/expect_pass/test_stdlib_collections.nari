@@ -36,8 +36,7 @@ assert(ents[1][0] == "b", "entries[1][0]");
 assert(ents[1][1] == 2, "entries[1][1]");
 
 // delete
-print(m.delete("b"))
-assert(m.delete("b"), "delete existing");
+assert(m.delete("b").is_some(), "delete existing");
 assert(m.delete("zzz").is_none(), "delete missing");
 assert(m.size() == 2, "size after delete");
 assert(m.get("b").is_none(), "get deleted");
@@ -69,12 +68,12 @@ assert(!s.has("z"), "set has missing");
 let sv = s.values();
 assert(sv.length() == 2, "set values len");
 
-assert(s.delete("x"), "set delete hit");
-assert(!s.delete("zzz"), "set delete miss");
+assert(s.delete("x").is_some(), "set delete hit");
+assert(s.delete("zzz").is_none(), "set delete miss");
 assert(s.size() == 1, "set size after del");
 
 // initial-values constructor
-let s2 = Set([1, 2, 3, 2, 1]);
+let s2 = new Set([1, 2, 3, 2, 1]);
 assert(s2.size() == 3, "set init dedup");
 assert(s2.has(1), "set init has 1");
 

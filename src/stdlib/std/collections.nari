@@ -1,29 +1,31 @@
 // Map / Set
-//  Ordered string-keyed collections.
-//
-//  import { Map, Set } from "std/collections";
-//
+// import { Map, Set } from "std/collections";
 // Map: O(1) lookup via a backing object plus a parallel keys array for
 // stable insertion order.
-// Set: ordered string-keyed set built on top of Map. Stringifies values at
-// insert time, so Set.add(1) and Set.add("1") collide.
+// Set: ordered keyed set built on top of Map. 
 
 class Map<K, V> {
     private store: Object = {};
-    private order: Array = [];
+    private order: Array<K> = [];
     
     get(key: K) -> Option<V> {
         if (!this.store.has_key(key)) { 
             return None(); 
         }
-        return Some(this.store[key]);
+        return Some(this.store[to_string(key)]);
     }
 
-    set(key: K, value: V) {
-        if (!this.store.has_key(key)) { 
-            this.order.push(key); 
+    // This returns out the previous value if you end up overwriting it
+    set(key: K, value: V) -> Option<V> {
+        if (!this.store.has_key(key)) {
+            this.order.push(key);
+            this.store[to_string(key)] = value;
+            return None();
+        } else {
+            const old_value = this.get(key);
+            this.store[to_string(key)] = value;
+            return old_value;
         }
-        this.store[key] = value;
     }
 
     delete(key: K) -> Option<V> {
@@ -31,13 +33,11 @@ class Map<K, V> {
         // rebuild store without this key
         let new_store = {};
         let new_order = [];
-        let value = null;
+        let value = this.store[to_string(key)];
         for (k in this.order) {
-            if (k != key) {
-                new_order.push(this.order[k]);
-                new_store[this.order[k]] = this.store[k];
-            } else {
-                value = this.store[k];
+            if (to_string(k) != to_string(key)) {
+                new_order.push(k); 
+                new_store[k] = this.store[k]; 
             }
         }
         this.store = new_store;
@@ -62,12 +62,13 @@ class Map<K, V> {
         // return a copy to avoid external mutation
         let out = [];
         for (key in this.order) {
-            out.push(key)
+            out.push(key);
         }
         return out;
     }
 
     values() -> Array<V> {
+        // return a copy to avoid external mutation
         let out = [];
         for (key in this.order) {
             out.push(this.store[key]);
@@ -85,9 +86,9 @@ class Map<K, V> {
     } 
     
     for_each(fn) {
-        let entries = this.entries()
+        let entries = this.entries();
         for (entry in entries) {
-            fn(entry[0], entry[1])
+            fn(entry[1], entry[0]);
         }
     }
 };
@@ -95,40 +96,50 @@ class Map<K, V> {
 class Set<T> {
     private map: Map<T, bool> = new Map();
 
-    init(items = null) {
-        if (items == null) { return; }
-        let i = 0;
-        while (i < items.length()) {
-            this.add(items[i]);
-            i = i + 1;
+    init(items: Array<T> = null) {
+        if (items == null) { 
+            return; 
+        }
+        for (item in items) {
+            this.add(item);
         }
     }
 
-    public add(v) {
-        this.map.set(v, true)
+    add(val: T) {
+        this.map.set(val, true);
     }
-    public has(v) {
-        return this.map.has(v);
+    
+    delete(val: T) -> Option<T> {
+        const discarded_value = this.map.get(val);
+        if (discarded_value.is_some()) {
+            this.map.delete(val);
+            return Some(val);
+        } else {
+            return None();
+        }
     }
-    public delete(v) {
-        return this.map.delete(v);
-    }
-    public size() -> number {
-        return this.map.size();
-    }
-    public clear() {
+    
+    clear() {
         this.map.clear();
     }
-    public values() {
+    
+    has(val: T) -> bool {
+        return this.map.has(val);
+    }
+    
+    size() -> number {
+        return this.map.size();
+    }
+   
+    values() -> Array<T> {
         return this.map.keys();
     }
-    public for_each(fn) {
+    
+    for_each(fn) {
         let keys = this.map.keys();
-        let i = 0;
-        while (i < keys.length()) { 
-            fn(keys[i]); 
-            i = i + 1; 
-        }
+        for (key in keys) {
+            fn(key); 
+        }     
     }
 }
 
