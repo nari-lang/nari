@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
         const std::string tl_opt = "--trace-level=";
 
         if (a == "--version" || a == "-version") {
-            printf("nari %s\n", NARI_VERSION_STR);
+            printf("nari %s\n", NARI_CLI_VERSION_STR);
             return SUCCESS;
         }
         if (a.rfind("--help", 0) == 0 || a.rfind("-h", 0) == 0) {

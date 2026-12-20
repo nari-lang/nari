@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--version" || arg == "-version") {
-            printf("naric %s\n", NARI_VERSION_STR);
+            printf("naric %s\n", NARI_CLI_VERSION_STR);
             return 0;
         } else if (arg == "-h" || arg == "--help") {
             print_usage(argv[0]);

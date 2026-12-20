@@ -205,7 +205,7 @@ void write_lsp_message(const std::string &body) {
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--version" || arg == "-version") {
-                std::printf("nari-lsp %s\n", NARI_VERSION_STR);
+                std::printf("nari-lsp %s\n", NARI_CLI_VERSION_STR);
                 return 0;
             }
         }

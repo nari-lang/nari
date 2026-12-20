@@ -201,8 +201,23 @@ endif
 
 add_project_arguments(cpp_args, language: 'cpp')
 
-# Single version definition used by --version output in all three binaries.
-add_project_arguments('-DNARI_VERSION_STR="' + meson.project_version() + '"', language: 'cpp')
+# CLI --version gets the git hash when built in a repo.
+# stdlib_version stays the plain release version.
+cli_version_str = meson.project_version()
+git_prog = find_program('git', required: false)
+if git_prog.found()
+    git_rev = run_command(git_prog, 'rev-parse', '--short', 'HEAD', check: false)
+    if git_rev.returncode() == 0 and git_rev.stdout().strip() != ''
+        git_status = run_command(git_prog, 'status', '--porcelain', check: false)
+        git_suffix = git_rev.stdout().strip()
+        if git_status.stdout().strip() != ''
+            git_suffix += '+dirty'
+        endif
+        cli_version_str = cli_version_str + ' (' + git_suffix + ')'
+    endif
+endif
+add_project_arguments('-DNARI_VERSION_STR="' + meson.project_version() + '"',
+                      '-DNARI_CLI_VERSION_STR="' + cli_version_str + '"', language: 'cpp')
 
 # TODO: I would be really really happy if someone could make this work with something else instead of python
 python3 = find_program('python3', required: true)
