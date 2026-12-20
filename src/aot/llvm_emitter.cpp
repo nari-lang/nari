@@ -2752,7 +2752,7 @@ bool LlvmModuleEmitter::emit_function(
                 if (f2d_vs < UINT32_MAX - 1 && cmp.op == Op::ICmpLt) f2d_guard_vs = f2d_vs;
             }
         }
-        if (bound < 0 || bound > 4096) continue;
+        if (bound < 0 || bound > 8192) continue;
         // require a positive counter increment and no nested loops or general calls
         const uint32_t iv_slot = lhs.imm_u32;
         bool has_pos_inc = false;
