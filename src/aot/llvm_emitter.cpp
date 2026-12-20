@@ -6884,18 +6884,28 @@ bool LlvmModuleEmitter::emit_function(
                             std::string l_inl = "dc3i_" + std::to_string(tmp_id_++);
                             std::string l_fb = "dc3f_" + std::to_string(tmp_id_++);
                             std::string l_end = "dc3e_" + std::to_string(tmp_id_++);
+                            const bool s0 = is_provably_scalar(in.operands[1], 0);
+                            const bool s1 = is_provably_scalar(in.operands[2], 0);
+                            const bool s2 = is_provably_scalar(in.operands[3], 0);
                             line("  " + fnp + " = getelementptr inbounds i8, ptr " + chp + ", i64 " + std::to_string(kDelegateTrapFastEntryOff + 24));
                             line("  " + fn + " = load ptr, ptr " + fnp + ", !tbaa !5");
                             line("  " + fn_ok + " = icmp ne ptr " + fn + ", null");
                             line("  " + nep + " = getelementptr inbounds i8, ptr " + chp + ", i64 " + std::to_string(kDelegateTrapCallNoEscapeOff));
                             line("  " + ne + " = load i8, ptr " + nep + ", !tbaa !5");
                             line("  " + ne_ok + " = icmp ne i8 " + ne + ", 0");
-                            line("  " + h0 + " = call i1 @nb_is_heap(i64 " + a0 + ")");
-                            line("  " + h1 + " = call i1 @nb_is_heap(i64 " + a1 + ")");
-                            line("  " + h2 + " = call i1 @nb_is_heap(i64 " + a2 + ")");
-                            line("  " + h01 + " = or i1 " + h0 + ", " + h1);
-                            line("  " + h012 + " = or i1 " + h01 + ", " + h2);
-                            line("  " + noh + " = xor i1 " + h012 + ", true");
+                            if (!s0) line("  " + h0 + " = call i1 @nb_is_heap(i64 " + a0 + ")");
+                            if (!s1) line("  " + h1 + " = call i1 @nb_is_heap(i64 " + a1 + ")");
+                            if (!s2) line("  " + h2 + " = call i1 @nb_is_heap(i64 " + a2 + ")");
+                            const std::string c0 = s0 ? "false" : h0;
+                            const std::string c1 = s1 ? "false" : h1;
+                            const std::string c2 = s2 ? "false" : h2;
+                            if (s0 && s1 && s2) {
+                                line("  " + noh + " = add i1 true, false");
+                            } else {
+                                line("  " + h01 + " = or i1 " + c0 + ", " + c1);
+                                line("  " + h012 + " = or i1 " + h01 + ", " + c2);
+                                line("  " + noh + " = xor i1 " + h012 + ", true");
+                            }
                             line("  " + gbp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
                             line("  " + gbv + " = load i8, ptr " + gbp + ", !tbaa !4");
                             line("  " + gb_ok + " = icmp eq i8 " + gbv + ", 0");
