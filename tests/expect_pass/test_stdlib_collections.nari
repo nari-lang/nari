@@ -55,7 +55,7 @@ assert(m.size() == 0, "clear size");
 assert(m.keys().length() == 0, "clear keys");
 
 // Set
-let s =  new Set();
+let s = new Set();
 assert(s.size() == 0, "set empty");
 s.add("x");
 s.add("y");

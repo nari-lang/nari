@@ -416,6 +416,40 @@ void VM::ensure_static_fields_inited(const std::string &class_name, const nari::
     }
 }
 
+// Min args = params with no default. 
+// Max = all params, or UINT32_MAX for rest params.
+static void ctor_min_max_args(const nari::ClassMethod *ctor, uint32_t &min_args, uint32_t &max_args) {
+    min_args = 0;
+    max_args = 0;
+    for (const auto &p : ctor->params) {
+        if (p.is_rest) {
+            max_args = UINT32_MAX;
+            return;
+        }
+        max_args++;
+        if (!p.default_value) {
+            min_args++;
+        }
+    }
+}
+
+// Warns if got is outside [min_args, max_args]. 
+// UINT32_MAX max_args means rest params.
+static void warn_bad_ctor_argc(const std::string &class_name, uint32_t min_args, uint32_t max_args, size_t got) {
+    if (got >= min_args && (max_args == UINT32_MAX || got <= max_args)) {
+        return;
+    }
+    if (min_args == max_args) {
+        fprintf(
+            stderr, "constructor '%s' takes %u %s, got %zu\n", class_name.c_str(), min_args, min_args == 1 ? "argument" : "arguments", got
+        );
+    } else if (max_args == UINT32_MAX) {
+        fprintf(stderr, "constructor '%s' takes at least %u arguments, got %zu\n", class_name.c_str(), min_args, got);
+    } else {
+        fprintf(stderr, "constructor '%s' takes %u-%u arguments, got %zu\n", class_name.c_str(), min_args, max_args, got);
+    }
+}
+
 Value VM::instantiate_class(const std::string &class_name, std::vector<Value> args) {
     const nari::ClassDecl *class_decl = Parser::get_registered_class(class_name);
     if (!class_decl) {
@@ -456,10 +490,13 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
     instance->field_values.clear();
     instance->field_values.resize(all_fields.size(), Value::none());
 
-    // arity warning parity with the previous AST constructor path
+    // Warn if arg count is outside the ctor's accepted range.
     const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
-    if (ctor && ctor->is_constructor && args.size() != ctor->params.size()) {
-        fprintf(stderr, "constructor '%s' expects %zu args but got %zu\n", class_name.c_str(), ctor->params.size(), args.size());
+    if (ctor && ctor->is_constructor) {
+        uint32_t min_args = 0;
+        uint32_t max_args = 0;
+        ctor_min_max_args(ctor, min_args, max_args);
+        warn_bad_ctor_argc(class_name, min_args, max_args, args.size());
     }
 
     // run <Class>.__init__: field defaults, then a forward to the (possibly inherited) constructor
@@ -512,7 +549,10 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
         ic.layout = &layout_it->second;
         ic.field_count = static_cast<uint32_t>(all_fields.size());
         const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
-        ic.expected_ctor_arity = (ctor && ctor->is_constructor) ? static_cast<uint32_t>(ctor->params.size()) : UINT32_MAX;
+        if (ctor && ctor->is_constructor) {
+            ic.has_ctor = true;
+            ctor_min_max_args(ctor, ic.ctor_min_args, ic.ctor_max_args);
+        }
         auto init_it = chunk->class_init_idx.find(class_decl);
         ic.init_func_idx = (init_it != chunk->class_init_idx.end()) ? init_it->second : UINT32_MAX;
     }
@@ -523,8 +563,8 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
     instance->field_values.resize(ic.field_count, Value::none());
     GarbageCollector::instance().track(instance, GarbageCollector::TrackedType::ClassInstance);
 
-    if (NARI_UNLIKELY(ic.expected_ctor_arity != UINT32_MAX && argc != ic.expected_ctor_arity)) {
-        fprintf(stderr, "constructor '%s' expects %u args but got %zu\n", class_name.c_str(), ic.expected_ctor_arity, argc);
+    if (NARI_UNLIKELY(ic.has_ctor)) {
+        warn_bad_ctor_argc(class_name, ic.ctor_min_args, ic.ctor_max_args, argc);
     }
 
     if (NARI_LIKELY(ic.init_func_idx != UINT32_MAX)) {

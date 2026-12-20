@@ -900,7 +900,9 @@ class VM {
         const ClassLayout *layout = nullptr;
         uint32_t field_count = 0;
         uint32_t init_func_idx = UINT32_MAX;
-        uint32_t expected_ctor_arity = UINT32_MAX;
+        bool has_ctor = false;
+        uint32_t ctor_min_args = 0;
+        uint32_t ctor_max_args = 0; // UINT32_MAX = rest param
     };
     std::vector<ClassMethodIC> class_method_ic;
     ClassMethodIC *class_method_ic_data = nullptr;
