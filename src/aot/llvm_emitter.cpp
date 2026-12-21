@@ -1161,6 +1161,7 @@ bool LlvmModuleEmitter::emit_function(
 
     // detect immutable Delegate locals whose handler is never exposed
     std::unordered_set<uint32_t> prepared_delegate_slots;
+    std::unordered_map<uint32_t, std::array<uint32_t, 4>> prepared_delegate_trap_fn;
     std::unordered_set<ValueId> delegate_prepare_vids;
     {
         bool uses_delegate_handler = false;
@@ -1209,6 +1210,34 @@ bool LlvmModuleEmitter::emit_function(
                         if (slot_writes[s] != 1 || slot_write_val[s] != vid || slot_write_block[s] != f.entry) continue;
                         prepared_delegate_slots.insert(s);
                         delegate_prepare_vids.insert(vid);
+                        std::array<uint32_t, 4> tfn = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+                        const Inst &hobj = f.inst(hv);
+                        for (uint32_t p = 0; p < hobj.imm_u32 && (p * 2 + 1) < hobj.operands.size(); ++p) {
+                            const Inst &kin = f.inst(hobj.operands[p * 2]);
+                            const Inst &vin = f.inst(hobj.operands[p * 2 + 1]);
+                            if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() ||
+                                fm.constants[kin.imm_u32].type != Constant::Type::STRING) continue;
+                            const uint32_t sidx = fm.constants[kin.imm_u32].string_idx;
+                            if (sidx >= chunk.strings.size()) continue;
+                            const std::string &kname = chunk.strings[sidx];
+                            int tid = (kname == "get") ? 0 : (kname == "set") ? 1 : (kname == "has") ? 2 : (kname == "call") ? 3 : -1;
+                            if (tid < 0) continue;
+                            if (vin.op == Op::MakeClosure) {
+                                const size_t pc = static_cast<size_t>(vin.bytecode_pc);
+                                if (pc + 2 < fm.code.size()) {
+                                    const uint32_t child_idx = static_cast<uint32_t>((fm.code[pc + 1] << 8) | fm.code[pc + 2]);
+                                    if (fast_call_funcs.count(child_idx) != 0) {
+                                        tfn[tid] = child_idx;
+                                    }
+                                }
+                            } else if (vin.op == Op::LoadGlobal) {
+                                auto git = immutable_global_funcs.find(vin.imm_u32);
+                                if (git != immutable_global_funcs.end() && fast_call_funcs.count(git->second) != 0) {
+                                    tfn[tid] = git->second;
+                                }
+                            }
+                        }
+                        prepared_delegate_trap_fn[s] = tfn;
                         matched = true;
                     }
                 }
@@ -4492,7 +4521,8 @@ bool LlvmModuleEmitter::emit_function(
         // fall back to l_miss if a guard fails, otherwise return the raw result
         auto emit_delegate_trap_fast = [&](const std::string &dptr, int trap_id,
                                            const std::string &a1, const std::string &a2,
-                                           const std::string &l_miss, bool prepared = false) -> std::string {
+                                           const std::string &l_miss, bool prepared = false,
+                                           uint32_t devirt_fn_idx = UINT32_MAX) -> std::string {
             if (prepared) {
                 std::string fnp = tmp("dlfnp"), fnv = tmp("dlfnv"), fnok = tmp("dlfnok");
                 std::string gdboff = tmp("dlgdb"), gdbv = tmp("dlgdbv"), nogdb = tmp("dlnogdb");
@@ -4518,7 +4548,25 @@ bool LlvmModuleEmitter::emit_function(
                 line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
                 line("  " + dv1 + " = add i32 " + dv0 + ", 1");
                 line("  store i32 " + dv1 + ", ptr " + dpp);
-                line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
+                if (devirt_fn_idx != UINT32_MAX && !sharded_) {
+                    std::string dsym = "@nari_aot_cfast_" + std::to_string(devirt_fn_idx);
+                    std::string isd = tmp("dlisd"), rvd = tmp("dlrvd"), rvi = tmp("dlrvi");
+                    std::string l_dir = "dldir_" + std::to_string(tmp_id_++);
+                    std::string l_ind = "dlind_" + std::to_string(tmp_id_++);
+                    std::string l_jn = "dljn_" + std::to_string(tmp_id_++);
+                    line("  " + isd + " = icmp eq ptr " + fnv + ", " + dsym);
+                    line("  br i1 " + isd + ", label %" + l_dir + ", label %" + l_ind + ", !prof !7");
+                    line(l_dir + ":");
+                    line("  " + rvd + " = call i64 " + dsym + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ") alwaysinline");
+                    line("  br label %" + l_jn);
+                    line(l_ind + ":");
+                    line("  " + rvi + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
+                    line("  br label %" + l_jn);
+                    line(l_jn + ":");
+                    line("  " + rv + " = phi i64 [ " + rvd + ", %" + l_dir + " ], [ " + rvi + ", %" + l_ind + " ]");
+                } else {
+                    line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
+                }
                 line("  store i32 " + dv0 + ", ptr " + dpp);
                 emit_check_bail();
                 return rv;
@@ -5936,7 +5984,9 @@ bool LlvmModuleEmitter::emit_function(
                         line(l_del_get + ":");
                         const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
                                               prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
-                        std::string dgv = emit_delegate_trap_fast(aptr, 0, kb, std::to_string(nb.none_tag), l_slow, prep_del);
+                        const uint32_t devirt_get = (prep_del && prepared_delegate_trap_fn.count(f.inst(in.operands[0]).imm_u32))
+                                                        ? prepared_delegate_trap_fn[f.inst(in.operands[0]).imm_u32][0] : UINT32_MAX;
+                        std::string dgv = emit_delegate_trap_fast(aptr, 0, kb, std::to_string(nb.none_tag), l_slow, prep_del, devirt_get);
                         line("  store i64 " + dgv + ", ptr " + slot);
                         line("  br label %" + l_done);
                         line(l_not_del + ":");
@@ -6199,7 +6249,9 @@ bool LlvmModuleEmitter::emit_function(
                         line(l_del_set + ":");
                         const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
                                               prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
-                        (void)emit_delegate_trap_fast(aptr, 1, kb, val_b, l_slow, prep_del);
+                        const uint32_t devirt_set = (prep_del && prepared_delegate_trap_fn.count(f.inst(in.operands[0]).imm_u32))
+                                                        ? prepared_delegate_trap_fn[f.inst(in.operands[0]).imm_u32][1] : UINT32_MAX;
+                        (void)emit_delegate_trap_fast(aptr, 1, kb, val_b, l_slow, prep_del, devirt_set);
                         line("  br label %" + l_done);
                         line(l_not_del + ":");
                         line("  " + iso + " = icmp eq i8 " + tt + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
@@ -7025,7 +7077,9 @@ bool LlvmModuleEmitter::emit_function(
                         line(l_del + ":");
                         const bool prep_del = f.inst(in.operands[0]).op == Op::LoadSlot &&
                                               prepared_delegate_slots.count(f.inst(in.operands[0]).imm_u32) != 0;
-                        std::string dv = emit_delegate_trap_fast(hp, 2, kb, std::to_string(nb.none_tag), l_slow, prep_del);
+                        const uint32_t devirt_has = (prep_del && prepared_delegate_trap_fn.count(f.inst(in.operands[0]).imm_u32))
+                                                        ? prepared_delegate_trap_fn[f.inst(in.operands[0]).imm_u32][2] : UINT32_MAX;
+                        std::string dv = emit_delegate_trap_fast(hp, 2, kb, std::to_string(nb.none_tag), l_slow, prep_del, devirt_has);
                         line("  br label %" + l_djoin);
                         line(l_djoin + ":");
                         line("  br label %" + l_done);
@@ -7408,7 +7462,29 @@ bool LlvmModuleEmitter::emit_function(
                             line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
                             line("  " + dp1 + " = add i32 " + dpv + ", 1");
                             line("  store i32 " + dp1 + ", ptr " + dpp + ", !tbaa !4");
-                            line("  " + res + " = call i64 " + fn + "(ptr %vm, i64 " + tgv + ", i64 " + abits + ", i64 " + std::to_string(nb.none_tag) + ")");
+                            std::string l_inl_exit = l_inl;
+                            const uint32_t devirt_call = prepared_delegate_trap_fn.count(f.inst(in.operands[0]).imm_u32)
+                                                             ? prepared_delegate_trap_fn[f.inst(in.operands[0]).imm_u32][3] : UINT32_MAX;
+                            if (devirt_call != UINT32_MAX && !sharded_) {
+                                std::string dsym = "@nari_aot_cfast_" + std::to_string(devirt_call);
+                                std::string isd = tmp("dc3id"), rvd = tmp("dc3rvd"), rvi = tmp("dc3rvi");
+                                std::string l_dir = "dc3dir_" + std::to_string(tmp_id_++);
+                                std::string l_ind = "dc3ind_" + std::to_string(tmp_id_++);
+                                std::string l_jn = "dc3jn_" + std::to_string(tmp_id_++);
+                                l_inl_exit = l_jn;
+                                line("  " + isd + " = icmp eq ptr " + fn + ", " + dsym);
+                                line("  br i1 " + isd + ", label %" + l_dir + ", label %" + l_ind + ", !prof !7");
+                                line(l_dir + ":");
+                                line("  " + rvd + " = call i64 " + dsym + "(ptr %vm, i64 " + tgv + ", i64 " + abits + ", i64 " + std::to_string(nb.none_tag) + ") alwaysinline");
+                                line("  br label %" + l_jn);
+                                line(l_ind + ":");
+                                line("  " + rvi + " = call i64 " + fn + "(ptr %vm, i64 " + tgv + ", i64 " + abits + ", i64 " + std::to_string(nb.none_tag) + ")");
+                                line("  br label %" + l_jn);
+                                line(l_jn + ":");
+                                line("  " + res + " = phi i64 [ " + rvd + ", %" + l_dir + " ], [ " + rvi + ", %" + l_ind + " ]");
+                            } else {
+                                line("  " + res + " = call i64 " + fn + "(ptr %vm, i64 " + tgv + ", i64 " + abits + ", i64 " + std::to_string(nb.none_tag) + ")");
+                            }
                             line("  " + dp2 + " = load i32, ptr " + dpp + ", !tbaa !4");
                             std::string dp3 = tmp("dc3dp3");
                             line("  " + dp3 + " = sub i32 " + dp2 + ", 1");
@@ -7424,7 +7500,7 @@ bool LlvmModuleEmitter::emit_function(
                             line("  " + fbok + " = icmp ne i64 " + fbrv + ", -1");
                             line("  br i1 " + fbok + ", label %" + l_end + ", label %" + l_slow + ", !prof !7");
                             line(l_end + ":");
-                            line("  " + dv + " = phi i64 [ " + res + ", %" + l_inl + " ], [ " + fbrv + ", %" + l_fb + " ]");
+                            line("  " + dv + " = phi i64 [ " + res + ", %" + l_inl_exit + " ], [ " + fbrv + ", %" + l_fb + " ]");
                             line("  br label %" + l_hit);
                         } else {
                             line("  " + dv + " = call i64 @aot_call_delegate_3_raw(ptr %vm, i64 " + cb + ", i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
@@ -8605,7 +8681,8 @@ bool LlvmModuleEmitter::emit_function(
             const char *cvis = sharded_ ? "hidden" : "internal";
             line(std::string("define ") + cvis + " i64 @nari_aot_cfast_" + std::to_string(chunk_idx) +
                  "(ptr nonnull noundef %vm, i64 %a0, i64 %a1, i64 %a2) {");
-            line("  %r = tail call fastcc i64 @nari_aot_fast_" + std::to_string(chunk_idx) + "(ptr %vm" + args + ")" + call_attr);
+            line("  %r = tail call fastcc i64 @nari_aot_fast_" + std::to_string(chunk_idx) + "(ptr %vm" + args + ")" +
+                 (f_main.insts.size() <= 96 ? " alwaysinline" : call_attr));
             line("  ret i64 %r");
             line("}\n");
         }
