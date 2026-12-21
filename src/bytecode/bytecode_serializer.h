@@ -69,8 +69,8 @@ Class table (present when header flags bit 0 is set):
 */
 
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
-// v16: FFI builtins went internal, builtin ids shifted.
-static constexpr uint16_t FORMAT_VERSION = 16;
+// v17: per-function trace names added.
+static constexpr uint16_t FORMAT_VERSION = 17;
 
 class BytecodeSerializer {
   public:
@@ -113,6 +113,7 @@ class BytecodeSerializer {
         for (const auto &func : chunk.functions) {
             // name
             write_string(buf, func.name);
+            write_string(buf, func.trace_name);
 
             // metadata
             write_u8(buf, func.param_count);
@@ -294,6 +295,7 @@ class BytecodeSerializer {
 
             // name
             func.name = d.str();
+            func.trace_name = d.str();
             if (!d.ok) {
                 return malformed();
             }

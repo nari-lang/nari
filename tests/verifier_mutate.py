@@ -80,6 +80,7 @@ def first_code_offset(buf):
     main_idx, pos = read_varuint(buf, pos)
     # first function metadata
     pos = skip_string(buf, pos)  # name
+    pos = skip_string(buf, pos)  # trace name
     # param_count(u8), capture_count(u16), rest_param_idx(i8), is_lambda(u8),
     # js_undefined_params(u8), strict_mode(u8) -- keep in sync with
     # BytecodeSerializer::serialize in src/bytecode/bytecode_serializer.h

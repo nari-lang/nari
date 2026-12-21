@@ -299,6 +299,8 @@ class Compiler {
     bool is_const_binding(const std::string &name) const;
     void emit_const_assignment_error(const std::string &name);
     std::string callee_label_for(const Expr *expr);
+    // Set before compiling a directly-assigned lambda; shows in traces.
+    std::string lambda_name_hint;
 
   public:
     Compiler() : chunk(nullptr), ctx(nullptr), parent_ctx(nullptr), is_main_scope(false) {
@@ -941,7 +943,11 @@ void Compiler::compile_expr(const Expr *expr) {
                     ctx->emit_op(OpCode::OP_OBJECT_SPREAD);
                 } else {
                     // regular key: value
+                    if (value->kind == ExprKind::Function) {
+                        lambda_name_hint = key;
+                    }
                     compile_expr(value.get());
+                    lambda_name_hint.clear();
                     uint32_t str_idx = chunk->add_string(key);
                     ctx->emit_op_short(OpCode::OP_OBJECT_SET, static_cast<uint16_t>(str_idx));
                 }
@@ -955,7 +961,11 @@ void Compiler::compile_expr(const Expr *expr) {
                 uint32_t str_idx = chunk->add_string(key);
                 uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
                 ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
+                if (value->kind == ExprKind::Function) {
+                    lambda_name_hint = key;
+                }
                 compile_expr(value.get());
+                lambda_name_hint.clear();
             }
             ctx->emit_op_short(OpCode::OP_MAKE_OBJECT, static_cast<uint16_t>(obj->entries.size()));
         }
@@ -1207,8 +1217,11 @@ void Compiler::compile_expr(const Expr *expr) {
 
     if ((expr) != nullptr && (expr)->kind == ExprKind::Function) {
         const auto *func_expr = static_cast<const FunctionExpr *>(expr);
+        std::string name_hint = std::move(lambda_name_hint);
+        lambda_name_hint.clear();
         FunctionMeta meta;
         meta.name = "<lambda>";
+        meta.trace_name = name_hint;
         meta.source_file = func_expr->filename;
         meta.param_count = static_cast<uint8_t>(func_expr->params.size());
         meta.capture_count = 0;
@@ -1809,7 +1822,11 @@ void Compiler::compile_stmt(const Stmt *stmt) {
 
         if (var_decl->is_global) {
             if (var_decl->initializerExpr) {
+                if (var_decl->initializerExpr->kind == ExprKind::Function) {
+                    lambda_name_hint = var_decl->name;
+                }
                 compile_expr(var_decl->initializerExpr.get());
+                lambda_name_hint.clear();
             } else {
                 ctx->emit_op(OpCode::OP_LOAD_NONE);
             }
@@ -1835,7 +1852,11 @@ void Compiler::compile_stmt(const Stmt *stmt) {
                 }
             }
             if (var_decl->initializerExpr) {
+                if (var_decl->initializerExpr->kind == ExprKind::Function) {
+                    lambda_name_hint = var_decl->name;
+                }
                 compile_expr(var_decl->initializerExpr.get());
+                lambda_name_hint.clear();
             } else {
                 ctx->emit_op(OpCode::OP_LOAD_NONE);
             }
@@ -1931,7 +1952,11 @@ void Compiler::compile_stmt(const Stmt *stmt) {
             emit_const_assignment_error(assign->target);
             return;
         }
+        if (assign->value && assign->value->kind == ExprKind::Function) {
+            lambda_name_hint = assign->target;
+        }
         compile_expr(assign->value.get());
+        lambda_name_hint.clear();
 
         // Locals shadow captures (see IdentExpr handling above).
         uint16_t idx = ctx->resolve_local(assign->target);

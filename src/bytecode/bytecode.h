@@ -273,6 +273,7 @@ struct FunctionMeta {
     // pointer arithmetic off functions.data(), which a deque cannot provide.
     uint32_t self_idx = 0;
     std::string name;
+    std::string trace_name;             // shown in traces when set (lambdas from vars)
     std::string source_file;            // original source filename (for error messages)
     ByteArray code;                     // bytecode instructions
     std::vector<Constant> constants;    // constant pool
@@ -334,6 +335,9 @@ struct FunctionMeta {
 
     // strip the "__module_export_N__" alias prefix from display names
     std::string display_name() const {
+        if (!trace_name.empty()) {
+            return trace_name;
+        }
         constexpr const char *prefix = "__module_export_";
         constexpr size_t prefix_len = sizeof("__module_export_") - 1;
         if (name.compare(0, prefix_len, prefix) == 0) {
