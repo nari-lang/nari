@@ -32,6 +32,9 @@ struct LlvmLeafMethodInfo {
     uint32_t method_name_idx = UINT32_MAX;
     std::string symbol;
     ClassLayout layout;
+    std::string aos_symbol;
+    uint32_t aos_num_fields = 0;
+    uint64_t aos_fast_max = 0;
 };
 
 class LlvmModuleEmitter {
@@ -44,7 +47,9 @@ class LlvmModuleEmitter {
         uint32_t func_idx,
         const ClassLayout &layout,
         const nari::jit::ir::GlobalIntMap &global_const_ints,
-        const std::string &symbol
+        const std::string &symbol,
+        uint32_t *out_aos_num_fields = nullptr,
+        uint64_t *out_aos_fast_max = nullptr
     );
 
     // emit one compiled Nari function and optional fast entry

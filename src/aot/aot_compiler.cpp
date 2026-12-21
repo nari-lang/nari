@@ -691,8 +691,10 @@ bool compile_chunk_to_elf(
             auto nit = str_name_idx.find(method.name);
             if (nit == str_name_idx.end()) continue;
             std::string leaf_sym = "nari_aot_leaf_" + std::to_string(fit->second);
+            uint32_t aos_nfields = 0;
+            uint64_t aos_fmax = 0;
             if (!emitted_leaf_funcs.count(fit->second)) {
-                if (!leaf_probe.emit_leaf_method(chunk, fit->second, layout, global_const_ints, leaf_sym)) {
+                if (!leaf_probe.emit_leaf_method(chunk, fit->second, layout, global_const_ints, leaf_sym, &aos_nfields, &aos_fmax)) {
                     continue;
                 }
                 emitted_leaf_funcs.insert(fit->second);
@@ -707,7 +709,9 @@ bool compile_chunk_to_elf(
                 }
             }
             if (!dup) {
-                cands.push_back(LlvmLeafMethodInfo{ fit->second, nit->second, leaf_sym, layout });
+                LlvmLeafMethodInfo lmi{ fit->second, nit->second, leaf_sym, layout, "", aos_nfields, aos_fmax };
+                if (aos_nfields > 0) lmi.aos_symbol = leaf_sym + "_aos";
+                cands.push_back(std::move(lmi));
             }
         }
     }

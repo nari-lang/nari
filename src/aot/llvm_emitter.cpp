@@ -697,7 +697,9 @@ bool LlvmModuleEmitter::emit_leaf_method(
     uint32_t func_idx,
     const ClassLayout &layout,
     const GlobalIntMap &global_const_ints,
-    const std::string &symbol
+    const std::string &symbol,
+    uint32_t *out_aos_num_fields,
+    uint64_t *out_aos_fast_max
 ) {
     if (func_idx >= chunk.functions.size()) return false;
     const FunctionMeta &fm = chunk.functions[func_idx];
@@ -1009,6 +1011,116 @@ bool LlvmModuleEmitter::emit_leaf_method(
     line("deopt:");
     line("  ret i64 -1");
     line("}\n");
+
+    // emit a pure i32 AoS leaf variant when all fields fit in u32
+    bool self_contained_u32 = fast_small_nonneg && leaf_fits_u32 && layout.names.size() <= 6 && !read_field_slots.empty();
+    if (self_contained_u32) {
+        const Inst &ret_check = f.inst(b.terminator);
+        if (!ret_check.operands.empty() && ret_check.operands[0] != InvalidValue &&
+            f.inst(ret_check.operands[0]).op != Op::NConst) {
+            self_contained_u32 = false;
+        }
+    }
+    if (self_contained_u32) {
+        for (ValueId vid : b.insts) {
+            const Inst &in = f.inst(vid);
+            if (in.op == Op::StoreProperty) {
+                ValueId rvid = in.operands[1];
+                while (rvid != InvalidValue && (f.inst(rvid).op == Op::Dup || f.inst(rvid).op == Op::CheckType) &&
+                       !f.inst(rvid).operands.empty()) {
+                    rvid = f.inst(rvid).operands[0];
+                }
+                const Inst &rv = f.inst(rvid);
+                if (rv.op == Op::IConst && rv.imm_int >= 0 && static_cast<uint64_t>(rv.imm_int) <= leaf_fast_max) continue;
+                if ((rv.op == Op::IMod || rv.op == Op::DynMod) && rv.operands.size() == 2) {
+                    ValueId mvid = rv.operands[1];
+                    while (mvid != InvalidValue && (f.inst(mvid).op == Op::Dup || f.inst(mvid).op == Op::CheckType) &&
+                           !f.inst(mvid).operands.empty()) {
+                        mvid = f.inst(mvid).operands[0];
+                    }
+                    const Inst &mi = f.inst(mvid);
+                    int64_t mc = 0;
+                    if (mi.op == Op::IConst) mc = mi.imm_int;
+                    else if (mi.op == Op::LoadGlobal && global_const_ints.count(mi.imm_u32))
+                        mc = global_const_ints.at(mi.imm_u32);
+                    if (mc > 0 && static_cast<uint64_t>(mc) <= leaf_fast_max) continue;
+                }
+                self_contained_u32 = false;
+                break;
+            }
+        }
+    }
+    if (self_contained_u32) {
+        if (out_aos_num_fields) *out_aos_num_fields = static_cast<uint32_t>(layout.names.size());
+        if (out_aos_fast_max) *out_aos_fast_max = leaf_fast_max;
+        line("@" + symbol + "_lay = internal global ptr null, align 8\n");
+        line("define internal void @" + symbol + "_aos(ptr nocapture %f) alwaysinline {");
+        line("entry:");
+        std::unordered_map<int32_t, std::string> af;
+        for (int32_t fs : read_field_slots) {
+            std::string ep = tmp("afp"), v = tmp("afv");
+            line("  " + ep + " = getelementptr inbounds i32, ptr %f, i64 " + std::to_string(fs));
+            line("  " + v + " = load i32, ptr " + ep);
+            af[fs] = v;
+        }
+        std::vector<std::string> av(f.insts.size());
+        for (ValueId vid : b.insts) {
+            const Inst &in = f.inst(vid);
+            switch (in.op) {
+                case Op::LoadThis:
+                case Op::Pop:
+                case Op::NConst:
+                    break;
+                case Op::IConst:
+                    av[vid] = std::to_string(static_cast<uint32_t>(in.imm_int));
+                    break;
+                case Op::LoadGlobal:
+                    av[vid] = std::to_string(static_cast<uint32_t>(global_const_ints.at(in.imm_u32)));
+                    break;
+                case Op::Dup:
+                case Op::CheckType:
+                    av[vid] = av[in.operands[0]];
+                    break;
+                case Op::LoadProperty:
+                    av[vid] = af[field_slot_of(in.imm_u32)];
+                    break;
+                case Op::StoreProperty: {
+                    int32_t fs = field_slot_of(in.imm_u32);
+                    std::string ep = tmp("afsp");
+                    line("  " + ep + " = getelementptr inbounds i32, ptr %f, i64 " + std::to_string(fs));
+                    line("  store i32 " + av[in.operands[1]] + ", ptr " + ep);
+                    af[fs] = av[in.operands[1]];
+                    av[vid] = av[in.operands[1]];
+                    break;
+                }
+                case Op::DynAdd:
+                case Op::IAdd: {
+                    std::string r = tmp("afa");
+                    line("  " + r + " = add nuw i32 " + av[in.operands[0]] + ", " + av[in.operands[1]]);
+                    av[vid] = r;
+                    break;
+                }
+                case Op::DynMul:
+                case Op::IMul: {
+                    std::string r = tmp("afm");
+                    line("  " + r + " = mul nuw i32 " + av[in.operands[0]] + ", " + av[in.operands[1]]);
+                    av[vid] = r;
+                    break;
+                }
+                case Op::DynMod:
+                case Op::IMod: {
+                    std::string r = tmp("afr");
+                    line("  " + r + " = urem i32 " + av[in.operands[0]] + ", " + av[in.operands[1]]);
+                    av[vid] = r;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        line("  ret void");
+        line("}\n");
+    }
     return true;
 }
 
@@ -3455,6 +3567,112 @@ bool LlvmModuleEmitter::emit_function(
         line("  %dc3_buf = alloca [3 x i64], align 8");
         line("  %dc3_arr = alloca [48 x i8], align 8");
     }
+    // detect nested tick loops over self-contained leaf methods
+    struct AosTickLoop {
+        BlockId outer_hdr = InvalidBlock;
+        BlockId exit_blk = InvalidBlock;
+        uint32_t t_slot = UINT32_MAX;
+        uint32_t arr_slot = UINT32_MAX;
+        int64_t T = 0;
+        int64_t N = 0;
+        std::vector<LlvmLeafMethodInfo> cands;
+    };
+    std::unordered_map<BlockId, AosTickLoop> aos_tick_loops;
+    if (is_fast_call) {
+        for (const Block &oh : f.blocks) {
+            if (!oh.phis.empty() || oh.terminator == InvalidValue) continue;
+            const Inst &otm = f.inst(oh.terminator);
+            if (otm.op != Op::Branch || otm.operands.size() != 1) continue;
+            const Inst &ocmp = f.inst(otm.operands[0]);
+            if (ocmp.op != Op::ICmpLt || ocmp.operands.size() != 2) continue;
+            const Inst &ol = f.inst(ocmp.operands[0]);
+            const Inst &orhs = f.inst(ocmp.operands[1]);
+            if (ol.op != Op::LoadSlot || orhs.op != Op::IConst || orhs.imm_int < 2) continue;
+            const BlockId init_id = otm.target0, exit_id = otm.target1;
+            if (init_id < 0 || static_cast<size_t>(init_id) >= f.blocks.size()) continue;
+            if (exit_id < 0 || static_cast<size_t>(exit_id) >= f.blocks.size()) continue;
+            const Block &ib = f.blocks[init_id];
+            if (!ib.phis.empty() || ib.insts.size() != 1 || ib.terminator == InvalidValue) continue;
+            const Inst &ii0 = f.inst(ib.insts[0]);
+            const Inst &itm = f.inst(ib.terminator);
+            if (ii0.op != Op::StoreImmSlot || ii0.imm_int != 0 || itm.op != Op::Jump) continue;
+            const uint32_t i_slot = ii0.imm_u32;
+            const BlockId ih_id = itm.target0;
+            if (ih_id < 0 || static_cast<size_t>(ih_id) >= f.blocks.size()) continue;
+            const Block &ih = f.blocks[ih_id];
+            if (!ih.phis.empty() || ih.terminator == InvalidValue) continue;
+            const Inst &ihtm = f.inst(ih.terminator);
+            if (ihtm.op != Op::Branch || ihtm.operands.size() != 1) continue;
+            const Inst &ihcmp = f.inst(ihtm.operands[0]);
+            if (ihcmp.op != Op::ICmpLt || ihcmp.operands.size() != 2) continue;
+            const Inst &ihl = f.inst(ihcmp.operands[0]);
+            const Inst &ihr = f.inst(ihcmp.operands[1]);
+            if (ihl.op != Op::LoadSlot || ihl.imm_u32 != i_slot || ihr.op != Op::IConst || ihr.imm_int < 1 || ihr.imm_int > 4096) continue;
+            const BlockId body_id = ihtm.target0, oinc_id = ihtm.target1;
+            if (body_id < 0 || static_cast<size_t>(body_id) >= f.blocks.size()) continue;
+            if (oinc_id < 0 || static_cast<size_t>(oinc_id) >= f.blocks.size()) continue;
+            const Block &bd = f.blocks[body_id];
+            if (!bd.phis.empty() || bd.terminator == InvalidValue || f.inst(bd.terminator).op != Op::Jump || f.inst(bd.terminator).target0 != ih_id) continue;
+            uint32_t arr_s = UINT32_MAX, m_idx = UINT32_MAX;
+            int call_cnt = 0, inc_cnt = 0;
+            bool ok = true;
+            for (ValueId bvid : bd.insts) {
+                const Inst &bi = f.inst(bvid);
+                if (bi.op == Op::LoadSlot || bi.op == Op::Pop || bi.op == Op::Dup || bi.op == Op::IConst) continue;
+                if (bi.op == Op::LoadIndex && bi.operands.size() == 2 &&
+                    f.inst(bi.operands[0]).op == Op::LoadSlot &&
+                    f.inst(bi.operands[1]).op == Op::LoadSlot && f.inst(bi.operands[1]).imm_u32 == i_slot) {
+                    arr_s = f.inst(bi.operands[0]).imm_u32;
+                    continue;
+                }
+                if (bi.op == Op::CallMethod && bi.imm_int == 0 && bi.operands.size() == 1 &&
+                    f.inst(bi.operands[0]).op == Op::LoadIndex) {
+                    m_idx = bi.imm_u32;
+                    call_cnt++;
+                    continue;
+                }
+                if (bi.op == Op::IAdd && bi.operands.size() == 2 &&
+                    f.inst(bi.operands[1]).op == Op::IConst && f.inst(bi.operands[1]).imm_int == 1) continue;
+                if (bi.op == Op::StoreSlot && bi.imm_u32 == i_slot && bi.operands.size() == 1 && f.inst(bi.operands[0]).op == Op::IAdd) {
+                    inc_cnt++;
+                    continue;
+                }
+                ok = false;
+                break;
+            }
+            if (!ok || call_cnt != 1 || inc_cnt != 1 || arr_s >= orig_slots || !slot_wt_alloca[arr_s]) continue;
+            const Block &oi = f.blocks[oinc_id];
+            if (!oi.phis.empty() || oi.terminator == InvalidValue || f.inst(oi.terminator).op != Op::Jump || f.inst(oi.terminator).target0 != oh.id) continue;
+            int oinc_cnt = 0;
+            bool o_ok = true;
+            for (ValueId ovid : oi.insts) {
+                const Inst &oin = f.inst(ovid);
+                if (oin.op == Op::LoadSlot || oin.op == Op::Pop || oin.op == Op::Dup || oin.op == Op::IConst) continue;
+                if (oin.op == Op::IAdd && oin.operands.size() == 2 &&
+                    f.inst(oin.operands[1]).op == Op::IConst && f.inst(oin.operands[1]).imm_int == 1) continue;
+                if (oin.op == Op::StoreSlot && oin.imm_u32 == ol.imm_u32 && oin.operands.size() == 1 && f.inst(oin.operands[0]).op == Op::IAdd) {
+                    oinc_cnt++;
+                    continue;
+                }
+                o_ok = false;
+                break;
+            }
+            if (!o_ok || oinc_cnt != 1) continue;
+            auto lmit = leaf_methods_by_name.find(m_idx);
+            if (lmit == leaf_methods_by_name.end() || lmit->second.empty() || lmit->second.size() > 4) continue;
+            bool all_aos = true;
+            for (const auto &c : lmit->second) {
+                if (c.aos_symbol.empty()) { all_aos = false; break; }
+            }
+            if (!all_aos) continue;
+            const std::string bid = std::to_string(oh.id);
+            const std::string ns = std::to_string(ihr.imm_int);
+            line("  %aos_ptrs_" + bid + " = alloca [" + ns + " x ptr], align 8");
+            line("  %aos_fields_" + bid + " = alloca [" + ns + " x [6 x i32]], align 8");
+            line("  %aos_kinds_" + bid + " = alloca [" + ns + " x i8], align 8");
+            aos_tick_loops[oh.id] = AosTickLoop{ oh.id, exit_id, ol.imm_u32, arr_s, orhs.imm_int, ihr.imm_int, lmit->second };
+        }
+    }
     // cache ArrayObj begin and length for read-only IterArray locals in fast_no_stack functions
     std::unordered_set<uint32_t> iter_arr_slots;
     std::unordered_map<ValueId, uint32_t> iter_arr_def_slot;
@@ -3962,6 +4180,215 @@ bool LlvmModuleEmitter::emit_function(
         }
         block_ua_raw.clear();
         line("b" + std::to_string(b.id) + ":");
+        if (auto alit = aos_tick_loops.find(b.id); alit != aos_tick_loops.end()) {
+            const auto &al = alit->second;
+            const std::string id = std::to_string(al.outer_hdr);
+            const std::string ns = std::to_string(al.N);
+            const std::string ts = std::to_string(al.T);
+            const std::string l_orig = "aos_orig_" + id;
+            const std::string l_chk = "aos_chk_" + id;
+            const std::string l_cin_h = "aos_ch_" + id;
+            const std::string l_cin_b = "aos_cb_" + id;
+            const std::string l_t_h = "aos_th_" + id;
+            const std::string l_i_h = "aos_ih_" + id;
+            const std::string l_i_b = "aos_ib_" + id;
+            const std::string l_i_latch = "aos_il_" + id;
+            const std::string l_t_inc = "aos_ti_" + id;
+            const std::string l_cout_h = "aos_oh_" + id;
+            const std::string l_cout_b = "aos_ob_" + id;
+            const std::string l_done = "aos_dn_" + id;
+            // enter the AoS path only when layouts are warmed and t is below T
+            std::string tv0 = tmp("aost0"), tlt0 = tmp("aostl"), all_ok = tlt0;
+            line("  " + tv0 + " = load i64, ptr %slot_" + std::to_string(al.t_slot));
+            line("  " + tlt0 + " = icmp slt i64 " + tv0 + ", " + ts);
+            for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                std::string lv = tmp("aosl"), nn = tmp("aosnn"), nxt = tmp("aosok");
+                line("  " + lv + " = load ptr, ptr @" + al.cands[ci].symbol + "_lay, !tbaa !4");
+                line("  " + nn + " = icmp ne ptr " + lv + ", null");
+                line("  " + nxt + " = and i1 " + all_ok + ", " + nn);
+                all_ok = nxt;
+            }
+            std::string av = tmp("aosa"), ah = tmp("aosah");
+            line("  " + av + " = load i64, ptr %slot_" + std::to_string(al.arr_slot));
+            line("  " + ah + " = call i1 @nb_is_heap(i64 " + av + ")");
+            std::string aok = tmp("aosaok");
+            line("  " + aok + " = and i1 " + all_ok + ", " + ah);
+            line("  br i1 " + aok + ", label %" + l_chk + ", label %" + l_orig);
+            line(l_chk + ":");
+            std::string ap = tmp("aosap"), attp = tmp("aostp"), att = tmp("aostt"), aia = tmp("aosia");
+            std::string abp = tmp("aosabp"), aep = tmp("aosaep"), abg = tmp("aosbg"), aed = tmp("aosed");
+            std::string abi = tmp("aosbi"), aei = tmp("aosei"), adf = tmp("aosdf"), aln = tmp("aosln"), alok = tmp("aoslok"), achk = tmp("aosck");
+            line("  " + ap + " = call ptr @nb_heap_ptr(i64 " + av + ")");
+            line("  " + attp + " = getelementptr inbounds i8, ptr " + ap + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+            line("  " + att + " = load i8, ptr " + attp + ", !tbaa !5");
+            line("  " + aia + " = icmp eq i8 " + att + ", " + std::to_string(tag._array));
+            line("  " + abp + " = getelementptr inbounds i8, ptr " + ap + ", i64 " + std::to_string(ArrayVecStartOff));
+            line("  " + aep + " = getelementptr inbounds i8, ptr " + ap + ", i64 " + std::to_string(ArrayVecFinishOff));
+            line("  " + abg + " = load ptr, ptr " + abp + ", !tbaa !5");
+            line("  " + aed + " = load ptr, ptr " + aep + ", !tbaa !5");
+            line("  " + abi + " = ptrtoint ptr " + abg + " to i64");
+            line("  " + aei + " = ptrtoint ptr " + aed + " to i64");
+            line("  " + adf + " = sub i64 " + aei + ", " + abi);
+            line("  " + aln + " = lshr i64 " + adf + ", 3");
+            line("  " + alok + " = icmp uge i64 " + aln + ", " + ns);
+            line("  " + achk + " = and i1 " + aia + ", " + alok);
+            std::string ci_idx = tmp("aosci"), ti_idx = tmp("aosti"), ii_idx = tmp("aosii"), co_idx = tmp("aosco");
+            line("  br i1 " + achk + ", label %" + l_cin_h + ", label %" + l_orig);
+            // copy in and validate loop
+            line(l_cin_h + ":");
+            line("  " + ci_idx + " = phi i64 [ 0, %" + l_chk + " ], [ %aos_cn_" + id + ", %aos_cok_" + id + " ]");
+            std::string cdone = tmp("aoscd");
+            line("  " + cdone + " = icmp ult i64 " + ci_idx + ", " + ns);
+            line("  br i1 " + cdone + ", label %" + l_cin_b + ", label %" + l_t_h);
+            line(l_cin_b + ":");
+            std::string ep = tmp("aosep"), ev = tmp("aosev"), eh = tmp("aoseh");
+            std::string l_chp = "aos_chp_" + id;
+            line("  " + ep + " = getelementptr inbounds i64, ptr " + abg + ", i64 " + ci_idx);
+            line("  " + ev + " = load i64, ptr " + ep + ", !tbaa !6");
+            line("  " + eh + " = call i1 @nb_is_heap(i64 " + ev + ")");
+            line("  br i1 " + eh + ", label %" + l_chp + ", label %" + l_orig);
+            line(l_chp + ":");
+            std::string ip = tmp("aosip"), ittp = tmp("aositp"), itt = tmp("aositt"), ici = tmp("aosici");
+            std::string l_clay = "aos_cly_" + id;
+            line("  " + ip + " = call ptr @nb_heap_ptr(i64 " + ev + ")");
+            line("  " + ittp + " = getelementptr inbounds i8, ptr " + ip + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
+            line("  " + itt + " = load i8, ptr " + ittp + ", !tbaa !5");
+            line("  " + ici + " = icmp eq i8 " + itt + ", " + std::to_string(static_cast<int>(ValueTag::ClassInstance)));
+            line("  br i1 " + ici + ", label %" + l_clay + ", label %" + l_orig);
+            line(l_clay + ":");
+            std::string ilp = tmp("aosilp"), ilay = tmp("aosily");
+            line("  " + ilp + " = getelementptr inbounds i8, ptr " + ip + ", i64 " + std::to_string(ClassInstanceLayoutOff));
+            line("  " + ilay + " = load ptr, ptr " + ilp + ", !tbaa !5");
+            std::string l_cok = "aos_cok_" + id;
+            for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                const auto &cand = al.cands[ci];
+                const std::string l_match = "aos_cm_" + id + "_" + std::to_string(ci);
+                const std::string l_next = (ci + 1 < al.cands.size()) ? ("aos_cnxt_" + id + "_" + std::to_string(ci)) : l_orig;
+                std::string gl = tmp("aosgl"), eq = tmp("aoseq");
+                line("  " + gl + " = load ptr, ptr @" + cand.symbol + "_lay, !tbaa !4");
+                line("  " + eq + " = icmp eq ptr " + ilay + ", " + gl);
+                line("  br i1 " + eq + ", label %" + l_match + ", label %" + l_next);
+                line(l_match + ":");
+                std::string fbase = tmp("aosfb"), comb;
+                line("  " + fbase + " = getelementptr inbounds i8, ptr " + ip + ", i64 " + std::to_string(ClassInstanceInlineFieldsOff));
+                std::vector<std::string> uvals(cand.aos_num_fields);
+                for (uint32_t fi = 0; fi < cand.aos_num_fields; ++fi) {
+                    std::string ffp = tmp("aosfp"), fv = tmp("aosfv"), fu = tmp("aosfu");
+                    line("  " + ffp + " = getelementptr inbounds i64, ptr " + fbase + ", i64 " + std::to_string(fi));
+                    line("  " + fv + " = load i64, ptr " + ffp + ", !tbaa !6");
+                    line("  " + fu + " = sub i64 " + fv + ", " + std::to_string(nb.int_tag));
+                    uvals[fi] = fu;
+                    if (comb.empty()) comb = fu;
+                    else { std::string nx = tmp("aosor"); line("  " + nx + " = or i64 " + comb + ", " + fu); comb = nx; }
+                }
+                std::string fok = tmp("aosfok"), l_cp = "aos_cp_" + id + "_" + std::to_string(ci);
+                line("  " + fok + " = icmp ule i64 " + comb + ", " + std::to_string(cand.aos_fast_max));
+                line("  br i1 " + fok + ", label %" + l_cp + ", label %" + l_orig);
+                line(l_cp + ":");
+                for (uint32_t fi = 0; fi < cand.aos_num_fields; ++fi) {
+                    std::string v32 = tmp("aosv32"), dstp = tmp("aosdp");
+                    line("  " + v32 + " = trunc i64 " + uvals[fi] + " to i32");
+                    line("  " + dstp + " = getelementptr inbounds [" + ns + " x [6 x i32]], ptr %aos_fields_" + id + ", i64 0, i64 " + ci_idx + ", i64 " + std::to_string(fi));
+                    line("  store i32 " + v32 + ", ptr " + dstp);
+                }
+                std::string pp = tmp("aospp"), kp = tmp("aoskp");
+                line("  " + pp + " = getelementptr inbounds [" + ns + " x ptr], ptr %aos_ptrs_" + id + ", i64 0, i64 " + ci_idx);
+                line("  store ptr " + ip + ", ptr " + pp);
+                line("  " + kp + " = getelementptr inbounds [" + ns + " x i8], ptr %aos_kinds_" + id + ", i64 0, i64 " + ci_idx);
+                line("  store i8 " + std::to_string(ci) + ", ptr " + kp);
+                line("  br label %" + l_cok);
+                if (ci + 1 < al.cands.size()) line(l_next + ":");
+            }
+            line(l_cok + ":");
+            line("  %aos_cn_" + id + " = add nuw nsw i64 " + ci_idx + ", 1");
+            line("  br label %" + l_cin_h);
+            // hot flat i32 AoS loop
+            line(l_t_h + ":");
+            line("  " + ti_idx + " = load i64, ptr %slot_" + std::to_string(al.t_slot));
+            std::string tcond = tmp("aostc");
+            line("  " + tcond + " = icmp slt i64 " + ti_idx + ", " + ts);
+            line("  br i1 " + tcond + ", label %" + l_i_h + ", label %" + l_cout_h);
+            line(l_i_h + ":");
+            line("  " + ii_idx + " = phi i64 [ 0, %" + l_t_h + " ], [ %aos_in_" + id + ", %" + l_i_latch + " ]");
+            std::string icond = tmp("aosic");
+            line("  " + icond + " = icmp ult i64 " + ii_idx + ", " + ns);
+            line("  br i1 " + icond + ", label %" + l_i_b + ", label %" + l_t_inc);
+            line(l_i_b + ":");
+            std::string kp2 = tmp("aoskp"), kv = tmp("aoskv"), fp2 = tmp("aosf");
+            line("  " + kp2 + " = getelementptr inbounds [" + ns + " x i8], ptr %aos_kinds_" + id + ", i64 0, i64 " + ii_idx);
+            line("  " + kv + " = load i8, ptr " + kp2);
+            line("  " + fp2 + " = getelementptr inbounds [" + ns + " x [6 x i32]], ptr %aos_fields_" + id + ", i64 0, i64 " + ii_idx + ", i64 0");
+            if (al.cands.size() == 1) {
+                line("  call void @" + al.cands[0].aos_symbol + "(ptr " + fp2 + ")");
+                line("  br label %" + l_i_latch);
+            } else {
+                std::string sw = "  switch i8 " + kv + ", label %" + l_i_latch + " [";
+                for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                    sw += " i8 " + std::to_string(ci) + ", label %aos_sw_" + id + "_" + std::to_string(ci);
+                }
+                sw += " ]";
+                line(sw);
+                for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                    line("aos_sw_" + id + "_" + std::to_string(ci) + ":");
+                    line("  call void @" + al.cands[ci].aos_symbol + "(ptr " + fp2 + ")");
+                    line("  br label %" + l_i_latch);
+                }
+            }
+            line(l_i_latch + ":");
+            line("  %aos_in_" + id + " = add nuw nsw i64 " + ii_idx + ", 1");
+            if (al.N % 4 == 0 && al.N >= 32) {
+                std::string md_id = "!" + std::to_string(100 + obj_site_id_++);
+                module_globals_.push_back(md_id + " = distinct !{" + md_id + ", !11}");
+                line("  br label %" + l_i_h + ", !llvm.loop " + md_id);
+            } else {
+                line("  br label %" + l_i_h);
+            }
+            line(l_t_inc + ":");
+            emit_backedge_poll();
+            line("  %aos_tn_" + id + " = add nsw i64 " + ti_idx + ", 1");
+            line("  store i64 %aos_tn_" + id + ", ptr %slot_" + std::to_string(al.t_slot));
+            line("  br label %" + l_t_h);
+            // copy out loop
+            line(l_cout_h + ":");
+            line("  " + co_idx + " = phi i64 [ 0, %" + l_t_h + " ], [ %aos_on_" + id + ", %aos_odn_" + id + " ]");
+            std::string ocond = tmp("aosoc");
+            line("  " + ocond + " = icmp ult i64 " + co_idx + ", " + ns);
+            line("  br i1 " + ocond + ", label %" + l_cout_b + ", label %" + l_done);
+            line(l_cout_b + ":");
+            std::string pp3 = tmp("aospp"), ip3 = tmp("aosip"), kp3 = tmp("aoskp"), kv3 = tmp("aoskv");
+            line("  " + pp3 + " = getelementptr inbounds [" + ns + " x ptr], ptr %aos_ptrs_" + id + ", i64 0, i64 " + co_idx);
+            line("  " + ip3 + " = load ptr, ptr " + pp3);
+            line("  " + kp3 + " = getelementptr inbounds [" + ns + " x i8], ptr %aos_kinds_" + id + ", i64 0, i64 " + co_idx);
+            line("  " + kv3 + " = load i8, ptr " + kp3);
+            std::string osw = "  switch i8 " + kv3 + ", label %aos_odn_" + id + " [";
+            for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                osw += " i8 " + std::to_string(ci) + ", label %aos_osw_" + id + "_" + std::to_string(ci);
+            }
+            osw += " ]";
+            line(osw);
+            for (size_t ci = 0; ci < al.cands.size(); ++ci) {
+                line("aos_osw_" + id + "_" + std::to_string(ci) + ":");
+                std::string fbase = tmp("aosfb");
+                line("  " + fbase + " = getelementptr inbounds i8, ptr " + ip3 + ", i64 " + std::to_string(ClassInstanceInlineFieldsOff));
+                for (uint32_t fi = 0; fi < al.cands[ci].aos_num_fields; ++fi) {
+                    std::string srcp = tmp("aosp"), v32 = tmp("aosv"), v64 = tmp("aosz"), bx = tmp("aosbx"), ffp = tmp("aosfp");
+                    line("  " + srcp + " = getelementptr inbounds [" + ns + " x [6 x i32]], ptr %aos_fields_" + id + ", i64 0, i64 " + co_idx + ", i64 " + std::to_string(fi));
+                    line("  " + v32 + " = load i32, ptr " + srcp);
+                    line("  " + v64 + " = zext i32 " + v32 + " to i64");
+                    line("  " + bx + " = or i64 " + v64 + ", " + std::to_string(nb.int_tag));
+                    line("  " + ffp + " = getelementptr inbounds i64, ptr " + fbase + ", i64 " + std::to_string(fi));
+                    line("  store i64 " + bx + ", ptr " + ffp + ", !tbaa !6");
+                }
+                line("  br label %aos_odn_" + id);
+            }
+            line("aos_odn_" + id + ":");
+            line("  %aos_on_" + id + " = add nuw nsw i64 " + co_idx + ", 1");
+            line("  br label %" + l_cout_h);
+            line(l_done + ":");
+            line("  store i64 " + ts + ", ptr %slot_" + std::to_string(al.t_slot));
+            line("  br label %b" + std::to_string(al.exit_blk));
+            line(l_orig + ":");
+        }
 
         // load phi values from allocas
         for (ValueId pvid : b.phis) {
@@ -6724,6 +7151,9 @@ bool LlvmModuleEmitter::emit_function(
                                 line("  br i1 " + is_null + ", label %" + l_wr + ", label %" + clbls[ci]);
                                 line(l_wr + ":");
                                 line("  store ptr " + lay + ", ptr " + g_lays[ci] + ", !tbaa !4");
+                                if (!cands[ci].aos_symbol.empty()) {
+                                    line("  store ptr " + lay + ", ptr @" + cands[ci].symbol + "_lay, !tbaa !4");
+                                }
                                 line("  br label %" + clbls[ci]);
                                 line(clbls[ci] + ":");
                                 std::string lr = tmp("cmlr"), ok = tmp("cmok"), l_ok = "cmlok_" + std::to_string(tmp_id_++);
