@@ -146,8 +146,8 @@ class GarbageCollector {
     std::vector<ArrayObj *> recycled_arrays;
 
     size_t allocation_count = 0;
-    size_t collection_threshold = 131072;
-    size_t collection_target = 131072;
+    size_t collection_threshold = 32768;
+    size_t collection_target = 32768;
     bool trigger_collection = false;
     bool enabled = true;
 

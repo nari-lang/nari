@@ -2324,65 +2324,65 @@ uint64_t aot_load_prop_slow(VM *vm, uint64_t obj_bits, uint32_t name_idx, const 
     return res.raw_bits();
 }
 
-uint64_t aot_json_stringify_unwrap_raw(VM *vm, uint64_t recv_bits, uint64_t arg_bits, uint32_t expected_fn_idx) {
+static NARI_ALWAYS_INLINE bool aot_json_method_matches(
+    VM *vm, uint64_t recv_bits, uint32_t expected_fn_idx,
+    const char *method_name, const ObjectShape *&cached_sh, uint32_t &cached_slot, uint32_t &cached_fid
+) {
     Value recv = Value::from_raw(recv_bits);
-    if (NARI_LIKELY(recv.is_object() && vm->chunk && expected_fn_idx < vm->chunk->functions.size())) {
-        const ObjectObj *o = recv.get_obj_ptr();
-        static const ObjectShape *cached_sh = nullptr;
-        static uint32_t cached_slot = ObjectShape::NoSlot;
-        const Value *m = nullptr;
-        if (NARI_LIKELY(!o->dict_mode && o->shape == cached_sh && cached_slot < o->fields.size())) {
-            m = &o->fields[cached_slot];
-        } else {
-            static const uint32_t kStringifyFid = intern_field("stringify");
-            if (!o->dict_mode) {
-                uint32_t sl = o->shape->slot_of(kStringifyFid);
-                if (sl != ObjectShape::NoSlot && sl < o->fields.size()) {
-                    cached_sh = o->shape;
-                    cached_slot = sl;
-                    m = &o->fields[sl];
-                }
-            } else {
-                m = o->get_field_by_id(kStringifyFid);
-            }
+    if (NARI_UNLIKELY(!recv.is_object() || !vm->chunk || expected_fn_idx >= vm->chunk->functions.size())) {
+        return false;
+    }
+    const ObjectObj *o = recv.get_obj_ptr();
+    const Value *m = nullptr;
+    if (NARI_LIKELY(!o->dict_mode && o->shape == cached_sh && cached_slot < o->fields.size())) {
+        m = &o->fields[cached_slot];
+    } else {
+        if (NARI_UNLIKELY(cached_fid == UINT32_MAX)) {
+            cached_fid = intern_field(method_name);
         }
-        if (NARI_LIKELY(m && m->is_function() && m->get_function().jit_meta == &vm->chunk->functions[expected_fn_idx])) {
-            Value out_str;
-            if (NARI_LIKELY(vm->runtime->json_stringify_compact_direct(Value::from_raw(arg_bits), out_str))) {
-                return out_str.raw_bits();
+        if (!o->dict_mode) {
+            uint32_t sl = o->shape->slot_of(cached_fid);
+            if (sl != ObjectShape::NoSlot && sl < o->fields.size()) {
+                cached_sh = o->shape;
+                cached_slot = sl;
+                m = &o->fields[sl];
             }
+        } else {
+            m = o->get_field_by_id(cached_fid);
+        }
+    }
+    return NARI_LIKELY(m && m->is_function() && m->get_function().jit_meta == &vm->chunk->functions[expected_fn_idx]);
+}
+
+int32_t aot_json_check_stringify_raw(VM *vm, uint64_t recv_bits, uint32_t expected_fn_idx) {
+    static const ObjectShape *cached_sh = nullptr;
+    static uint32_t cached_slot = ObjectShape::NoSlot;
+    static uint32_t cached_fid = UINT32_MAX;
+    return aot_json_method_matches(vm, recv_bits, expected_fn_idx, "stringify", cached_sh, cached_slot, cached_fid) ? 1 : 0;
+}
+
+int32_t aot_json_check_parse_raw(VM *vm, uint64_t recv_bits, uint32_t expected_fn_idx) {
+    static const ObjectShape *cached_sh = nullptr;
+    static uint32_t cached_slot = ObjectShape::NoSlot;
+    static uint32_t cached_fid = UINT32_MAX;
+    return aot_json_method_matches(vm, recv_bits, expected_fn_idx, "parse", cached_sh, cached_slot, cached_fid) ? 1 : 0;
+}
+
+uint64_t aot_json_stringify_unwrap_raw(VM *vm, uint64_t recv_bits, uint64_t arg_bits, uint32_t expected_fn_idx) {
+    if (NARI_LIKELY(aot_json_check_stringify_raw(vm, recv_bits, expected_fn_idx))) {
+        Value out_str;
+        if (NARI_LIKELY(vm->runtime->json_stringify_compact_direct(Value::from_raw(arg_bits), out_str))) {
+            return out_str.raw_bits();
         }
     }
     return UINT64_MAX;
 }
 
 uint64_t aot_json_parse_unwrap_raw(VM *vm, uint64_t recv_bits, uint64_t arg_bits, uint32_t expected_fn_idx) {
-    Value recv = Value::from_raw(recv_bits);
-    if (NARI_LIKELY(recv.is_object() && vm->chunk && expected_fn_idx < vm->chunk->functions.size())) {
-        const ObjectObj *o = recv.get_obj_ptr();
-        static const ObjectShape *cached_sh = nullptr;
-        static uint32_t cached_slot = ObjectShape::NoSlot;
-        const Value *m = nullptr;
-        if (NARI_LIKELY(!o->dict_mode && o->shape == cached_sh && cached_slot < o->fields.size())) {
-            m = &o->fields[cached_slot];
-        } else {
-            static const uint32_t kParseFid = intern_field("parse");
-            if (!o->dict_mode) {
-                uint32_t sl = o->shape->slot_of(kParseFid);
-                if (sl != ObjectShape::NoSlot && sl < o->fields.size()) {
-                    cached_sh = o->shape;
-                    cached_slot = sl;
-                    m = &o->fields[sl];
-                }
-            } else {
-                m = o->get_field_by_id(kParseFid);
-            }
-        }
-        if (NARI_LIKELY(m && m->is_function() && m->get_function().jit_meta == &vm->chunk->functions[expected_fn_idx])) {
-            Value out_val;
-            if (NARI_LIKELY(vm->runtime->json_parse_direct(Value::from_raw(arg_bits), out_val))) {
-                return out_val.raw_bits();
-            }
+    if (NARI_LIKELY(aot_json_check_parse_raw(vm, recv_bits, expected_fn_idx))) {
+        Value out_val;
+        if (NARI_LIKELY(vm->runtime->json_parse_direct(Value::from_raw(arg_bits), out_val))) {
+            return out_val.raw_bits();
         }
     }
     return UINT64_MAX;

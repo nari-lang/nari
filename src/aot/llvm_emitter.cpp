@@ -69,6 +69,7 @@ static constexpr int64_t kDelegateHandlerOff = static_cast<int64_t>(__builtin_of
 static constexpr int64_t kDelegateTrapShapeOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_shape));
 static constexpr int64_t kDelegateTrapSlotsOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_slots));
 static constexpr int64_t kDelegateTrapFnRawOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fn_raw));
+static constexpr int64_t kObjInlineFieldsOff = static_cast<int64_t>(__builtin_offsetof(ObjectObj, inline_fields_raw));
 static constexpr int64_t kDelegateTrapFastEntryOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_fast_entry));
 static constexpr int64_t kDelegateTrapCallNoEscapeOff = static_cast<int64_t>(__builtin_offsetof(DelegateData, trap_call_no_escape));
 #if defined(__clang__)
@@ -175,6 +176,12 @@ void LlvmModuleEmitter::emit_preamble() {
     ss << "declare i64 @aot_result_unwrap_raw(ptr, i64)\n";
     ss << "declare i64 @aot_json_stringify_unwrap_raw(ptr, i64, i64, i32)\n";
     ss << "declare i64 @aot_json_parse_unwrap_raw(ptr, i64, i64, i32)\n";
+    ss << "declare i32 @aot_json_check_stringify_raw(ptr, i64, i32)\n";
+    ss << "declare i32 @aot_json_check_parse_raw(ptr, i64, i32)\n";
+    ss << "declare ptr @aot_json_buf_put_int(ptr, i64)\n";
+    ss << "declare ptr @aot_json_buf_put_str(ptr, ptr, i64)\n";
+    ss << "declare i64 @aot_make_string_from_buf(ptr, i64)\n";
+    ss << "declare i32 @aot_json_parse_scalar_raw(i64, ptr, i32, ptr)\n";
     ss << "declare i64 @aot_load_global_slow(ptr, i32)\n";
     ss << "declare i64 @aot_load_prop_slow(ptr, i64, i32, ptr, ptr)\n";
     ss << "declare i64 @aot_call_delegate_3_raw(ptr, i64, i64, i64, i64)\n";
@@ -455,7 +462,20 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  %gfp = getelementptr inbounds i8, ptr %op, i64 " << kHeapHeaderGcFastObjOff << "\n"
        << "  %gf = load i8, ptr %gfp, !tbaa !5\n"
        << "  %isgf = icmp eq i8 %gf, 1\n"
-       << "  br i1 %isgf, label %obj, label %chk_gen, !prof !7\n"
+       << "  br i1 %isgf, label %obj_inl, label %chk_gen, !prof !7\n"
+       << "obj_inl:\n"
+       << "  %cshi = load ptr, ptr %g_shape, !tbaa !4\n"
+       << "  %oshpi = getelementptr inbounds i8, ptr %op, i64 " << ObjShapeOff << "\n"
+       << "  %oshi = load ptr, ptr %oshpi, !tbaa !5\n"
+       << "  %eqsi = icmp eq ptr %cshi, %oshi\n"
+       << "  br i1 %eqsi, label %fast_inl, label %slow, !prof !7\n"
+       << "fast_inl:\n"
+       << "  %sl32i = load i32, ptr %g_slot, !tbaa !4\n"
+       << "  %sl64i = zext i32 %sl32i to i64\n"
+       << "  %fbi = getelementptr inbounds i8, ptr %op, i64 " << kObjInlineFieldsOff << "\n"
+       << "  %fpi = getelementptr inbounds i64, ptr %fbi, i64 %sl64i\n"
+       << "  %fvi = load i64, ptr %fpi, !tbaa !6\n"
+       << "  ret i64 %fvi\n"
        << "chk_gen:\n"
        << "  %ttp = getelementptr inbounds i8, ptr %op, i64 " << kHeapHeaderTypeTagOff << "\n"
        << "  %tt = load i8, ptr %ttp, !tbaa !5\n"
@@ -3596,6 +3616,28 @@ bool LlvmModuleEmitter::emit_function(
         line("  %dc3_buf = alloca [3 x i64], align 8");
         line("  %dc3_arr = alloca [48 x i8], align 8");
     }
+    {
+        bool has_stringify_call = false;
+        for (const Block &jb : f.blocks) {
+            for (ValueId jv : jb.insts) {
+                const Inst &ji = f.inst(jv);
+                if (ji.op == Op::CallMethod && ji.imm_u32 < chunk.strings.size() &&
+                    chunk.strings[ji.imm_u32] == "stringify") {
+                    has_stringify_call = true;
+                    break;
+                }
+            }
+            if (has_stringify_call) break;
+        }
+        if (has_stringify_call) {
+            line("  %jsb = alloca [512 x i8], align 8");
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                line("  %jpok_" + std::to_string(s) + " = alloca i1");
+                line("  store i1 false, ptr %jpok_" + std::to_string(s));
+                line("  %jpo_" + std::to_string(s) + " = alloca [16 x i64], align 8");
+            }
+        }
+    }
     // detect nested tick loops over self-contained leaf methods
     struct AosTickLoop {
         BlockId outer_hdr = InvalidBlock;
@@ -4516,6 +4558,320 @@ bool LlvmModuleEmitter::emit_function(
             }
         }
 
+        struct SpecJsonField {
+            enum Kind { Int, Bool, Str, IntArray };
+            Kind kind;
+            std::string key;
+            ValueId val = InvalidValue;
+            std::vector<ValueId> arr_elems;
+        };
+        struct SpecJsonStringify {
+            ValueId mk_vid = InvalidValue;
+            std::vector<SpecJsonField> fields;
+        };
+        std::unordered_map<ValueId, SpecJsonStringify> spec_json_stringify;
+        std::unordered_set<ValueId> skipped_json_make_obj;
+        std::unordered_set<ValueId> skipped_json_make_arr;
+        std::unordered_set<ValueId> skipped_json_store_slot;
+        if (!fused_json_unwrap.empty()) {
+            auto is_clean_json_key = [](const std::string &s) -> bool {
+                if (s.size() > 64) return false;
+                for (unsigned char c : s) {
+                    if (c < 0x20 || c == '"' || c == '\\') return false;
+                }
+                return true;
+            };
+            auto is_string_like_vid = [&](ValueId v) -> bool {
+                const Inst &vi = f.inst(v);
+                if (vi.op == Op::StrConcat) return true;
+                if (vi.op == Op::LoadConst && vi.imm_u32 < fm.constants.size() &&
+                    fm.constants[vi.imm_u32].type == Constant::Type::STRING) return true;
+                return false;
+            };
+            std::vector<uint32_t> slot_writes_j(orig_slots, 0);
+            std::vector<uint32_t> slot_reads_j(orig_slots, 0);
+            std::vector<ValueId> slot_store_vid_j(orig_slots, InvalidValue);
+            std::vector<ValueId> slot_val_vid_j(orig_slots, InvalidValue);
+            std::vector<BlockId> slot_store_blk_j(orig_slots, InvalidBlock);
+            for (const Block &jb : f.blocks) {
+                for (ValueId jv : jb.insts) {
+                    const Inst &ji = f.inst(jv);
+                    if (ji.op == Op::LoadSlot && ji.imm_u32 < orig_slots) {
+                        slot_reads_j[ji.imm_u32]++;
+                    } else if ((ji.op == Op::StoreSlot || ji.op == Op::StoreImmSlot || ji.op == Op::StoreBImmSlot ||
+                                ji.op == Op::StoreNSlot || ji.op == Op::StoreCSlot || ji.op == Op::CopySlot ||
+                                ji.op == Op::StrAppendSlot) && ji.imm_u32 < orig_slots) {
+                        slot_writes_j[ji.imm_u32]++;
+                        slot_store_vid_j[ji.imm_u32] = jv;
+                        slot_val_vid_j[ji.imm_u32] = (ji.op == Op::StoreSlot && ji.operands.size() == 1) ? ji.operands[0] : InvalidValue;
+                        slot_store_blk_j[ji.imm_u32] = jb.id;
+                    }
+                }
+            }
+            std::vector<uint32_t> v_use_cnt_j(f.insts.size(), 0);
+            for (const Block &jb : f.blocks) {
+                for (ValueId p : jb.phis) for (ValueId op : f.inst(p).operands) if (op >= 0 && op < (ValueId)v_use_cnt_j.size()) v_use_cnt_j[op]++;
+                for (ValueId jv : jb.insts) {
+                    if (f.inst(jv).op == Op::Pop) continue;
+                    for (ValueId op : f.inst(jv).operands) if (op >= 0 && op < (ValueId)v_use_cnt_j.size()) v_use_cnt_j[op]++;
+                }
+                if (jb.terminator != InvalidValue) for (ValueId op : f.inst(jb.terminator).operands) if (op >= 0 && op < (ValueId)v_use_cnt_j.size()) v_use_cnt_j[op]++;
+            }
+            std::vector<BlockId> vid_block(f.insts.size(), InvalidBlock);
+            for (const Block &jb : f.blocks) {
+                for (ValueId jv : jb.insts) if (jv >= 0 && jv < (ValueId)vid_block.size()) vid_block[jv] = jb.id;
+            }
+            for (const auto &kv : fused_json_unwrap) {
+                if (!kv.second.is_stringify) continue;
+                const ValueId unwrap_vid = kv.first;
+                const Inst &pin = f.inst(kv.second.prod_vid);
+                const BlockId use_blk = vid_block[unwrap_vid];
+                const ValueId arg_vid = pin.operands[1];
+                ValueId mk_vid = InvalidValue;
+                ValueId store_vid = InvalidValue;
+                if (f.inst(arg_vid).op == Op::MakeObject && v_use_cnt_j[arg_vid] == 1 && vid_block[arg_vid] == use_blk) {
+                    mk_vid = arg_vid;
+                } else if (f.inst(arg_vid).op == Op::LoadSlot && f.inst(arg_vid).imm_u32 < orig_slots) {
+                    const uint32_t s = f.inst(arg_vid).imm_u32;
+                    const bool is_cap = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
+                    if (!is_cap && slot_writes_j[s] == 1 && slot_reads_j[s] == 1 && slot_store_blk_j[s] == use_blk) {
+                        const ValueId cand = slot_val_vid_j[s];
+                        if (cand != InvalidValue && f.inst(cand).op == Op::MakeObject && v_use_cnt_j[cand] == 1 && vid_block[cand] == use_blk) {
+                            mk_vid = cand;
+                            store_vid = slot_store_vid_j[s];
+                        }
+                    }
+                }
+                if (mk_vid == InvalidValue) continue;
+                const Inst &mk = f.inst(mk_vid);
+                const uint32_t n_pairs = mk.imm_u32;
+                if (n_pairs < 1 || n_pairs > 12 || mk.operands.size() != n_pairs * 2) continue;
+                SpecJsonStringify spec;
+                spec.mk_vid = mk_vid;
+                std::unordered_set<std::string> seen_keys;
+                std::vector<ValueId> local_skipped_arrs;
+                bool ok = true;
+                for (uint32_t p = 0; p < n_pairs; ++p) {
+                    const Inst &kin = f.inst(mk.operands[p * 2]);
+                    if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() ||
+                        fm.constants[kin.imm_u32].type != Constant::Type::STRING) {
+                        ok = false; break;
+                    }
+                    const uint32_t sidx = fm.constants[kin.imm_u32].string_idx;
+                    if (sidx >= chunk.strings.size()) { ok = false; break; }
+                    const std::string &kstr = chunk.strings[sidx];
+                    if (!is_clean_json_key(kstr) || !seen_keys.insert(kstr).second) { ok = false; break; }
+                    const ValueId fvid = mk.operands[p * 2 + 1];
+                    const Inst &fin = f.inst(fvid);
+                    SpecJsonField sf;
+                    sf.key = kstr;
+                    sf.val = fvid;
+                    if (fin.type == Ty::Int48) {
+                        sf.kind = SpecJsonField::Int;
+                    } else if (fin.type == Ty::Bool) {
+                        sf.kind = SpecJsonField::Bool;
+                    } else if (is_string_like_vid(fvid)) {
+                        sf.kind = SpecJsonField::Str;
+                    } else if (fin.op == Op::MakeArray && fin.imm_u32 <= 16 &&
+                               fin.operands.size() == fin.imm_u32 && v_use_cnt_j[fvid] == 1 &&
+                               vid_block[fvid] == use_blk) {
+                        bool all_int = true;
+                        for (ValueId ev : fin.operands) {
+                            if (f.inst(ev).type != Ty::Int48) { all_int = false; break; }
+                        }
+                        if (!all_int) { ok = false; break; }
+                        sf.kind = SpecJsonField::IntArray;
+                        sf.arr_elems = fin.operands;
+                        local_skipped_arrs.push_back(fvid);
+                    } else {
+                        ok = false; break;
+                    }
+                    spec.fields.push_back(std::move(sf));
+                }
+                if (!ok) continue;
+                spec_json_stringify[unwrap_vid] = std::move(spec);
+                skipped_json_make_obj.insert(mk_vid);
+                if (store_vid != InvalidValue) skipped_json_store_slot.insert(store_vid);
+                for (ValueId av : local_skipped_arrs) skipped_json_make_arr.insert(av);
+            }
+        }
+
+        struct ScalarJsonFieldInfo {
+            uint8_t kind = 0; // field kind
+            uint8_t arr_len = 0;
+            uint16_t out_offset = 0;
+        };
+        struct ScalarJsonParse {
+            uint32_t p_slot = UINT32_MAX;
+            std::string desc_global;
+            uint32_t n_fields = 0;
+            uint32_t n_out = 0;
+            std::unordered_map<std::string, ScalarJsonFieldInfo> field_map;
+            std::unordered_set<ValueId> scalar_props;
+            std::unordered_set<ValueId> scalar_arr_props;
+            std::unordered_map<ValueId, uint16_t> scalar_arr_loads;
+        };
+        std::unordered_map<ValueId, ScalarJsonParse> spec_json_parse;
+        std::unordered_map<ValueId, std::pair<uint32_t, ScalarJsonFieldInfo>> scalar_json_prop_read;
+        std::unordered_set<ValueId> scalar_json_arr_prop_skip;
+        std::unordered_map<ValueId, std::tuple<uint32_t, uint16_t, ValueId>> scalar_json_arr_idx_read;
+        std::unordered_map<uint32_t, uint32_t> scalar_json_slot_nout;
+        if (!spec_json_stringify.empty()) {
+            // map string result slots
+            std::unordered_map<uint32_t, ValueId> str_slot_to_spec;
+            std::vector<uint32_t> s_writes(orig_slots, 0);
+            std::vector<ValueId> s_write_val(orig_slots, InvalidValue);
+            std::vector<BlockId> s_write_blk(orig_slots, InvalidBlock);
+            for (const Block &jb : f.blocks) {
+                for (ValueId jv : jb.insts) {
+                    const Inst &ji = f.inst(jv);
+                    if ((ji.op == Op::StoreSlot || ji.op == Op::StoreImmSlot || ji.op == Op::StoreBImmSlot ||
+                         ji.op == Op::StoreNSlot || ji.op == Op::StoreCSlot || ji.op == Op::CopySlot ||
+                         ji.op == Op::StrAppendSlot) && ji.imm_u32 < orig_slots) {
+                        s_writes[ji.imm_u32]++;
+                        s_write_val[ji.imm_u32] = (ji.op == Op::StoreSlot && ji.operands.size() == 1) ? ji.operands[0] : InvalidValue;
+                        s_write_blk[ji.imm_u32] = jb.id;
+                    }
+                }
+            }
+            std::vector<BlockId> v_blk(f.insts.size(), InvalidBlock);
+            for (const Block &jb : f.blocks) for (ValueId jv : jb.insts) if (jv >= 0 && jv < (ValueId)v_blk.size()) v_blk[jv] = jb.id;
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (s_writes[s] == 1 && s_write_val[s] != InvalidValue && spec_json_stringify.count(s_write_val[s])) {
+                    str_slot_to_spec[s] = s_write_val[s];
+                }
+            }
+            // build value user lists
+            std::vector<std::vector<ValueId>> v_users(f.insts.size());
+            for (const Block &jb : f.blocks) {
+                for (ValueId p : jb.phis) for (ValueId op : f.inst(p).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(p);
+                for (ValueId jv : jb.insts) {
+                    if (f.inst(jv).op == Op::Pop) continue;
+                    for (ValueId op : f.inst(jv).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(jv);
+                }
+                if (jb.terminator != InvalidValue) for (ValueId op : f.inst(jb.terminator).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(jb.terminator);
+            }
+            for (const auto &kv : fused_json_unwrap) {
+                if (kv.second.is_stringify) continue;
+                const ValueId unwrap_vid = kv.first;
+                const Inst &pin = f.inst(kv.second.prod_vid);
+                const ValueId sarg = pin.operands[1];
+                if (f.inst(sarg).op != Op::LoadSlot) continue;
+                const uint32_t s_slot = f.inst(sarg).imm_u32;
+                auto sit = str_slot_to_spec.find(s_slot);
+                if (sit == str_slot_to_spec.end()) continue;
+                const SpecJsonStringify &sspec = spec_json_stringify[sit->second];
+                // find the single write local slot receiving the unwrapped value
+                uint32_t p_slot = UINT32_MAX;
+                for (ValueId u : v_users[unwrap_vid]) {
+                    const Inst &ui = f.inst(u);
+                    if (ui.op == Op::StoreSlot && ui.operands.size() == 1 && ui.operands[0] == unwrap_vid &&
+                        ui.imm_u32 < orig_slots && s_writes[ui.imm_u32] == 1 &&
+                        !(ui.imm_u32 < f.captured_local_slots.size() && f.captured_local_slots[ui.imm_u32] != 0) &&
+                        v_users[unwrap_vid].size() == 1 && v_blk[u] == v_blk[unwrap_vid]) {
+                        p_slot = ui.imm_u32;
+                    }
+                }
+                if (p_slot == UINT32_MAX) continue;
+                // build expected schema
+                ScalarJsonParse ps;
+                ps.p_slot = p_slot;
+                uint16_t out_off = 0;
+                for (const auto &sf : sspec.fields) {
+                    ScalarJsonFieldInfo fi;
+                    fi.out_offset = out_off;
+                    if (sf.kind == SpecJsonField::Int) { fi.kind = 0; out_off += 1; }
+                    else if (sf.kind == SpecJsonField::Bool) { fi.kind = 1; out_off += 1; }
+                    else if (sf.kind == SpecJsonField::Str) { fi.kind = 2; }
+                    else { fi.kind = 3; fi.arr_len = static_cast<uint8_t>(sf.arr_elems.size()); out_off += fi.arr_len; }
+                    ps.field_map[sf.key] = fi;
+                }
+                ps.n_out = out_off > 0 ? out_off : 1;
+                // verify only scalar or int array field reads use this slot
+                bool ok = true;
+                std::vector<std::pair<ValueId, ScalarJsonFieldInfo>> prop_reads;
+                std::vector<ValueId> arr_props;
+                std::vector<std::tuple<ValueId, uint16_t, ValueId>> arr_idx_reads;
+                for (const Block &jb : f.blocks) {
+                    for (ValueId jv : jb.insts) {
+                        const Inst &ji = f.inst(jv);
+                        if (ji.op != Op::LoadSlot || ji.imm_u32 != p_slot) continue;
+                        if (v_users[jv].empty()) continue;
+                        for (ValueId u : v_users[jv]) {
+                            const Inst &ui = f.inst(u);
+                            if (ui.op != Op::LoadProperty || ui.operands.size() != 1 || ui.operands[0] != jv ||
+                                ui.imm_u32 >= chunk.strings.size()) {
+                                ok = false; break;
+                            }
+                            const std::string &pname = chunk.strings[ui.imm_u32];
+                            auto fit = ps.field_map.find(pname);
+                            if (fit == ps.field_map.end()) { ok = false; break; }
+                            const ScalarJsonFieldInfo &fi = fit->second;
+                            if (fi.kind == 2) { ok = false; break; }
+                            if (fi.kind == 0 || fi.kind == 1) {
+                                prop_reads.push_back({ u, fi });
+                            } else {
+                                // int array reads must use constant indices within bounds
+                                for (ValueId au : v_users[u]) {
+                                    const Inst &ai = f.inst(au);
+                                    if (ai.op != Op::LoadIndex || ai.operands.size() != 2 || ai.operands[0] != u ||
+                                        f.inst(ai.operands[1]).op != Op::IConst) {
+                                        ok = false; break;
+                                    }
+                                    const int64_t idx = f.inst(ai.operands[1]).imm_int;
+                                    if (idx < 0 || idx >= fi.arr_len) { ok = false; break; }
+                                    arr_idx_reads.push_back({ au, static_cast<uint16_t>(fi.out_offset + idx), u });
+                                }
+                                if (!ok) break;
+                                arr_props.push_back(u);
+                            }
+                        }
+                        if (!ok) break;
+                    }
+                    if (!ok) break;
+                }
+                if (!ok) continue;
+                // emit the parse site descriptor
+                uint64_t site_id = obj_site_id_++;
+                std::string tbl_name = "@aot_jpd_" + std::to_string(site_id);
+                std::string tbl = tbl_name + " = internal constant [" + std::to_string(sspec.fields.size()) +
+                                  " x { ptr, i32, i8, i8, i16 }] [\n";
+                for (size_t fi_i = 0; fi_i < sspec.fields.size(); ++fi_i) {
+                    const auto &sf = sspec.fields[fi_i];
+                    std::string pfx = (fi_i == 0 ? "{\"" : ",\"") + sf.key + "\":";
+                    std::string sname = "@aot_jps_" + std::to_string(site_id) + "_" + std::to_string(fi_i);
+                    std::string escaped;
+                    for (unsigned char c : pfx) {
+                        if (c == '"' || c == '\\') {
+                            char hex[4];
+                            snprintf(hex, sizeof(hex), "\\%02X", c);
+                            escaped += hex;
+                        } else {
+                            escaped += static_cast<char>(c);
+                        }
+                    }
+                    module_globals_.push_back(sname + " = private unnamed_addr constant [" + std::to_string(pfx.size()) +
+                                              " x i8] c\"" + escaped + "\", align 1");
+                    const auto &info = ps.field_map[sf.key];
+                    tbl += "  { ptr, i32, i8, i8, i16 } { ptr " + sname +
+                           ", i32 " + std::to_string(pfx.size()) +
+                           ", i8 " + std::to_string(info.kind) +
+                           ", i8 " + std::to_string(info.arr_len) +
+                           ", i16 " + std::to_string(info.out_offset) +
+                           (fi_i + 1 < sspec.fields.size() ? " },\n" : " }\n");
+                }
+                tbl += "], align 8";
+                module_globals_.push_back(tbl);
+                ps.desc_global = tbl_name;
+                ps.n_fields = static_cast<uint32_t>(sspec.fields.size());
+                scalar_json_slot_nout[p_slot] = ps.n_out;
+                spec_json_parse[unwrap_vid] = std::move(ps);
+                for (const auto &pr : prop_reads) scalar_json_prop_read[pr.first] = { p_slot, pr.second };
+                for (ValueId ap : arr_props) scalar_json_arr_prop_skip.insert(ap);
+                for (const auto &ar : arr_idx_reads) scalar_json_arr_idx_read[std::get<0>(ar)] = { p_slot, std::get<1>(ar), std::get<2>(ar) };
+            }
+        }
+
         // emit inline DelegateData trap call for a get, set or has trap
         // call aot_fast_entry directly
         // fall back to l_miss if a guard fails, otherwise return the raw result
@@ -4771,6 +5127,10 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 }
                 case Op::StoreSlot: {
+                    if (skipped_json_store_slot.count(vid)) {
+                        vname[vid] = "0";
+                        break;
+                    }
                     const uint32_t s = in.imm_u32;
                     const ValueId src = in.operands[0];
                     const bool is_captured = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
@@ -5573,6 +5933,55 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 }
                 case Op::LoadIndex: {
+                    if (auto sjait = scalar_json_arr_idx_read.find(vid); sjait != scalar_json_arr_idx_read.end()) {
+                        const uint32_t ps = std::get<0>(sjait->second);
+                        const uint16_t off = std::get<1>(sjait->second);
+                        const ValueId ap_vid = std::get<2>(sjait->second);
+                        std::string ps_s = std::to_string(ps);
+                        std::string okv = tmp("jpok"), l_f = "jpaf_" + std::to_string(tmp_id_++), l_s = "jpas_" + std::to_string(tmp_id_++), l_d = "jpad_" + std::to_string(tmp_id_++);
+                        line("  " + okv + " = load i1, ptr %jpok_" + ps_s);
+                        line("  br i1 " + okv + ", label %" + l_f + ", label %" + l_s + ", !prof !7");
+                        line(l_f + ":");
+                        std::string gep = tmp("jpap"), raw = tmp("jpav"), bx = tmp("jpab");
+                        line("  " + gep + " = getelementptr inbounds [16 x i64], ptr %jpo_" + ps_s + ", i64 0, i64 " + std::to_string(off));
+                        line("  " + raw + " = load i64, ptr " + gep);
+                        line("  " + bx + " = call i64 @nb_box_int(i64 " + raw + ")");
+                        line("  store i64 " + bx + ", ptr %tmp_i64");
+                        line("  br label %" + l_d);
+                        line(l_s + ":");
+                        std::string ob = as_boxed(f.inst(ap_vid).operands[0]);
+                        std::string pv = tmp("jpapv");
+                        line("  " + pv + " = call i64 @aot_load_prop(ptr %vm, i64 " + ob + ", i32 " + std::to_string(f.inst(ap_vid).imm_u32) +
+                             ", ptr @aot_prop_sh_" + std::to_string(obj_site_id_) + ", ptr @aot_prop_sl_" + std::to_string(obj_site_id_) + ")");
+                        module_globals_.push_back("@aot_prop_sh_" + std::to_string(obj_site_id_) + " = internal global ptr null, align 8");
+                        module_globals_.push_back("@aot_prop_sl_" + std::to_string(obj_site_id_) + " = internal global i32 0, align 4");
+                        obj_site_id_++;
+                        emit_check_bail();
+                        std::string base = tmp("hsp"), ep0 = tmp("hep"), ep1 = tmp("hep"), ne = tmp("hne"), epp = tmp("hepp");
+                        line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                        line("  " + ep0 + " = getelementptr i64, ptr " + base + ", i64 0");
+                        line("  store i64 " + pv + ", ptr " + ep0);
+                        line("  " + ep1 + " = getelementptr i64, ptr " + base + ", i64 1");
+                        std::string idx_b = as_boxed(in.operands[1]);
+                        line("  store i64 " + idx_b + ", ptr " + ep1);
+                        line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 2");
+                        line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                        line("  store ptr " + ne + ", ptr " + epp);
+                        line("  call void @jit_get_index(ptr %vm) #0");
+                        emit_check_bail();
+                        std::string rp = tmp("hrp"), top = tmp("htop"), sv = tmp("hraw");
+                        line("  " + rp + " = load ptr, ptr " + epp);
+                        line("  " + top + " = getelementptr i8, ptr " + rp + ", i64 -8");
+                        line("  " + sv + " = load i64, ptr " + top);
+                        line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                        line("  store i64 " + sv + ", ptr %tmp_i64");
+                        line("  br label %" + l_d);
+                        line(l_d + ":");
+                        std::string res = tmp("jpares");
+                        line("  " + res + " = load i64, ptr %tmp_i64");
+                        vname[vid] = convert_from_boxed(res, in.type);
+                        break;
+                    }
                     auto lit_sl = loadidx_slice_slot.find(vid);
                     if (lit_sl != loadidx_slice_slot.end()) {
                         int sp_s = ssplit_slot_of(in.operands[0]);
@@ -6778,6 +7187,283 @@ bool LlvmModuleEmitter::emit_function(
                         const Inst &pin = f.inst(fjit->second.prod_vid);
                         const bool is_str = fjit->second.is_stringify;
                         const uint32_t exp_fi = is_str ? json_stringify_fn_idx : json_parse_fn_idx;
+                        if (auto sjit = spec_json_stringify.find(vid); sjit != spec_json_stringify.end()) {
+                            const SpecJsonStringify &spec = sjit->second;
+                            std::string recv_b = as_boxed(pin.operands[0]);
+                            std::string chk = tmp("jsc"), chk_ok = tmp("jsco");
+                            std::string l_body = "jsbd_" + std::to_string(tmp_id_++);
+                            std::string l_slow = "jssl_" + std::to_string(tmp_id_++);
+                            std::string l_sjoin = "jssj_" + std::to_string(tmp_id_++);
+                            std::string l_done = "jsdn_" + std::to_string(tmp_id_++);
+                            line("  " + chk + " = call i32 @aot_json_check_stringify_raw(ptr %vm, i64 " + recv_b + ", i32 " + std::to_string(exp_fi) + ")");
+                            line("  " + chk_ok + " = icmp ne i32 " + chk + ", 0");
+                            line("  br i1 " + chk_ok + ", label %" + l_body + ", label %" + l_slow + ", !prof !7");
+                            line(l_body + ":");
+                            std::string cur = tmp("jscur"), endp = tmp("jsend");
+                            line("  " + cur + " = getelementptr inbounds [512 x i8], ptr %jsb, i64 0, i64 0");
+                            line("  " + endp + " = getelementptr inbounds [512 x i8], ptr %jsb, i64 0, i64 512");
+                            auto emit_put_lit = [&](const std::string &lit) {
+                                size_t pos = 0;
+                                while (pos < lit.size()) {
+                                    const size_t rem = lit.size() - pos;
+                                    std::string p = tmp("jslp");
+                                    line("  " + p + " = getelementptr inbounds i8, ptr " + cur + ", i64 " + std::to_string(pos));
+                                    if (rem >= 8) {
+                                        uint64_t w = 0;
+                                        std::memcpy(&w, lit.data() + pos, 8);
+                                        line("  store i64 " + std::to_string(w) + ", ptr " + p + ", align 1");
+                                        pos += 8;
+                                    } else if (rem >= 4) {
+                                        uint32_t w = 0;
+                                        std::memcpy(&w, lit.data() + pos, 4);
+                                        line("  store i32 " + std::to_string(w) + ", ptr " + p + ", align 1");
+                                        pos += 4;
+                                    } else if (rem >= 2) {
+                                        uint16_t w = 0;
+                                        std::memcpy(&w, lit.data() + pos, 2);
+                                        line("  store i16 " + std::to_string(w) + ", ptr " + p + ", align 1");
+                                        pos += 2;
+                                    } else {
+                                        uint8_t w = static_cast<uint8_t>(lit[pos]);
+                                        line("  store i8 " + std::to_string(w) + ", ptr " + p);
+                                        pos += 1;
+                                    }
+                                }
+                                if (!lit.empty()) {
+                                    std::string ncur = tmp("jscur");
+                                    line("  " + ncur + " = getelementptr inbounds i8, ptr " + cur + ", i64 " + std::to_string(lit.size()));
+                                    cur = ncur;
+                                }
+                            };
+                            auto emit_need_space = [&](size_t need) {
+                                std::string ci = tmp("jsci"), ei = tmp("jsei"), rm = tmp("jsrm"), ok = tmp("jsok");
+                                std::string l_ok = "jsok_" + std::to_string(tmp_id_++);
+                                line("  " + ci + " = ptrtoint ptr " + cur + " to i64");
+                                line("  " + ei + " = ptrtoint ptr " + endp + " to i64");
+                                line("  " + rm + " = sub i64 " + ei + ", " + ci);
+                                line("  " + ok + " = icmp uge i64 " + rm + ", " + std::to_string(need));
+                                line("  br i1 " + ok + ", label %" + l_ok + ", label %" + l_slow + ", !prof !7");
+                                line(l_ok + ":");
+                            };
+                            for (size_t fi = 0; fi < spec.fields.size(); ++fi) {
+                                const SpecJsonField &sf = spec.fields[fi];
+                                std::string prefix = (fi == 0 ? "{\"" : ",\"") + sf.key + "\":";
+                                emit_need_space(prefix.size() + (sf.kind == SpecJsonField::IntArray ? (sf.arr_elems.size() * 24 + 4) : 28));
+                                emit_put_lit(prefix);
+                                if (sf.kind == SpecJsonField::Int) {
+                                    std::string iv = as_i64(sf.val);
+                                    std::string ncur = tmp("jscur");
+                                    line("  " + ncur + " = call ptr @aot_json_buf_put_int(ptr " + cur + ", i64 " + iv + ")");
+                                    cur = ncur;
+                                } else if (sf.kind == SpecJsonField::Bool) {
+                                    std::string bv = as_i1(sf.val);
+                                    std::string l_t = "jsbt_" + std::to_string(tmp_id_++);
+                                    std::string l_f = "jsbf_" + std::to_string(tmp_id_++);
+                                    std::string l_bd = "jsbe_" + std::to_string(tmp_id_++);
+                                    std::string cbase = cur;
+                                    std::string ct = tmp("jscbt"), cf = tmp("jscbf");
+                                    line("  br i1 " + bv + ", label %" + l_t + ", label %" + l_f);
+                                    line(l_t + ":");
+                                    cur = cbase;
+                                    emit_put_lit("true");
+                                    ct = cur;
+                                    line("  br label %" + l_bd);
+                                    line(l_f + ":");
+                                    cur = cbase;
+                                    emit_put_lit("false");
+                                    cf = cur;
+                                    line("  br label %" + l_bd);
+                                    line(l_bd + ":");
+                                    cur = tmp("jscur");
+                                    line("  " + cur + " = phi ptr [ " + ct + ", %" + l_t + " ], [ " + cf + ", %" + l_f + " ]");
+                                } else if (sf.kind == SpecJsonField::Str) {
+                                    std::string sb = as_boxed(sf.val);
+                                    std::string ncur = tmp("jscur"), sok = tmp("jssok");
+                                    std::string l_sok = "jsso_" + std::to_string(tmp_id_++);
+                                    line("  " + ncur + " = call ptr @aot_json_buf_put_str(ptr " + cur + ", ptr " + endp + ", i64 " + sb + ")");
+                                    line("  " + sok + " = icmp ne ptr " + ncur + ", null");
+                                    line("  br i1 " + sok + ", label %" + l_sok + ", label %" + l_slow + ", !prof !7");
+                                    line(l_sok + ":");
+                                    cur = ncur;
+                                } else { // int array
+                                    emit_put_lit("[");
+                                    for (size_t ei = 0; ei < sf.arr_elems.size(); ++ei) {
+                                        if (ei > 0) emit_put_lit(",");
+                                        std::string iv = as_i64(sf.arr_elems[ei]);
+                                        std::string ncur = tmp("jscur");
+                                        line("  " + ncur + " = call ptr @aot_json_buf_put_int(ptr " + cur + ", i64 " + iv + ")");
+                                        cur = ncur;
+                                    }
+                                    emit_put_lit("]");
+                                }
+                            }
+                            emit_need_space(1);
+                            emit_put_lit("}");
+                            std::string b0i = tmp("jsb0i"), ci = tmp("jscfi"), slen = tmp("jslen"), sres = tmp("jssrs");
+                            std::string l_fjoin = "jsfj_" + std::to_string(tmp_id_++);
+                            line("  " + b0i + " = ptrtoint ptr %jsb to i64");
+                            line("  " + ci + " = ptrtoint ptr " + cur + " to i64");
+                            line("  " + slen + " = sub i64 " + ci + ", " + b0i);
+                            line("  " + sres + " = call i64 @aot_make_string_from_buf(ptr %jsb, i64 " + slen + ")");
+                            line("  br label %" + l_fjoin);
+                            line(l_fjoin + ":");
+                            line("  br label %" + l_done);
+                            line(l_slow + ":");
+                            // rebuild skipped object on the cold path
+                            const Inst &mk = f.inst(spec.mk_vid);
+                            std::vector<ValueId> mk_ops;
+                            std::string slow_obj_b;
+                            std::vector<std::string> slow_obj_vals;
+                            slow_obj_vals.reserve(mk.operands.size());
+                            for (size_t fi = 0; fi < spec.fields.size(); ++fi) {
+                                const SpecJsonField &sf = spec.fields[fi];
+                                slow_obj_vals.push_back(as_boxed(mk.operands[fi * 2]));
+                                if (sf.kind == SpecJsonField::IntArray) {
+                                    std::string arr_b = emit_stack_helper("jit_make_array", sf.arr_elems, ", i32 " + std::to_string(sf.arr_elems.size()), true, Ty::Unknown, true);
+                                    slow_obj_vals.push_back(arr_b);
+                                } else {
+                                    slow_obj_vals.push_back(as_boxed(sf.val));
+                                }
+                            }
+                            // push key value pairs and call jit_make_object_site_aot
+                            {
+                                std::string base = tmp("jmsp"), epp = tmp("jmepp");
+                                line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                                for (size_t k = 0; k < slow_obj_vals.size(); ++k) {
+                                    std::string ep = tmp("jmep");
+                                    line("  " + ep + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(k));
+                                    line("  store i64 " + slow_obj_vals[k] + ", ptr " + ep);
+                                }
+                                std::string ne = tmp("jmne");
+                                line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(slow_obj_vals.size()));
+                                line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                                line("  store ptr " + ne + ", ptr " + epp);
+                                line("  call void @jit_make_object_site_aot(ptr %vm, i32 " + std::to_string(mk.imm_u32) + ", i32 " + std::to_string(static_cast<uint32_t>(mk.bytecode_pc)) + ") #0");
+                                emit_check_bail();
+                                std::string rp = tmp("jmrp"), tp = tmp("jmtp");
+                                line("  " + rp + " = load ptr, ptr " + epp);
+                                line("  " + tp + " = getelementptr i8, ptr " + rp + ", i64 -8");
+                                slow_obj_b = tmp("jmobj");
+                                line("  " + slow_obj_b + " = load i64, ptr " + tp);
+                                line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                            }
+                            std::string s_fast = tmp("jsfr"), s_ok = tmp("jsfk");
+                            std::string l_sf = "jssf_" + std::to_string(tmp_id_++);
+                            std::string l_ss = "jsss_" + std::to_string(tmp_id_++);
+                            line("  " + s_fast + " = call i64 @aot_json_stringify_unwrap_raw(ptr %vm, i64 " + recv_b + ", i64 " + slow_obj_b + ", i32 " + std::to_string(exp_fi) + ")");
+                            line("  " + s_ok + " = icmp ne i64 " + s_fast + ", -1");
+                            line("  br i1 " + s_ok + ", label %" + l_sf + ", label %" + l_ss + ", !prof !7");
+                            line(l_sf + ":");
+                            line("  store i64 " + s_fast + ", ptr %tmp_i64");
+                            line("  br label %" + l_sjoin);
+                            line(l_ss + ":");
+                            std::string sv;
+                            {
+                                std::string base = tmp("hsp"), ep0 = tmp("hep"), ep1 = tmp("hep"), ne = tmp("hne"), epp = tmp("hepp");
+                                line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                                line("  " + ep0 + " = getelementptr i64, ptr " + base + ", i64 0");
+                                line("  store i64 " + recv_b + ", ptr " + ep0);
+                                line("  " + ep1 + " = getelementptr i64, ptr " + base + ", i64 1");
+                                line("  store i64 " + slow_obj_b + ", ptr " + ep1);
+                                line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 2");
+                                line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                                line("  store ptr " + ne + ", ptr " + epp);
+                                line("  call void @jit_call_method(ptr %vm, i32 " + std::to_string(pin.imm_u32) + ", i32 1) #0");
+                                emit_check_bail();
+                                std::string rpp = tmp("hrpp"), rp = tmp("hrp"), top = tmp("htop"), res0 = tmp("hraw");
+                                line("  " + rpp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                                line("  " + rp + " = load ptr, ptr " + rpp);
+                                line("  " + top + " = getelementptr i8, ptr " + rp + ", i64 -8");
+                                line("  " + res0 + " = load i64, ptr " + top);
+                                std::string base2 = tmp("hsp"), ep2 = tmp("hep"), ne2 = tmp("hne");
+                                line("  " + base2 + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                                line("  " + ep2 + " = getelementptr i64, ptr " + base2 + ", i64 0");
+                                line("  store i64 " + res0 + ", ptr " + ep2);
+                                line("  " + ne2 + " = getelementptr i64, ptr " + base2 + ", i64 1");
+                                line("  store ptr " + ne2 + ", ptr " + rpp);
+                                line("  call void @jit_call_method(ptr %vm, i32 " + std::to_string(midx) + ", i32 0) #0");
+                                emit_check_bail();
+                                std::string rp2 = tmp("hrp"), top2 = tmp("htop");
+                                line("  " + rp2 + " = load ptr, ptr " + rpp);
+                                line("  " + top2 + " = getelementptr i8, ptr " + rp2 + ", i64 -8");
+                                sv = tmp("hraw");
+                                line("  " + sv + " = load i64, ptr " + top2);
+                                line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                            }
+                            line("  store i64 " + sv + ", ptr %tmp_i64");
+                            line("  br label %" + l_sjoin);
+                            line(l_sjoin + ":");
+                            std::string s_res = tmp("jsrs");
+                            line("  " + s_res + " = load i64, ptr %tmp_i64");
+                            line("  br label %" + l_done);
+                            line(l_done + ":");
+                            std::string raw = tmp("jsur");
+                            line("  " + raw + " = phi i64 [ " + sres + ", %" + l_fjoin + " ], [ " + s_res + ", %" + l_sjoin + " ]");
+                            vname[vid] = convert_from_boxed(raw, in.type);
+                            break;
+                        }
+                        if (auto pit = spec_json_parse.find(vid); pit != spec_json_parse.end()) {
+                            const ScalarJsonParse &ps = pit->second;
+                            std::string recv_b = as_boxed(pin.operands[0]);
+                            std::string arg_b = as_boxed(pin.operands[1]);
+                            std::string ps_s = std::to_string(ps.p_slot);
+                            std::string chk = tmp("jpc"), cok = tmp("jpco");
+                            std::string l_try = "jpt_" + std::to_string(tmp_id_++);
+                            std::string l_ok = "jpo_" + std::to_string(tmp_id_++);
+                            std::string l_slow = "jps_" + std::to_string(tmp_id_++);
+                            std::string l_sf = "jpsf_" + std::to_string(tmp_id_++);
+                            std::string l_ss = "jpss_" + std::to_string(tmp_id_++);
+                            std::string l_sj = "jpsj_" + std::to_string(tmp_id_++);
+                            std::string l_done = "jpd_" + std::to_string(tmp_id_++);
+                            line("  " + chk + " = call i32 @aot_json_check_parse_raw(ptr %vm, i64 " + recv_b + ", i32 " + std::to_string(exp_fi) + ")");
+                            line("  " + cok + " = icmp ne i32 " + chk + ", 0");
+                            line("  br i1 " + cok + ", label %" + l_try + ", label %" + l_slow + ", !prof !7");
+                            line(l_try + ":");
+                            std::string sc = tmp("jpsc"), scok = tmp("jpsco");
+                            line("  " + sc + " = call i32 @aot_json_parse_scalar_raw(i64 " + arg_b + ", ptr " + ps.desc_global + ", i32 " + std::to_string(ps.n_fields) + ", ptr %jpo_" + ps_s + ")");
+                            line("  " + scok + " = icmp ne i32 " + sc + ", 0");
+                            line("  br i1 " + scok + ", label %" + l_ok + ", label %" + l_slow + ", !prof !7");
+                            line(l_ok + ":");
+                            line("  store i1 true, ptr %jpok_" + ps_s);
+                            line("  br label %" + l_done);
+                            line(l_slow + ":");
+                            line("  store i1 false, ptr %jpok_" + ps_s);
+                            std::string jv = tmp("jsu"), jok = tmp("jsok");
+                            line("  " + jv + " = call i64 @aot_json_parse_unwrap_raw(ptr %vm, i64 " + recv_b + ", i64 " + arg_b + ", i32 " + std::to_string(exp_fi) + ")");
+                            line("  " + jok + " = icmp ne i64 " + jv + ", -1");
+                            line("  br i1 " + jok + ", label %" + l_sf + ", label %" + l_ss + ", !prof !7");
+                            line(l_sf + ":");
+                            line("  store i64 " + jv + ", ptr %tmp_i64");
+                            line("  br label %" + l_sj);
+                            line(l_ss + ":");
+                            std::string res0 = emit_stack_helper("jit_call_method", pin.operands, ", i32 " + std::to_string(pin.imm_u32) + ", i32 1", true, Ty::Unknown, true);
+                            std::string base = tmp("hsp"), ep0 = tmp("hep"), ne = tmp("hne"), epp = tmp("hepp");
+                            line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                            line("  " + ep0 + " = getelementptr i64, ptr " + base + ", i64 0");
+                            line("  store i64 " + res0 + ", ptr " + ep0);
+                            line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 1");
+                            line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                            line("  store ptr " + ne + ", ptr " + epp);
+                            line("  call void @jit_call_method(ptr %vm, i32 " + std::to_string(midx) + ", i32 0) #0");
+                            emit_check_bail();
+                            std::string rpp = tmp("hrpp"), rp = tmp("hrp"), top = tmp("htop"), sv = tmp("hraw");
+                            line("  " + rpp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                            line("  " + rp + " = load ptr, ptr " + rpp);
+                            line("  " + top + " = getelementptr i8, ptr " + rp + ", i64 -8");
+                            line("  " + sv + " = load i64, ptr " + top);
+                            line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                            line("  store i64 " + sv + ", ptr %tmp_i64");
+                            line("  br label %" + l_sj);
+                            line(l_sj + ":");
+                            std::string sres = tmp("jpsr");
+                            line("  " + sres + " = load i64, ptr %tmp_i64");
+                            line("  br label %" + l_done);
+                            line(l_done + ":");
+                            std::string raw = tmp("jsur");
+                            line("  " + raw + " = phi i64 [ " + std::to_string(nb.none_tag) + ", %" + l_ok + " ], [ " + sres + ", %" + l_sj + " ]");
+                            vname[vid] = convert_from_boxed(raw, in.type);
+                            break;
+                        }
                         const char *helper = is_str ? "@aot_json_stringify_unwrap_raw" : "@aot_json_parse_unwrap_raw";
                         std::string recv_b = as_boxed(pin.operands[0]);
                         std::string arg_b = as_boxed(pin.operands[1]);
@@ -7536,6 +8222,10 @@ bool LlvmModuleEmitter::emit_function(
                     vname[vid] = emit_stack_helper("jit_call_spread", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                     break;
                 case Op::MakeArray: {
+                    if (skipped_json_make_arr.count(vid)) {
+                        vname[vid] = "0";
+                        break;
+                    }
                     if (auto f2a = flat2d_ma_adj.find(vid); f2a != flat2d_ma_adj.end()) {
                         const auto &fi = flat2d_infos[f2a->second];
                         std::string id = std::to_string(fi.adj_slot);
@@ -7643,6 +8333,10 @@ bool LlvmModuleEmitter::emit_function(
                     vname[vid] = emit_stack_helper("jit_array_spread", in.operands, "", true, in.type);
                     break;
                 case Op::MakeObject: {
+                    if (skipped_json_make_obj.count(vid)) {
+                        vname[vid] = "0";
+                        break;
+                    }
                     const uint32_t n_pairs = in.imm_u32;
                     bool can_shape_inline = (n_pairs >= 1 && n_pairs <= 6 && in.operands.size() == n_pairs * 2);
                     uint32_t sidx[6] = { 0, 0, 0, 0, 0, 0 };
@@ -8005,6 +8699,47 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 }
                 case Op::LoadProperty: {
+                    if (scalar_json_arr_prop_skip.count(vid)) {
+                        vname[vid] = "0";
+                        break;
+                    }
+                    if (auto sjpit = scalar_json_prop_read.find(vid); sjpit != scalar_json_prop_read.end()) {
+                        const uint32_t ps = sjpit->second.first;
+                        const ScalarJsonFieldInfo &fi = sjpit->second.second;
+                        std::string ps_s = std::to_string(ps);
+                        std::string okv = tmp("jpok"), l_f = "jppf_" + std::to_string(tmp_id_++), l_s = "jpps_" + std::to_string(tmp_id_++), l_d = "jppd_" + std::to_string(tmp_id_++);
+                        line("  " + okv + " = load i1, ptr %jpok_" + ps_s);
+                        line("  br i1 " + okv + ", label %" + l_f + ", label %" + l_s + ", !prof !7");
+                        line(l_f + ":");
+                        std::string gep = tmp("jppp"), raw = tmp("jppv"), fbx = tmp("jppb");
+                        line("  " + gep + " = getelementptr inbounds [16 x i64], ptr %jpo_" + ps_s + ", i64 0, i64 " + std::to_string(fi.out_offset));
+                        line("  " + raw + " = load i64, ptr " + gep);
+                        if (fi.kind == 1) {
+                            std::string bi = tmp("jppbi");
+                            line("  " + bi + " = icmp ne i64 " + raw + ", 0");
+                            line("  " + fbx + " = call i64 @nb_box_bool(i1 " + bi + ")");
+                        } else {
+                            line("  " + fbx + " = call i64 @nb_box_int(i64 " + raw + ")");
+                        }
+                        line("  store i64 " + fbx + ", ptr %tmp_i64");
+                        line("  br label %" + l_d);
+                        line(l_s + ":");
+                        std::string ob = as_boxed(in.operands[0]);
+                        std::string sv = tmp("jppsv");
+                        line("  " + sv + " = call i64 @aot_load_prop(ptr %vm, i64 " + ob + ", i32 " + std::to_string(in.imm_u32) +
+                             ", ptr @aot_prop_sh_" + std::to_string(obj_site_id_) + ", ptr @aot_prop_sl_" + std::to_string(obj_site_id_) + ")");
+                        module_globals_.push_back("@aot_prop_sh_" + std::to_string(obj_site_id_) + " = internal global ptr null, align 8");
+                        module_globals_.push_back("@aot_prop_sl_" + std::to_string(obj_site_id_) + " = internal global i32 0, align 4");
+                        obj_site_id_++;
+                        emit_check_bail();
+                        line("  store i64 " + sv + ", ptr %tmp_i64");
+                        line("  br label %" + l_d);
+                        line(l_d + ":");
+                        std::string res = tmp("jppres");
+                        line("  " + res + " = load i64, ptr %tmp_i64");
+                        vname[vid] = convert_from_boxed(res, in.type);
+                        break;
+                    }
                     // inline length property access
                     if (in.imm_u32 == length_method_idx && in.operands.size() == 1) {
                         int ua_s = ua_slot_of(in.operands[0]);
@@ -8175,7 +8910,31 @@ bool LlvmModuleEmitter::emit_function(
                         line("  " + gfp + " = getelementptr inbounds i8, ptr " + op + ", i64 " + std::to_string(kHeapHeaderGcFastObjOff));
                         line("  " + gf + " = load i8, ptr " + gfp + ", !tbaa !5");
                         line("  " + isgf + " = icmp eq i8 " + gf + ", 1");
-                        line("  br i1 " + isgf + ", label %" + l_obj + ", label %" + l_chk_gen + ", !prof !7");
+                        line("  br i1 " + isgf + ", label %" + l_obj + "_inl, label %" + l_chk_gen + ", !prof !7");
+                        line(l_obj + "_inl:");
+                        std::string cshi = tmp("lpcshi"), oshpi = tmp("lpospi"), oshi = tmp("lposhi"), eqsi = tmp("lpeqsi");
+                        line("  " + cshi + " = load ptr, ptr " + g_shape + ", !tbaa !4");
+                        line("  " + oshpi + " = getelementptr inbounds i8, ptr " + op + ", i64 " + std::to_string(ObjShapeOff));
+                        line("  " + oshi + " = load ptr, ptr " + oshpi + ", !tbaa !5");
+                        line("  " + eqsi + " = icmp eq ptr " + cshi + ", " + oshi);
+                        line("  br i1 " + eqsi + ", label %" + l_fast + "_inl, label %" + l_slow + ", !prof !7");
+                        line(l_fast + "_inl:");
+                        std::string sl32i = tmp("lpsl32i"), sl64i = tmp("lpsl64i"), fbi = tmp("lpfbi"), fpi = tmp("lpfpi"), fvi = tmp("lpfvi");
+                        line("  " + sl32i + " = load i32, ptr " + g_slot + ", !tbaa !4");
+                        line("  " + sl64i + " = zext i32 " + sl32i + " to i64");
+                        line("  " + fbi + " = getelementptr inbounds i8, ptr " + op + ", i64 " + std::to_string(kObjInlineFieldsOff));
+                        line("  " + fpi + " = getelementptr inbounds i64, ptr " + fbi + ", i64 " + sl64i);
+                        line("  " + fvi + " = load i64, ptr " + fpi + ", !tbaa !6");
+                        if (is_p0_recv && b.id == f.entry) {
+                            line("  store i1 true, ptr %p0_hdr_ok");
+                            line("  store ptr " + oshi + ", ptr %p0_shape");
+                            line("  store ptr " + fbi + ", ptr %p0_fb");
+                            if (p0_entry_props.count(in.imm_u32)) {
+                                line("  store i64 " + fvi + ", ptr %p0_prop_" + std::to_string(in.imm_u32));
+                            }
+                        }
+                        line("  store i64 " + fvi + ", ptr " + slot);
+                        line("  br label %" + l_done);
                         line(l_chk_gen + ":");
                         std::string ttp = tmp("lpttp"), tt = tmp("lptt"), iso = tmp("lpiso");
                         std::string dmp = tmp("lpdm"), dm = tmp("lpdmv"), lmp = tmp("lplm"), lm = tmp("lplmv");

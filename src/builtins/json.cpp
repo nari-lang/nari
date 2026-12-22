@@ -1656,3 +1656,206 @@ bool ScriptRuntime::json_stringify_compact_direct(const Value &val, Value &out_s
     out_str = Value::make_string_sv(out.data(), out.size());
     return true;
 }
+
+extern "C" {
+
+char *aot_json_buf_put_int(char *cur, int64_t v) {
+    if (NARI_LIKELY(static_cast<uint64_t>(v) < 100000000ULL)) {
+        static constexpr char digits200[201] =
+            "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+            "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+            "8081828384858687888990919293949596979899";
+        uint32_t u = static_cast<uint32_t>(v);
+        auto emit_4 = [&](uint32_t x, char *dst) {
+            uint32_t q = x / 100;
+            uint32_t r = x - q * 100;
+            std::memcpy(dst, digits200 + q * 2, 2);
+            std::memcpy(dst + 2, digits200 + r * 2, 2);
+        };
+        if (u < 10) {
+            *cur++ = static_cast<char>('0' + u);
+        } else if (u < 100) {
+            std::memcpy(cur, digits200 + u * 2, 2);
+            cur += 2;
+        } else if (u < 1000) {
+            uint32_t q = u / 100;
+            uint32_t r = u - q * 100;
+            *cur++ = static_cast<char>('0' + q);
+            std::memcpy(cur, digits200 + r * 2, 2);
+            cur += 2;
+        } else if (u < 10000) {
+            emit_4(u, cur);
+            cur += 4;
+        } else {
+            uint32_t hi = u / 10000;
+            uint32_t lo = u - hi * 10000;
+            if (hi < 10) {
+                *cur++ = static_cast<char>('0' + hi);
+            } else if (hi < 100) {
+                std::memcpy(cur, digits200 + hi * 2, 2);
+                cur += 2;
+            } else if (hi < 1000) {
+                uint32_t q = hi / 100;
+                uint32_t r = hi - q * 100;
+                *cur++ = static_cast<char>('0' + q);
+                std::memcpy(cur, digits200 + r * 2, 2);
+                cur += 2;
+            } else {
+                emit_4(hi, cur);
+                cur += 4;
+            }
+            emit_4(lo, cur);
+            cur += 4;
+        }
+        return cur;
+    }
+    auto res = std::to_chars(cur, cur + 24, v);
+    return res.ptr;
+}
+
+char *aot_json_buf_put_str(char *cur, char *end, uint64_t str_bits) {
+    Value sv = Value::from_raw(str_bits);
+    if (NARI_UNLIKELY(!sv.is_string())) {
+        return nullptr;
+    }
+    const auto *so = static_cast<const StringObj *>(sv.heap_ptr());
+    const char *data = so->cached_data;
+    const size_t sz = so->cached_len;
+    if (NARI_UNLIKELY(static_cast<size_t>(end - cur) < sz + 2)) {
+        return nullptr;
+    }
+    const char *stop = json_scan_clean_simd(data, data + sz);
+    if (NARI_UNLIKELY(stop != data + sz)) {
+        return nullptr;
+    }
+    *cur++ = '"';
+    if (NARI_LIKELY(sz <= 16)) {
+        if (sz >= 8) {
+            uint64_t a, b;
+            std::memcpy(&a, data, 8);
+            std::memcpy(&b, data + sz - 8, 8);
+            std::memcpy(cur, &a, 8);
+            std::memcpy(cur + sz - 8, &b, 8);
+        } else if (sz >= 4) {
+            uint32_t a, b;
+            std::memcpy(&a, data, 4);
+            std::memcpy(&b, data + sz - 4, 4);
+            std::memcpy(cur, &a, 4);
+            std::memcpy(cur + sz - 4, &b, 4);
+        } else {
+            for (size_t i = 0; i < sz; ++i) cur[i] = data[i];
+        }
+    } else {
+        std::memcpy(cur, data, sz);
+    }
+    cur += sz;
+    *cur++ = '"';
+    return cur;
+}
+
+uint64_t aot_make_string_from_buf(const char *data, uint64_t len) {
+    return Value::make_string_sv(data, static_cast<size_t>(len)).raw_bits();
+}
+
+// descriptor layout shared with llvm_emitter.cpp
+struct AotJsonFieldDesc {
+    const char *prefix;
+    uint32_t prefix_len;
+    uint8_t kind;
+    uint8_t arr_len;
+    uint16_t out_offset;
+};
+
+static NARI_ALWAYS_INLINE bool aot_json_parse_u64(const char *&p, const char *end, int64_t &out) noexcept {
+    if (NARI_UNLIKELY(p >= end)) return false;
+    bool neg = false;
+    if (*p == '-') {
+        neg = true;
+        p++;
+        if (NARI_UNLIKELY(p >= end)) return false;
+    }
+    unsigned char d = static_cast<unsigned char>(*p - '0');
+    if (NARI_UNLIKELY(d > 9)) return false;
+    if (d == 0) {
+        p++;
+        if (NARI_UNLIKELY(p < end && static_cast<unsigned char>(*p - '0') <= 9)) return false;
+        if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) return false;
+        out = 0;
+        return true;
+    }
+    uint64_t val = d;
+    p++;
+    while (p < end) {
+        unsigned char c = static_cast<unsigned char>(*p - '0');
+        if (c > 9) break;
+        if (NARI_UNLIKELY(val > 14073748835532ULL)) return false; // keep within Int48
+        val = val * 10 + c;
+        p++;
+    }
+    if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) return false;
+    out = neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val);
+    return true;
+}
+
+int32_t aot_json_parse_scalar_raw(uint64_t str_bits, const void *descs_ptr, uint32_t n_fields, int64_t *out) {
+    Value sv = Value::from_raw(str_bits);
+    if (NARI_UNLIKELY(!sv.is_string())) return 0;
+    const auto *so = static_cast<const StringObj *>(sv.heap_ptr());
+    const char *p = so->cached_data;
+    const char *end = p + so->cached_len;
+    const auto *descs = static_cast<const AotJsonFieldDesc *>(descs_ptr);
+    for (uint32_t i = 0; i < n_fields; ++i) {
+        const AotJsonFieldDesc &fd = descs[i];
+        const size_t plen = fd.prefix_len;
+        if (NARI_UNLIKELY(static_cast<size_t>(end - p) < plen || !json_eq_short(p, fd.prefix, plen))) {
+            return 0;
+        }
+        p += plen;
+        switch (fd.kind) {
+            case 0: { // Int
+                if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset]))) return 0;
+                break;
+            }
+            case 1: { // Bool
+                if (static_cast<size_t>(end - p) >= 4 && std::memcmp(p, "true", 4) == 0) {
+                    out[fd.out_offset] = 1;
+                    p += 4;
+                } else if (static_cast<size_t>(end - p) >= 5 && std::memcmp(p, "false", 5) == 0) {
+                    out[fd.out_offset] = 0;
+                    p += 5;
+                } else {
+                    return 0;
+                }
+                break;
+            }
+            case 2: { // validate clean JSON string without allocating StringObj
+                if (NARI_UNLIKELY(p >= end || *p != '"')) return 0;
+                p++;
+                const char *stop = json_scan_clean_simd(p, end);
+                if (NARI_UNLIKELY(stop >= end || *stop != '"')) return 0;
+                p = stop + 1;
+                break;
+            }
+            case 3: { // IntArray
+                if (NARI_UNLIKELY(p >= end || *p != '[')) return 0;
+                p++;
+                for (uint32_t k = 0; k < fd.arr_len; ++k) {
+                    if (k > 0) {
+                        if (NARI_UNLIKELY(p >= end || *p != ',')) return 0;
+                        p++;
+                    }
+                    if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset + k]))) return 0;
+                }
+                if (NARI_UNLIKELY(p >= end || *p != ']')) return 0;
+                p++;
+                break;
+            }
+            default:
+                return 0;
+        }
+    }
+    if (NARI_UNLIKELY(p >= end || *p != '}' || p + 1 != end)) return 0;
+    return 1;
+}
+
+} // extern "C"

@@ -278,6 +278,7 @@ class HeaderPool {
 #if defined(__GNUC__) || defined(__clang__)
             if (NARI_LIKELY(free_cur - free_beg >= 4)) {
                 __builtin_prefetch(free_cur[-4], 1, 3);
+                __builtin_prefetch(static_cast<char *>(free_cur[-4]) + 64, 1, 3);
             }
 #endif
             return *--free_cur;
@@ -941,8 +942,9 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     static constexpr size_t kInlineFieldCap = 6;
 
     const ObjectShape *shape = nullptr;
-    mutable Array fields;
+    // inline fields share cache line 0 with the header and shape
     alignas(Value) mutable unsigned char inline_fields_raw[sizeof(Value) * kInlineFieldCap];
+    mutable Array fields;
     mutable uint64_t lazy_field_mask = 0;
     ObjectDict *dict = nullptr;
     mutable ObjectExtras *extras = nullptr;
