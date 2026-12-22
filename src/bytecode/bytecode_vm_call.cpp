@@ -483,5 +483,60 @@ Value VM::eval_compile_run(const FuncList &funcs, const std::string &entry_name)
 }
 #endif
 
+void VM::reset_execution_state() {
+    frames.clear();
+    stack.clear();
+    try_stack.clear();
+    current_instance = nullptr;
+    current_class_name.clear();
+    has_error = false;
+    entry_result = Value::none();
+    entry_result_set = false;
+    jit_call_depth = 0;
+#ifndef DISABLE_JIT
+    set_jit_captures_raw(nullptr);
+    jit_bail = false;
+#endif
+    overflow_jmp = nullptr;
+}
+
+// Runs one REPL line in this live VM. 
+// A panics leaves the VM reset and ready for the next line
+bool VM::run_repl_line(const FuncList &funcs) {
+    reset_execution_state();
+    std::jmp_buf buf;
+    jmp_buf *saved_jmp = overflow_jmp;
+    overflow_jmp = &buf;
+    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
+    const int jmp_val = setjmp(buf);
+    if (jmp_val != 0) {
+        jit_call_depth = 0;
+#ifndef DISABLE_JIT
+        set_jit_captures_raw(nullptr);
+#endif
+        restore_gc_roots(saved_gc_roots);
+    }
+    if (jmp_val == 1) {
+        overflow_jmp = saved_jmp;
+        reset_execution_state();
+        return false;
+    }
+    if (jmp_val == 3) {
+        overflow_jmp = saved_jmp;
+        reset_execution_state();
+        return true;
+    }
+    if (jmp_val == 0) {
+        eval_compile_run(funcs, "");
+    }
+    // jmp_val 2/4: error unwound to here. The line is done either way.
+    overflow_jmp = saved_jmp;
+    const bool ok = !has_error && !Runtime::g_runtime_error_occurred.load();
+    if (!ok) {
+        reset_execution_state();
+    }
+    return ok;
+}
+
 } // namespace bytecode
 } // namespace nari

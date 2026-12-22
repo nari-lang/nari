@@ -327,114 +327,65 @@ static bool supports_ansi_output() {
 #endif
 }
 
-/*
-  compile stdlib + accumulated definitions + new_code, then run them in a
-  fresh VM so unwanted state from previous iterations doesn't bleed through.
+// One REPL session. A live VM and its chunk, this vm persists across lines
+struct ReplSession {
+    std::unique_ptr<nari::bytecode::Chunk> chunk;
+    std::unique_ptr<nari::bytecode::VM> vm;
 
-  TODO: this could definitely be optimized to avoid re-parsing stdlib,
-  but this was simple to implement and works well enough for now.
+    bool init(const std::string &stdlib_src, int argc, char **argv) {
+        Parser::reset_parse_session();
+        Parser::set_source_filename("<stdlib>");
+        Parser::set_source_origin_module(nari::ModuleOrigin::Prelude);
+        FuncList stdlib_funcs = Parser::parse_program_from_source(stdlib_src, false);
+        Parser::set_source_origin_module(nari::ModuleOrigin::None);
 
-  returns true on clean execution, false on parse / compile / runtime error.
-*/
-static bool compile_and_run(
-    const std::string &stdlib_src, const std::string &accumulated, const std::string &new_code, bool auto_print, bool use_color, int argc,
-    char **argv
-) {
-    // build source that will be compiled in
-    std::string full;
-    if (!accumulated.empty()) {
-        full = accumulated;
-        if (full.back() != '\n') {
-            full += '\n';
+        chunk.reset(nari::bytecode::compile_bytecode(stdlib_funcs));
+        if (!chunk) {
+            return false;
         }
+        vm = std::make_unique<nari::bytecode::VM>(argc, argv);
+        Runtime::reset_runtime_error_flag();
+        return vm->run(chunk.get());
     }
 
-    if (auto_print) {
-        // wrap the expression so we can inspect its return value
-        full += "let __repl_result__ = (" + new_code + ")\n";
-        // TODO: we need a nicer way to print color
-        if (use_color) {
-            full += "print(\"\x1b[2m\x1b[37m\" + __repl_result__ + \"\x1b[0m\")\n";
-        } else {
-            full += "print(__repl_result__)\n";
-        }
-    } else {
-        full += new_code;
-    }
-
-    // reset all persistent parser state so that nothing stale interferes with our session
-    Parser::reset_parse_session();
-
-    // parse the stdlib (no top-level aggregator since it registers its own funcs)
-    Parser::set_source_filename("<stdlib>");
-    Parser::set_source_origin_module(nari::ModuleOrigin::Prelude);
-    FuncList stdlib_funcs = Parser::parse_program_from_source(stdlib_src, false);
-    Parser::set_source_origin_module(nari::ModuleOrigin::None);
-
-    // Parse user code with the error-recovering parser for nicer diagnostics.
-    Parser::set_source_filename("<repl>");
-    Parser::ParseResult result = Parser::parse_program_recovering(full);
-
-    if (!result.ok()) {
-        // If the failure was caused by the auto-print wrapper, retry clean.
+    bool run_line(const std::string &source, bool auto_print, bool use_color) {
+        std::string full = source;
         if (auto_print) {
-            return compile_and_run(stdlib_src, accumulated, new_code, false, use_color, argc, argv);
-        }
-        for (const auto &err : result.errors) {
-            if (err.line > 0) {
-                if (use_color) {
-                    fprintf(stderr, "\033[31merror\033[0m [line %d]: %s\n", err.line, err.message.c_str());
-                } else {
-                    fprintf(stderr, "error [line %d]: %s\n", err.line, err.message.c_str());
-                }
+            full = "let __repl_result__ = (" + source + ")\n";
+            if (use_color) {
+                full += "print(\"\x1b[2m\x1b[37m\" + __repl_result__ + \"\x1b[0m\")\n";
             } else {
-                if (use_color) {
-                    fprintf(stderr, "\033[31merror\033[0m: %s\n", err.message.c_str());
-                } else {
-                    fprintf(stderr, "error: %s\n", err.message.c_str());
-                }
+                full += "print(__repl_result__)\n";
             }
         }
-        return false;
-    }
 
-    if (result.functions.empty()) {
-        return true; // nothing to run
-    }
-
-    // Merge stdlib + user into one FuncList for the bytecode compiler.
-    FuncList combined;
-    combined.reserve(stdlib_funcs.size() + result.functions.size());
-    for (auto &f : stdlib_funcs) {
-        combined.push_back(std::move(f));
-    }
-    for (auto &f : result.functions) {
-        combined.push_back(std::move(f));
-    }
-
-    // Compile to bytecode. Owned here; VM borrows it for run().
-    std::unique_ptr<nari::bytecode::Chunk> chunk(nari::bytecode::compile_bytecode(combined));
-    if (!chunk) {
-        if (auto_print) {
-            return compile_and_run(stdlib_src, accumulated, new_code, false, use_color, argc, argv);
+        Parser::set_source_filename("<repl>");
+        Parser::set_source_origin_module(nari::ModuleOrigin::None);
+        Parser::ParseResult result = Parser::parse_program_recovering(full, false);
+        if (!result.ok() && auto_print) {
+            // The wrapped form did not parse; try the line as written.
+            Parser::set_source_origin_module(nari::ModuleOrigin::None);
+            result = Parser::parse_program_recovering(source, false);
         }
-        if (use_color) {
-            fprintf(stderr, "\033[31merror\033[0m: bytecode compilation failed\n");
-        } else {
-            fprintf(stderr, "error: bytecode compilation failed\n");
+        if (!result.ok()) {
+            for (const auto &err : result.errors) {
+                if (err.line > 0) {
+                    fprintf(
+                        stderr, use_color ? "\033[31merror\033[0m [line %d]: %s\n" : "error [line %d]: %s\n", err.line, err.message.c_str()
+                    );
+                } else {
+                    fprintf(stderr, use_color ? "\033[31merror\033[0m: %s\n" : "error: %s\n", err.message.c_str());
+                }
+            }
+            return false;
         }
-        return false;
+        if (result.functions.empty()) {
+            return true;
+        }
+        Runtime::reset_runtime_error_flag();
+        return vm->run_repl_line(result.functions);
     }
-
-    // run in a fresh VM so each REPL iteration starts from a clean slate.
-    Runtime::reset_runtime_error_flag();
-#ifndef DISABLE_JIT
-    // The JIT compiler is reset automatically on chunk change
-#endif
-    nari::bytecode::VM vm(argc, argv);
-    bool ok = vm.run(chunk.get());
-    return ok;
-}
+};
 
 // Syntax highlighter
 #ifndef DISABLE_REPL
@@ -570,7 +521,11 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
 #ifdef _WIN32
 // plain repl in cases where there's issues
 static void run_repl_plain(const std::string &stdlib_src, bool tty, bool use_color, int argc, char **argv) {
-    std::string accumulated;
+    ReplSession session;
+    if (!session.init(stdlib_src, argc, argv)) {
+        fprintf(stderr, "error: REPL could not start\n");
+        return;
+    }
     std::string pending;
     if (tty) {
         printf("Nari REPL | 'exit' / Ctrl+D to quit\n");
@@ -616,13 +571,7 @@ static void run_repl_plain(const std::string &stdlib_src, bool tty, bool use_col
         }
 
         bool aprint = !should_accumulate(input) && input.find('\n') == std::string::npos;
-        bool ran_ok = compile_and_run(stdlib_src, accumulated, input, aprint, use_color, argc, argv);
-        if (ran_ok && should_accumulate(input)) {
-            if (!accumulated.empty() && accumulated.back() != '\n') {
-                accumulated += '\n';
-            }
-            accumulated += input;
-        }
+        session.run_line(input, aprint, use_color);
     }
 }
 #endif // _WIN32
@@ -631,8 +580,6 @@ static void run_repl_plain(const std::string &stdlib_src, bool tty, bool use_col
 void run_repl(int argc, char **argv) {
 #if !defined(DISABLE_REPL) || defined(_WIN32)
     const std::string stdlib_src = nari_std_prelude_source();
-    // declarative inputs from previous iterations
-    std::string accumulated;
     // partial multi-line input
     std::string pending;
     const bool tty = is_tty();
@@ -667,6 +614,12 @@ void run_repl(int argc, char **argv) {
                        "/.nari_history";
 #endif
         replxx.history_load(history_file);
+    }
+
+    ReplSession session;
+    if (!session.init(stdlib_src, argc, argv)) {
+        fprintf(stderr, "error: REPL could not start\n");
+        return;
     }
 
     if (tty) {
@@ -757,15 +710,7 @@ void run_repl(int argc, char **argv) {
         // auto-print only for single-line expressions (not declarations/assignments)
         bool aprint = !should_accumulate(input) && input.find('\n') == std::string::npos;
 
-        bool ran_ok = compile_and_run(stdlib_src, accumulated, input, aprint, use_color, argc, argv);
-
-        // accumulate declarations and assignments so subsequent lines can reference them
-        if (ran_ok && should_accumulate(input)) {
-            if (!accumulated.empty() && accumulated.back() != '\n') {
-                accumulated += '\n';
-            }
-            accumulated += input;
-        }
+        session.run_line(input, aprint, use_color);
     }
 
     if (!history_file.empty()) {

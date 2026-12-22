@@ -4,6 +4,7 @@
 */
 
 #include "parser/parser.h"
+#include "common_data.h"
 
 namespace Parser {
 
@@ -901,7 +902,7 @@ ExprPtr Parser::parse_primary() {
         // Check hex prefix first: 'e'/'E' in hex literals are hex digits, not
         // exponent markers. e.g. 0xDEAD must NOT be treated as float even though
         // it contains 'E'.
-        bool is_hex_prefix = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+        bool is_hex_prefix = s.size() > 2 && (starts_with(s, "0x") || starts_with(s, "0X"));
         bool is_float = !is_hex_prefix &&
                         ((s.find('.') != std::string::npos) || (s.find('e') != std::string::npos) || (s.find('E') != std::string::npos));
         std::unique_ptr<nari::NumberExpr> num_expr;
@@ -917,7 +918,7 @@ ExprPtr Parser::parse_primary() {
             errno = 0;
             char *endptr = nullptr;
 
-            bool is_hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+            bool is_hex = s.size() > 2 && (starts_with(s, "0x") || starts_with(s, "0X"));
             int base = is_hex ? 16 : 10;
 
             int64_t v = std::strtoll(s.c_str(), &endptr, base);

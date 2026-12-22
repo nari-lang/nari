@@ -1,5 +1,6 @@
 // Include resolution + error context helpers
 #include "builtins/builtin_lists.h"
+#include "common_data.h"
 #include "module_resolver.h"
 #include "nari_fs.h"
 #include "parser_api.h"
@@ -24,7 +25,7 @@ namespace Parser {
 static constexpr const char *kStdVirtualPrefix = "<std>/";
 
 static bool is_std_module_import(const std::string &inc) {
-    return inc.size() > 4 && inc.compare(0, 4, "std/") == 0;
+    return inc.size() > 4 && starts_with(inc, "std/");
 }
 
 static std::string std_module_name_from_spec(const std::string &inc) {
@@ -39,7 +40,7 @@ static std::string make_std_virtual_path(const std::string &name) {
 }
 
 bool is_std_virtual_path(const std::string &path) {
-    return path.size() > 6 && path.compare(0, 6, kStdVirtualPrefix) == 0;
+    return path.size() > 6 && starts_with(path, kStdVirtualPrefix);
 }
 
 std::string resolve_include_path(const std::string &inc, const std::string &basefile) {

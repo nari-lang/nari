@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common_data.h"
 #include "compiler_support.h" // NARI_UNLIKELY
 #include "core_types.h"
 #include "int_overflow.h" // mul_overflow_i48 and friends
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <deque>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #ifndef DISABLE_JIT
@@ -310,8 +312,7 @@ struct FunctionMeta {
                     uint16_t idx = (static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2];
                     if (idx < strings.size()) {
                         const std::string &name = strings[idx];
-                        constexpr const char *prefix = "__top_level__@";
-                        module_ranges_.push_back({ pc, name.compare(0, 14, prefix) == 0 ? name.substr(14) : name });
+                        module_ranges_.push_back({ pc, starts_with(name, top_level_pfx) ? name.substr(top_level_pfx.size()) : name });
                     }
                     pc += 3;
                     continue;
@@ -338,9 +339,12 @@ struct FunctionMeta {
         if (!trace_name.empty()) {
             return trace_name;
         }
+        if (starts_with(name, top_level_pfx)) {
+            return "<top level>";
+        }
         constexpr const char *prefix = "__module_export_";
         constexpr size_t prefix_len = sizeof("__module_export_") - 1;
-        if (name.compare(0, prefix_len, prefix) == 0) {
+        if (starts_with(name, prefix)) {
             size_t i = prefix_len;
             while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
                 i++;
@@ -1108,6 +1112,10 @@ class VM {
     Value call_class_function_sync(uint32_t func_idx, const Value *args, size_t argc, const Value *receiver = nullptr);
     // compile `funcs` into the running chunk and run `entry_name` (backs the eval() builtin)
     Value eval_compile_run(const FuncList &funcs, const std::string &entry_name);
+    // Run one REPL line: append its top-level code and run it. False if it errored.
+    bool run_repl_line(const FuncList &funcs);
+    // Clear frames/stack/error flags so the next REPL line starts clean.
+    void reset_execution_state();
     // name -> index registration for chunk functions [from, size); also seeds JIT metadata
     void register_chunk_functions(size_t from);
 

@@ -1,6 +1,7 @@
 #include "gdb_bridge.h"
 
 #include "bytecode.h"
+#include "common_data.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -139,9 +140,8 @@ void gdb_nari_note_module(VM &vm, const std::string &name, size_t marker_pc) {
         end_pc -= 2; // compiler-generated <main> epilogue, outside the last module
     }
     std::string source_file = name;
-    constexpr const char *prefix = "__top_level__@";
-    if (source_file.compare(0, 14, prefix) == 0) {
-        source_file.erase(0, 14);
+    if (starts_with(source_file, top_level_pfx)) {
+        source_file.erase(0, top_level_pfx.size());
     }
     publish_event(vm, func.self_idx, name, source_file, marker_pc, end_pc);
 }

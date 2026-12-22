@@ -1,4 +1,5 @@
 #include "common.h"
+#include "common_data.h"
 #include "int_overflow.h"
 #include <algorithm>
 #include <charconv>
@@ -115,7 +116,7 @@ Value ScriptRuntime::builtin_js_toNumber(Value *argvals, size_t argc, const nari
         return Value::make_float(-std::numeric_limits<double>::infinity());
     }
 
-    if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    if (s.size() > 2 && (starts_with(s, "0x") || starts_with(s, "0X"))) {
         uint64_t value = 0;
         const char *first = s.data() + 2;
         const char *last = s.data() + s.size();

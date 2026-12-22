@@ -4,6 +4,7 @@
 */
 
 #include "lsp_server.h"
+#include "common_data.h"
 
     bool NariLspServer::same_symbol_identity(const SymInfo &a, const SymInfo &b) {
         if (a.kind != b.kind || a.name != b.name) {
@@ -15,8 +16,8 @@
         }
 
         if (a.kind == CK_Variable) {
-            const bool a_is_param = !a.detail.empty() && a.detail.rfind("(parameter)", 0) == 0;
-            const bool b_is_param = !b.detail.empty() && b.detail.rfind("(parameter)", 0) == 0;
+            const bool a_is_param = starts_with(a.detail, "(parameter)");
+            const bool b_is_param = starts_with(b.detail, "(parameter)");
             if (a_is_param != b_is_param) {
                 return false;
             }

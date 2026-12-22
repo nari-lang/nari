@@ -594,6 +594,20 @@ class ScriptRuntime {
                 STATIC_INTERNAL_TABLE(regex, INTERNAL_BUILTIN_REGEX_LIST);
                 return regex;
             }
+            case nari::ModuleOrigin::Platform: {
+                // Platform bindings live in Common; the fallback finds them.
+                return empty;
+            }
+#ifndef DISABLE_FFI
+            case nari::ModuleOrigin::Ffi: {
+                STATIC_INTERNAL_TABLE(ffi, INTERNAL_BUILTIN_FFI_LIST);
+                return ffi;
+            }
+#else
+            case nari::ModuleOrigin::Ffi: {
+                return empty;
+            }
+#endif
             case nari::ModuleOrigin::None:
                 break;
         }

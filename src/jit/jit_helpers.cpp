@@ -1,5 +1,6 @@
 #ifndef DISABLE_JIT
 #include "jit_helpers.h"
+#include "common_data.h"
 #include "compiler_support.h"
 #include "int_overflow.h"
 #include "io.h"
@@ -2894,7 +2895,7 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
                 auto elapsed = chrono::duration_cast<chrono::milliseconds>(handle->end_time - handle->start_time);
                 vm->push(Value::make_int(elapsed.count()));
             }
-        } else if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+        } else if (starts_with(name, "__")) {
             // compiler-internal speculative probes stay silent
             vm->push(Value::none());
         } else {
@@ -2915,7 +2916,7 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
             auto &sf = Parser::get_static_fields();
             auto it = sf.find(key);
             vm->push(it != sf.end() ? it->second : Value::none());
-        } else if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+        } else if (starts_with(name, "__")) {
             vm->push(Value::none());
         } else {
             fprintf(stderr, "RuntimeError: cannot access property '%s' on string value\n", name.c_str());
@@ -2925,7 +2926,7 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
     } else {
         // compiler-internal properties (like __variant, __data) are used as speculative probes in match/pattern
         // expressions
-        if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+        if (starts_with(name, "__")) {
             vm->push(Value::none());
         } else {
             // JIT helpers cannot throw C++ exceptions through JIT-compiled frames; use the has_error flag pattern

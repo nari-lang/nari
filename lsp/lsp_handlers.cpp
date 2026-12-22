@@ -4,6 +4,7 @@
 */
 
 #include "lsp_server.h"
+#include "common_data.h"
 
 #include <set>
 #include <sstream>
@@ -216,7 +217,7 @@ static const struct {
                 if (const ObjectLiteralInfo *info =
                         find_object_literal_info(docs[uri].object_literals, docs[uri].symbols, receiver, doc_fs_path, cursor_line_1)) {
                     for (const auto &mem : info->members) {
-                        if (!prefix.empty() && (mem.name.size() < prefix.size() || mem.name.substr(0, prefix.size()) != prefix)) {
+                        if (!starts_with(mem.name, prefix)) {
                             continue;
                         }
                         json item;
@@ -247,7 +248,7 @@ static const struct {
                             if (!static_only && member.is_static) {
                                 continue;
                             }
-                            if (!prefix.empty() && (member.name.size() < prefix.size() || member.name.substr(0, prefix.size()) != prefix)) {
+                            if (!starts_with(member.name, prefix)) {
                                 continue;
                             }
                             json item;
@@ -277,7 +278,7 @@ static const struct {
             auto it = stdlib_member_syms_.find(receiver);
             if (it != stdlib_member_syms_.end()) {
                 for (const auto &mem : it->second) {
-                    if (!prefix.empty() && (mem.name.size() < prefix.size() || mem.name.substr(0, prefix.size()) != prefix)) {
+                    if (!starts_with(mem.name, prefix)) {
                         continue;
                     }
                     json item;
@@ -313,7 +314,7 @@ static const struct {
                     if (tit != method_type_syms_.end()) {
                         served_from_type = true;
                         for (const auto &[mname, msym] : tit->second) {
-                            if (!prefix.empty() && (mname.size() < prefix.size() || mname.substr(0, prefix.size()) != prefix)) {
+                            if (!starts_with(mname, prefix)) {
                                 continue;
                             }
                             json item;
@@ -326,7 +327,7 @@ static const struct {
                 }
                 if (!served_from_type) {
                     for (const auto &[mname, msym] : method_syms_) {
-                        if (!prefix.empty() && (mname.size() < prefix.size() || mname.substr(0, prefix.size()) != prefix)) {
+                        if (!starts_with(mname, prefix)) {
                             continue;
                         }
                         json item;
@@ -348,7 +349,7 @@ static const struct {
             if (prefix.empty()) {
                 return true;
             }
-            return name.size() >= prefix.size() && name.substr(0, prefix.size()) == prefix;
+            return starts_with(name, prefix);
         };
 
         // Keywords
@@ -446,7 +447,7 @@ static const struct {
                 std::string resolved;
 #endif
                 std::string hover_text = resolved.empty() ? "Cannot resolve \"" + spec + "\"" : resolved;
-                if (resolved.rfind("<std>/", 0) == 0) {
+                if (starts_with(resolved, "<std>/")) {
                     hover_text = "Bundled standard library module: std/" + resolved.substr(6);
                 }
 
@@ -931,7 +932,7 @@ static const struct {
                 }
 
                 // Is this a standalone let/global declaration (safe to delete the whole line)?
-                const bool is_let_line = trimmed.rfind("let ", 0) == 0 || trimmed.rfind("global ", 0) == 0;
+                const bool is_let_line = starts_with(trimmed, "let ") || starts_with(trimmed, "global ");
                 const bool has_no_comma = trimmed.find(',') == std::string::npos;
                 const bool is_standalone = is_let_line && has_no_comma;
 
@@ -1010,7 +1011,7 @@ static const struct {
                 continue;
             }
             // skip parameters, they already display types in hover/signature
-            if (!sym.detail.empty() && sym.detail.rfind("(parameter)", 0) == 0) {
+            if (starts_with(sym.detail, "(parameter)")) {
                 continue;
             }
 
@@ -1105,7 +1106,7 @@ static const struct {
                     upsert(sym.name, ST_NAMESPACE, 2, true, sym.line, sym.col);
                     break;
                 case CK_Variable:
-                    if (!sym.detail.empty() && sym.detail.rfind("(parameter)", 0) == 0) {
+                    if (starts_with(sym.detail, "(parameter)")) {
                         upsert(sym.name, ST_PARAM, 1, false, sym.line, sym.col);
                     } else {
                         upsert(sym.name, ST_VARIABLE, 0, false, sym.line, sym.col);

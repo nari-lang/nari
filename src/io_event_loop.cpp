@@ -2,6 +2,7 @@
 
 #ifndef NO_THREADS
 #include "io_event_loop.h"
+#include "common_data.h"
 
 #include <algorithm>
 #include <atomic>
@@ -569,7 +570,7 @@ struct IOEventLoop::Impl {
                 while (!header.empty() && (header.back() == '\r' || header.back() == '\n')) {
                     header.pop_back();
                 }
-                if (header.compare(0, 5, "HTTP/") == 0) {
+                if (starts_with(header, "HTTP/")) {
                     response.response_headers.clear();
                     response.result_string.clear();
                 }

@@ -1,6 +1,7 @@
 // VM instruction dispatch
 #include "ast.h"
 #include "bytecode.h"
+#include "common_data.h"
 #include "compiler_support.h"
 #include "debugger.h"
 #include "gdb_bridge.h"
@@ -1429,7 +1430,7 @@ bool VM::execute_instruction() {
                                 auto elapsed = chrono::duration_cast<chrono::milliseconds>(handle->end_time - handle->start_time);
                                 VM::push(Value::make_int(elapsed.count()));
                             }
-                        } else if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+                        } else if (starts_with(name, "__")) {
                             // compiler-internal speculative probes stay silent, as for objects below.
                             VM::push(Value::none());
                         } else {
@@ -1454,7 +1455,7 @@ bool VM::execute_instruction() {
                             }
                         } else {
                             // Not a class name, treat like other non-object types
-                            if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+                            if (starts_with(name, "__")) {
                                 VM::push(Value::none());
                             } else {
                                 bytecode_runtime_fatal("Cannot access property '" + name + "' on string value", name);
@@ -1467,7 +1468,7 @@ bool VM::execute_instruction() {
                         // speculative probes in match/pattern expressions, silently return none for non-objects.
                         //
                         // For all other properties, this is a fatal user error.
-                        if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+                        if (starts_with(name, "__")) {
                             VM::push(Value::none());
                         } else {
                             bytecode_runtime_fatal(

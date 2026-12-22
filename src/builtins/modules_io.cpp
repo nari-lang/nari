@@ -1,4 +1,5 @@
 #include "common.h"
+#include "common_data.h"
 #include "file_io.h"
 #include "stdio_utils.h"
 
@@ -11,7 +12,7 @@ Value ScriptRuntime::builtin_module_import_namespace(Value *argvals, size_t argc
 
     // Native module: build the object here. Constants are made by calling
     // their builtin once, now.
-    if (module_name.rfind("<std>/", 0) == 0) {
+    if (starts_with(module_name, "<std>/")) {
         const auto &native = native_module_exports(nari::module_origin_for_std_name(module_name.substr(6)));
         if (!native.empty()) {
             Value obj = Value::make_object();

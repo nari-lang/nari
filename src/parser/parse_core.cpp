@@ -5,6 +5,7 @@
 
 #include "builtins/builtin_lists.h"
 #include "bytecode_serializer.h"
+#include "common_data.h"
 #include "file_io.h"
 #include "parser/parser.h"
 #include "stdio_utils.h"
@@ -652,7 +653,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         optimize_block(top_block.get());
         propagate_consts(top_block.get());
         std::string modname = current_filename.empty() ? std::string("<input>") : current_filename;
-        std::string per_module_name = std::string("__top_level__@") + modname;
+        std::string per_module_name = std::string(top_level_pfx) + modname;
 
         auto top_fn = std::make_unique<nari::Function>();
         top_fn->name = per_module_name;
@@ -685,8 +686,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                     continue;
                 }
                 const std::string &name = func_ptr->name;
-                const std::string prefix = "__top_level__@";
-                if (name.size() >= prefix.size() && name.compare(0, prefix.size(), prefix) == 0) {
+                if (starts_with(name, top_level_pfx)) {
                     auto ident = std::make_unique<nari::IdentExpr>(name);
                     ident->line = func_ptr->line;
                     ident->col = func_ptr->col;

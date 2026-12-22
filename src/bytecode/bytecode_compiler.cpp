@@ -2,6 +2,7 @@
 #include "bytecode.h"
 #include "bytecode_matchers.h"
 #include "bytecode_verify.h"
+#include "common_data.h"
 #include "parser_api.h"
 #include "runtime.h"
 #include <algorithm>
@@ -2700,7 +2701,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
 
     // named functions are compiled before <main>, so collect top-level consts first.
     for (const auto &func : functions) {
-        if (!func || func->name.find("__top_level__@") != 0 || !func->body) {
+        if (!func || !starts_with(func->name, top_level_pfx) || !func->body) {
             continue;
         }
         for (const auto &stmt : func->body->stmts) {
@@ -2743,7 +2744,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
                 continue;
             }
             const std::string &fname = func->name;
-            if (fname.empty() || fname[0] == '<' || fname.find('.') != std::string::npos || fname.compare(0, 2, "__") == 0) {
+            if (fname.empty() || fname[0] == '<' || fname.find('.') != std::string::npos || starts_with(fname, "__")) {
                 continue; // <main>/<lambda_N>, class methods, and compiler internals
             }
             if (global_names.count(fname)) {
@@ -2764,7 +2765,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
             continue;
         }
 
-        if (func->name.find("__top_level__@") == 0) {
+        if (starts_with(func->name, top_level_pfx)) {
             top_level_bodies.push_back(func);
             continue;
         }
@@ -3196,7 +3197,14 @@ AppendedCode Compiler::compile_append(Chunk *existing, const FuncList &functions
         meta.is_lambda = false;
         meta.js_undefined_params = std::any_of(func->params.begin(), func->params.end(), is_js_undefined_param);
 
-        if (!compile_function_body(func, meta)) {
+        // Top-level code syncs its vars to globals, so later lines/evals see them.
+        const bool saved_main_scope = is_main_scope;
+        if (starts_with(func->name, top_level_pfx)) {
+            is_main_scope = true;
+        }
+        const bool compiled = compile_function_body(func, meta);
+        is_main_scope = saved_main_scope;
+        if (!compiled) {
             out.ok = false;
             return out;
         }
@@ -3205,7 +3213,7 @@ AppendedCode Compiler::compile_append(Chunk *existing, const FuncList &functions
         chunk->functions.push_back(std::move(meta));
         if (!entry_name.empty() && func->name == entry_name) {
             out.entry_idx = idx;
-        } else if (func->name.compare(0, 14, "__top_level__@") == 0) {
+        } else if (starts_with(func->name, top_level_pfx)) {
             out.toplevel_idxs.push_back(idx);
         }
     }

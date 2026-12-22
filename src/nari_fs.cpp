@@ -1,4 +1,5 @@
 #include "nari_fs.h"
+#include "common_data.h"
 
 #include <algorithm>
 #include <cctype>
@@ -116,7 +117,7 @@ ParsedPath parse_path(const std::string &raw) {
                 index++;
             }
         }
-    } else if (path.size() >= 2 && path[0] == '/' && path[1] == '/') {
+    } else if (starts_with(path, "//")) {
         parsed.root = "//";
         index = 2;
         while (index < path.size() && path[index] == '/') {
@@ -289,7 +290,7 @@ bool Path::is_absolute() const {
     }
     std::string path = normalize_component_separators(value_);
     bool has_absolute_drive = has_drive_prefix(path) && path.size() >= 3 && path[2] == '/';
-    return has_absolute_drive || (path.size() >= 2 && path[0] == '/' && path[1] == '/') || path[0] == '/';
+    return has_absolute_drive || starts_with(path, "//") || path[0] == '/';
 }
 
 bool Path::has_parent_path() const {

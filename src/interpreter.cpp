@@ -17,6 +17,7 @@
 
 #include "bytecode.h"
 #include "bytecode_serializer.h"
+#include "common_data.h"
 #include "dap/dap_server.h"
 #include "file_io.h"
 #include "parser_api.h"
@@ -126,7 +127,7 @@ int main(int argc, char **argv) {
             printf("nari %s\n", NARI_CLI_VERSION_STR);
             return SUCCESS;
         }
-        if (a.rfind("--help", 0) == 0 || a.rfind("-h", 0) == 0) {
+        if (starts_with(a, "--help") || starts_with(a, "-h")) {
             fprintf(stderr, "%s", usage);
             return SUCCESS;
         }
@@ -136,7 +137,7 @@ int main(int argc, char **argv) {
             force_repl = true;
         } else
 #endif
-            if (a.rfind(tl_opt, 0) == 0) {
+            if (starts_with(a, tl_opt)) {
             trace_level_str = a.substr(tl_opt.size());
         } else if (!a.empty() && a[0] == '-') {
             fprintf(stderr, "Unknown option: %s\n%s", a.c_str(), usage);

@@ -1,6 +1,7 @@
 // libarchive-backed __archive_{list,extract,create} builtins.
 
 #include "common.h"
+#include "common_data.h"
 #include "compiler_support.h"
 #include "file_io.h"
 #include "nari_fs.h"
@@ -490,7 +491,7 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
             ARCHIVE_FAIL("Archive.extract: cannot canonicalize parent of '" + name + "': " + err.message());
         }
         auto parent_rel = stdfs::relative(checked_parent, dest_root, err).generic_string();
-        if (err || parent_rel.rfind("..", 0) == 0) {
+        if (err || starts_with(parent_rel, "..")) {
             ARCHIVE_FAIL("Archive.extract: entry '" + name + "' escapes dest_dir");
         }
         stdfs::create_directories(target_parent, err);
@@ -505,7 +506,7 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
         // Mismatch on the prefix means the entry escaped dest_root.
         auto rel = stdfs::relative(canon, dest_root, err);
         std::string rel_str = rel.generic_string();
-        if (err || rel_str.empty() || rel_str.rfind("..", 0) == 0) {
+        if (err || rel_str.empty() || starts_with(rel_str, "..")) {
             ARCHIVE_FAIL("Archive.extract: entry '" + name + "' escapes dest_dir");
         }
 #endif
@@ -545,7 +546,7 @@ Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const 
                 ARCHIVE_FAIL("Archive.extract: hardlink target '" + source_name + "' is not an extracted regular file");
             }
             auto source_inside = stdfs::relative(source, dest_root, err).generic_string();
-            if (err || source_inside.empty() || source_inside.rfind("..", 0) == 0) {
+            if (err || source_inside.empty() || starts_with(source_inside, "..")) {
                 ARCHIVE_FAIL("Archive.extract: hardlink target '" + source_name + "' escapes dest_dir");
             }
             stdfs::remove(target, err);
@@ -852,7 +853,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
                 std::error_code err;
                 stdfs::path rel = stdfs::relative(stdfs::path(src), stdfs::path(base_dir), err);
                 std::string rel_str = rel.generic_string();
-                if (err || rel_str.empty() || rel_str.rfind("..", 0) == 0) {
+                if (err || rel_str.empty() || starts_with(rel_str, "..")) {
                     ARCHIVE_FAIL("Archive.create: source '" + src + "' is not inside base_dir '" + base_dir + "'");
                 }
                 entry_name = rel_str;

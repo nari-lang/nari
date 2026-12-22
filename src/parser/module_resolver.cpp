@@ -5,6 +5,7 @@
 
 #include "module_resolver.h"
 
+#include "../common_data.h"
 #include "../file_io.h"
 #include "../nari_fs.h"
 #include "../util.h"
@@ -109,10 +110,6 @@ static std::string read_text_file(const nari::fs::Path &path) {
     std::error_code error;
     nari::read_file(path.string(), content, error);
     return content;
-}
-
-static bool starts_with(const std::string &text, const std::string &prefix) {
-    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
 bool is_package_import_spec(const std::string &inc) {

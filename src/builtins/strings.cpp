@@ -1,5 +1,6 @@
 // String builtins
 #include "common.h"
+#include "common_data.h"
 
 #include <climits>
 #include <cmath>
@@ -387,7 +388,7 @@ Value ScriptRuntime::builtin_starts_with(Value *argvals, size_t argc, const nari
             (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
         const std::string &prefix =
             (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (prefix_storage = argvals[1].to_string());
-        return Value::make_bool(str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0);
+        return Value::make_bool(starts_with(str, prefix));
     }
     return Value::make_bool(false);
 }

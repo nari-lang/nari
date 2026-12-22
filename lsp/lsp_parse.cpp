@@ -4,6 +4,7 @@
 */
 
 #include "lsp_server.h"
+#include "common_data.h"
 
 #include <cstdio>
 #include <fstream>
@@ -165,7 +166,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                 }
 
                 // Type-group marker inside dot-methods: // <type>
-                if (in_methods && lv.size() >= 6 && lv[0] == '/' && lv[1] == '/' && lv.find("-- ") != std::string_view::npos) {
+                if (in_methods && lv.size() >= 6 && starts_with(lv, "//") && lv.find("-- ") != std::string_view::npos) {
                     // Extract the word between "-- " and " --" (or end)
                     size_t dash_start = lv.find("-- ") + 3;
                     size_t dash_end = lv.find(" --", dash_start);
@@ -182,7 +183,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                 }
 
                 // Doc comment line: // ...
-                if (lv.size() >= 2 && lv[0] == '/' && lv[1] == '/') {
+                if (starts_with(lv, "//")) {
                     std::string_view cbody = lv.substr(2);
                     if (!cbody.empty() && cbody[0] == ' ') {
                         cbody.remove_prefix(1);
@@ -199,7 +200,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     continue;
                 }
 
-                if (lv.substr(0, 5) == "func ") {
+                if (starts_with(lv, "func ")) {
                     // Extract: func NAME(...) -> RET {}
                     size_t name_start = 5;
                     size_t paren = lv.find('(', name_start);
@@ -210,7 +211,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     std::string name(lv.substr(name_start, paren - name_start));
                     // Skip internal __double_underscore__ builtins, they are used by
                     // stdlib.nari but should not appear in user-facing completions/hover.
-                    if (name.size() >= 2 && name[0] == '_' && name[1] == '_') {
+                    if (starts_with(name, "__")) {
                         pending_comment.clear();
                         continue;
                     }
@@ -236,7 +237,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     }
                     pending_comment.clear();
 
-                } else if (lv.substr(0, 5) == "enum ") {
+                } else if (starts_with(lv, "enum ")) {
                     size_t name_end = lv.find_first_of(" \t{", 5);
                     if (name_end == std::string_view::npos) {
                         name_end = lv.size();
@@ -245,7 +246,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     new_syms[name] = { name, "enum " + name, CK_Enum, lineno, static_cast<int>(p0 + 1), "", pending_comment };
                     pending_comment.clear();
 
-                } else if (lv.substr(0, 5) == "type ") {
+                } else if (starts_with(lv, "type ")) {
                     size_t name_end = lv.find_first_of(" \t=<{", 5);
                     if (name_end == std::string_view::npos) {
                         name_end = lv.size();
@@ -254,7 +255,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                     new_syms[name] = { name, std::string(lv), CK_Struct, lineno, static_cast<int>(p0 + 1), "", pending_comment };
                     pending_comment.clear();
 
-                } else if (lv.substr(0, 6) == "class ") {
+                } else if (starts_with(lv, "class ")) {
                     size_t name_end = lv.find_first_of(" \t{<", 6);
                     if (name_end == std::string_view::npos) {
                         name_end = lv.size();
@@ -339,7 +340,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
 
                 if (cur_depth == 0) {
                     // Look for: global NAME = {
-                    if (sv.size() > 7 && sv.substr(0, 7) == "global ") {
+                    if (sv.size() > 7 && starts_with(sv, "global ")) {
                         size_t p = 7;
                         if (p < sv.size() && is_ident_s(sv[p])) {
                             size_t ne = p + 1;
@@ -387,7 +388,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                             std::string_view rest = sv.substr(q);
                             std::string detail;
                             int member_kind;
-                            if (rest.size() >= 5 && rest.substr(0, 5) == "func(") {
+                            if (starts_with(rest, "func(")) {
                                 // func(arg1, arg2, ...): extract arg list
                                 size_t po = rest.find('(');
                                 size_t pc = rest.find(')');
@@ -401,7 +402,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
                                 detail = mname;
                                 member_kind = CK_Property;
                             }
-                            if (!(mname.size() >= 2 && mname[0] == '_' && mname[1] == '_')) {
+                            if (!starts_with(mname, "__")) {
                                 new_member_syms[cur_obj].push_back(
                                     { mname, detail, static_cast<LspCompletionKind>(member_kind), stdlib_no, 1, stdlib_fs_path });
                             }

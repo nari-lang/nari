@@ -4,6 +4,7 @@
 */
 
 #include "lsp_analysis.h"
+#include "common_data.h"
 
 #include <cctype>
 #include <cstdio>
@@ -295,13 +296,13 @@ void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_fil
         if (fn->filename != doc_filename) {
             continue;
         }
-        if (fn->name.rfind("__top_level__", 0) == 0) {
+        if (starts_with(fn->name, "__top_level__")) {
             continue;
         }
-        if (fn->name.rfind("__module_namespace_", 0) == 0) {
+        if (starts_with(fn->name, "__module_namespace_")) {
             continue;
         }
-        if (fn->name.rfind("__module_export_", 0) == 0) {
+        if (starts_with(fn->name, "__module_export_")) {
             continue;
         }
 
@@ -371,13 +372,13 @@ void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename
         if (fn->filename != doc_filename) {
             continue;
         }
-        if (fn->name.rfind("__top_level__", 0) == 0) {
+        if (starts_with(fn->name, "__top_level__")) {
             continue;
         }
-        if (fn->name.rfind("__module_namespace_", 0) == 0) {
+        if (starts_with(fn->name, "__module_namespace_")) {
             continue;
         }
-        if (fn->name.rfind("__module_export_", 0) == 0) {
+        if (starts_with(fn->name, "__module_export_")) {
             continue;
         }
 
@@ -726,7 +727,7 @@ const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const
 
 std::filesystem::path find_package_declarations(const std::string &specifier, const std::string &source_file) {
     std::filesystem::path source_dir = std::filesystem::path(source_file).parent_path();
-    if (specifier.rfind("./", 0) == 0 || specifier.rfind("../", 0) == 0) {
+    if (starts_with(specifier, "./") || starts_with(specifier, "../")) {
         std::filesystem::path base = source_dir / specifier;
         std::vector<std::filesystem::path> candidates;
         if (base.extension() == ".nari") {
@@ -1076,7 +1077,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                     std::string import_source_path;
                     if (vd->initializerExpr && vd->initializerExpr->kind == nari::ExprKind::Ident) {
                         const auto *ie = static_cast<const nari::IdentExpr *>(vd->initializerExpr.get());
-                        if (ie->name.rfind("__module_namespace_", 0) == 0) {
+                        if (starts_with(ie->name, "__module_namespace_")) {
                             auto it = ns_to_path.find(ie->name);
                             if (it != ns_to_path.end()) {
                                 import_source_path = it->second; // full filesystem path
@@ -1143,7 +1144,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                             info.members =
                                 collect_object_literal_members(static_cast<const nari::ObjectLiteralExpr *>(vd->initializerExpr.get()));
                             std::vector<std::string> std_module_lines;
-                            if (source_file.rfind("<std>/", 0) == 0) {
+                            if (starts_with(source_file, "<std>/")) {
                                 std_module_lines = lsp_split_lines(nari_std_module_source(source_file.substr(6)));
                             }
                             for (auto &member : info.members) {
@@ -1283,7 +1284,7 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
             continue;
         }
         // skip the auto-generated aggregator wrapper
-        const bool is_top_level = fn->name.empty() || fn->name == "__top_level__" || fn->name.rfind("__top_level__@", 0) == 0;
+        const bool is_top_level = fn->name.empty() || fn->name == "__top_level__" || starts_with(fn->name, top_level_pfx);
         if (is_top_level) {
             // Walk body for top-level let/global declarations and tag them with
             // their source file so goto-def can navigate to them.
@@ -1299,7 +1300,7 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
             continue;
         }
         // Skip internal __module_namespace_N__ accessor functions
-        if (fn->name.rfind("__module_namespace_", 0) == 0) {
+        if (starts_with(fn->name, "__module_namespace_")) {
             continue;
         }
 
@@ -1308,7 +1309,7 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
         // that hovering the original name (e.g. `add`) resolves correctly.
         std::string display_name = fn->name;
         static const std::string export_prefix = "__module_export_";
-        if (fn->name.rfind(export_prefix, 0) == 0) {
+        if (starts_with(fn->name, export_prefix)) {
             // format: __module_export_N__name, find the second __ after the prefix+digits
             size_t num_end = export_prefix.size();
             while (num_end < fn->name.size() && std::isdigit(static_cast<unsigned char>(fn->name[num_end]))) {
@@ -1604,7 +1605,7 @@ std::string extract_doc_comment(const std::vector<std::string> &lines, int sym_l
         }
 
         std::string_view content;
-        if (sv.size() >= 2 && sv.substr(0, 2) == "//") {
+        if (starts_with(sv, "//")) {
             content = sv.substr(2);
         } else {
             break;
@@ -1667,12 +1668,12 @@ std::string extract_doc_comment(const std::string &text, int sym_line_1based) {
             break;
         }
         std::string_view content;
-        if (sv.size() >= 3 && sv[0] == '/' && sv[1] == '/' && sv[2] == '/') {
+        if (starts_with(sv, "///")) {
             content = sv.substr(3);
             if (!content.empty() && content[0] == ' ') {
                 content = content.substr(1);
             }
-        } else if (sv.size() >= 2 && sv[0] == '/' && sv[1] == '/') {
+        } else if (starts_with(sv, "//")) {
             content = sv.substr(2);
             if (!content.empty() && content[0] == ' ') {
                 content = content.substr(1);
@@ -1783,7 +1784,7 @@ std::string import_string_at(const std::string &text, int line0, int col0, int &
 // Converts a filesystem path to a file:// URI.
 std::string path_to_uri(const std::filesystem::path &p) {
     std::string s = p.generic_string();
-    if (s.rfind("<std>/", 0) == 0) {
+    if (starts_with(s, "<std>/")) {
         const std::filesystem::path file = lsp_std_module_file(s.substr(6));
         if (file.empty()) {
             return {};
@@ -1804,7 +1805,7 @@ std::string path_to_uri(const std::filesystem::path &p) {
 
 std::string uri_to_path(const std::string &uri) {
     std::string s = uri;
-    if (s.rfind("file://", 0) == 0) {
+    if (starts_with(s, "file://")) {
         s = s.substr(7);
     }
     // Percent-decode %XX sequences
