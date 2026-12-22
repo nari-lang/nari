@@ -1,13 +1,13 @@
-import libmath from "libmath";
+import libmath from "fixture/libmath";
 import { add as add_full_name } from "fixture/libmath";
 
 export func run_checks() {
     if (libmath.add(2, 3) != 5) {
-        panic("short package import failed");
+        panic("namespace package import failed");
     }
 
     if (add_full_name(4, 6) != 10) {
-        panic("full package import failed");
+        panic("named package import failed");
     }
 
     return "ok";

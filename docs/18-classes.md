@@ -409,11 +409,10 @@ print(obj.revealSecret());  // hidden (inherited method works)
 
 ### Current Limitations
 
-> [!NOTE]
-> - No `super` keyword to call parent constructors
-> - No `super.method()` syntax to call parent method implementations
-> - Child constructors must manually initialize parent fields
-> - No multiple inheritance (a class can only extend one parent)
+- No `super` keyword to call parent constructors
+- No `super.method()` syntax to call parent method implementations
+- Child constructors must manually initialize parent fields
+- No multiple inheritance (a class can only extend one parent)
 
 ### Best Practices
 

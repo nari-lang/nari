@@ -156,10 +156,8 @@ $NARI_HOME/npkg/credentials     ← npkg login state (POSIX: dir 0700, file 0600
 4. **Match the package.** Candidate names are the manifest's
    `[dependencies]` keys plus the lockfile's `[packages.*]` keys. The
    specifier matches a candidate if it equals it or starts with
-   `"<candidate>/"`, the longest matching prefix wins. As a fallback, the
-   short name (last segment - `json` for `vendor/json`) also matches, but
-   only if it is unambiguous across both sets, an ambiguous alias is
-   silently disabled.
+   `"<candidate>/"`, the longest matching prefix wins. Package names are
+   always written in full; there is no short-name fallback.
 5. **Pick the package root**, in order:
    1. the lockfile's recorded `storePath`, if it exists and contains a
       `nari.toml` on this machine.
@@ -345,26 +343,13 @@ may not depend on local paths.
 
 - **Flat graph only.** One version per package name per project (per
   workspace). Incompatible requirements are an install-time error. This is
-  deliberate while modules are global-namespace based, side-by-side versions
-  would need per-package module isolation first.
-- **No archive signatures** (see Integrity). If signature support is ever
-  added it will be a new registry field, not the proposed
-  `signatureUrl`/`publicKeyUrl` pair.
+  deliberate while modules are global-namespace based.
+- **No archive signatures.** If signature support is ever added it will be a new registry field
 - **Compiled packages must match the interpreter version.** `.naric` format
-  is version-tied (currently v13, which preserves the module-export LUT
-  named/namespace imports need); a package compiled with a different
-  `naric` must be recompiled before it can be imported.
-- **`std/*` cannot be shadowed** by a package (interpreter checks the
-  embedded stdlib first).
-- **Short-name alias imports are best-effort.** `import "json"` only works
-  when exactly one candidate package ends in `/json`, ambiguity silently
-  falls back to "not listed" errors. Prefer full names.
+  is version-tied. A package compiled with a different `naric` must be recompiled before it can be imported.
 - **Manifest/lockfile parsing is a subset** on both sides (see Files).
   Anything outside the shapes shown may be silently ignored by the
-  interpreter's deliberately forgiving reader, npkg's writer is the authority on format.
-- **The interpreter trusts the lockfile/store.** Digest-vs-content checks
-  happen in npkg at install time only. A hand-corrupted store entry with a
-  valid `.npkg-installed.json` marker will be imported as-is.
+  interpreter's deliberately loose reader, npkg's writer is the authority on format.
 
 ## See also
 

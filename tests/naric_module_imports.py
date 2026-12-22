@@ -115,7 +115,7 @@ print(ns2.magic);
         )
 
         # Bare package specifier resolving to a .naric via [exports], with
-        # named import, namespace import, and the short-name alias.
+        # named and namespace imports.
         write("pkglib/nari.toml", """packageFormat = 1
 name = "vendor/libpkg"
 version = "1.0.0"
@@ -133,7 +133,7 @@ entry = "src/main.nari"
 "vendor/libpkg" = { path = "../pkglib" }
 """)
         write("pkgapp/src/main.nari", """import { answer, inc } from "vendor/libpkg";
-import pkg from "libpkg";
+import pkg from "vendor/libpkg";
 print(answer());
 print(inc(4));
 print(pkg.magic);

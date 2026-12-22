@@ -372,14 +372,6 @@ static nari::fs::Path derived_store_package_dir(const std::string &package_name,
     return (nari::fs::Path(home) / "store" / "pkg" / dir_name).lexically_normal();
 }
 
-static std::string package_short_name(const std::string &package_name) {
-    size_t slash = package_name.rfind('/');
-    if (slash == std::string::npos) {
-        return package_name;
-    }
-    return package_name.substr(slash + 1);
-}
-
 // Walk upward from `start_dir` looking for the nearest nari.lock.toml.
 // Used so workspace members can resolve through the lockfile that lives at
 // the workspace root rather than next to their own nari.toml.
@@ -416,29 +408,6 @@ std::string resolve_package_import_path(const std::string &inc, const std::strin
         lockfile_packages = parse_lockfile_packages(lockfile_path);
     }
 
-    StringMap alias_map;
-    std::map<std::string, bool> alias_ambiguous;
-    auto register_alias = [&](const std::string &canonical_name) {
-        std::string alias = package_short_name(canonical_name);
-        if (alias.empty() || alias == canonical_name) {
-            return;
-        }
-        auto it = alias_map.find(alias);
-        if (it == alias_map.end()) {
-            alias_map[alias] = canonical_name;
-            alias_ambiguous[alias] = false;
-        } else if (it->second != canonical_name) {
-            alias_ambiguous[alias] = true;
-        }
-    };
-
-    for (const auto &[package_name, _] : dependency_paths) {
-        register_alias(package_name);
-    }
-    for (const auto &[package_name, _] : lockfile_packages) {
-        register_alias(package_name);
-    }
-
     std::string matched_package;
     std::string matched_prefix;
     auto try_match = [&](const std::string &prefix, const std::string &canonical_name) {
@@ -455,13 +424,6 @@ std::string resolve_package_import_path(const std::string &inc, const std::strin
     }
     for (const auto &[package_name, _] : lockfile_packages) {
         try_match(package_name, package_name);
-    }
-    for (const auto &[alias, canonical_name] : alias_map) {
-        auto amb_it = alias_ambiguous.find(alias);
-        if (amb_it != alias_ambiguous.end() && amb_it->second) {
-            continue;
-        }
-        try_match(alias, canonical_name);
     }
 
     if (matched_package.empty()) {

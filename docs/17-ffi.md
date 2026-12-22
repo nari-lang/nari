@@ -348,7 +348,7 @@ Current supported subset:
 - ordinary function prototypes
 - variadic prototypes like `int printf(const char *fmt, ...);`
 
-Current intentional limitations:
+Current limitations:
 
 - unions are skipped
 - bitfields are skipped

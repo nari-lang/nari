@@ -79,7 +79,7 @@ Comprehensive documentation is available in the [docs/](docs/) directory:
 * [Classes](docs/18-classes.md): Object-oriented programming with classes
 * [Bytecode](docs/19-bytecode.md): `.naric` files, verifier guarantees, and compiled module imports
 * [Package Management](docs/19-package-management.md): `nari.toml` manifests, lockfiles, the shared store, and the separate `npkg` tool
-* [Code Formatter](docs/20-formatter.md): `nari fmt` usage, style rules, and limitations
+* [Code Formatter](docs/20-formatter.md): `nari fmt` usage and style rules
 
 ## Examples
 
