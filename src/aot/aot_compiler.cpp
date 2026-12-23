@@ -1239,15 +1239,19 @@ bool compile_chunk_to_elf(
     // compile each shard to a cached object file
     {
         std::vector<std::vector<std::string>> shard_cmds;
+        std::vector<std::vector<std::string>> shard_pass2_cmds;
+        std::vector<std::string> pass2_bc_temps;
         std::vector<std::pair<std::string, std::string>> pending_renames;
         const char *cc_opt = (opt_level == 0) ? "-O0" : (opt_level == 1 ? "-O1" : "-O3");
         const char *ext = user_lto ? ".bc" : ".o";
 
         for (size_t k = 0; k < total_shards; ++k) {
             const std::string &ir_text = shards[k]->str();
+            const bool two_pass_nat = (!user_lto && opt_level >= 2 &&
+                                       ir_text.find("llvm.loop.unroll.full") != std::string::npos);
             std::string cached_path;
             if (!cache_dir.empty() && std::getenv("NARI_AOT_KEEP_LL") == nullptr) {
-                cached_path = cache_dir + "/shard_" + hash_shard_ir(ir_text) + ext;
+                cached_path = cache_dir + "/shard_" + hash_shard_ir(ir_text) + (two_pass_nat ? "_2p" : "") + ext;
                 if (::access(cached_path.c_str(), R_OK) == 0) {
                     inputs_for_link.push_back(cached_path);
                     continue;
@@ -1293,6 +1297,38 @@ bool compile_chunk_to_elf(
                 sc.push_back("-Wno-override-module");
                 sc.push_back("-c");
                 sc.push_back("-emit-llvm");
+                sc.push_back(ll_p);
+                sc.push_back("-o");
+                sc.push_back(out_obj);
+            } else if (two_pass_nat) {
+                std::string mid_bc = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".mid.bc";
+                pass2_bc_temps.push_back(mid_bc);
+                sc.push_back("-mllvm");
+                sc.push_back("-inline-threshold=375");
+                sc.push_back("-Wno-override-module");
+                sc.push_back("-c");
+                sc.push_back("-emit-llvm");
+                sc.push_back(ll_p);
+                sc.push_back("-o");
+                sc.push_back(mid_bc);
+
+                std::vector<std::string> sc2 = {
+                    "clang++",
+                    "-O3",
+                    "-march=native",
+                    "-fno-asynchronous-unwind-tables",
+                    "-fno-unwind-tables",
+                    "-ffunction-sections",
+                    "-fdata-sections",
+                    "-mllvm",
+                    "-inline-threshold=375",
+                    "-Wno-override-module",
+                    "-c",
+                    mid_bc,
+                    "-o",
+                    out_obj,
+                };
+                shard_pass2_cmds.push_back(std::move(sc2));
             } else {
                 sc.push_back("-ffunction-sections");
                 sc.push_back("-fdata-sections");
@@ -1302,14 +1338,18 @@ bool compile_chunk_to_elf(
                 }
                 sc.push_back("-Wno-override-module");
                 sc.push_back("-c");
+                sc.push_back(ll_p);
+                sc.push_back("-o");
+                sc.push_back(out_obj);
             }
-            sc.push_back(ll_p);
-            sc.push_back("-o");
-            sc.push_back(out_obj);
             shard_cmds.push_back(std::move(sc));
         }
 
         int orc = run_processes_parallel(shard_cmds, hw_threads);
+        if (orc == 0 && !shard_pass2_cmds.empty()) {
+            orc = run_processes_parallel(shard_pass2_cmds, hw_threads);
+        }
+        cleanup_temps(pass2_bc_temps);
         if (orc != 0) {
             for (const auto &pr : pending_renames) ::unlink(pr.first.c_str());
             cleanup_temps(temp_obj_paths);

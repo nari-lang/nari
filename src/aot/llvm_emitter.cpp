@@ -2878,7 +2878,10 @@ bool LlvmModuleEmitter::emit_function(
     std::vector<bool> aot_short_loop(f.blocks.size(), false);
     std::vector<int> aot_unroll_loop(f.blocks.size(), 0);
     std::unordered_set<ValueId> flat2d_inbounds_loads;
-    for (const Block &hb : f.blocks) {
+    for (int sl_pass = 0; sl_pass < 2; ++sl_pass)
+    for (int hbi = static_cast<int>(f.blocks.size()) - 1; hbi >= 0; --hbi) {
+        const Block &hb = f.blocks[hbi];
+        if (aot_short_loop[hb.id] && sl_pass > 0) continue;
         if (hb.short_bounded_loop) {
             aot_short_loop[hb.id] = true;
         }
@@ -3011,8 +3014,10 @@ bool LlvmModuleEmitter::emit_function(
             for (BlockId succ : cb.succs) {
                 if (succ >= 0 && static_cast<size_t>(succ) < f.blocks.size()) {
                     if (succ != hb.id && succ <= cur) {
-                        body_ok = false; // nested loop
-                        break;
+                        if (!(bound <= 128 && aot_short_loop[succ])) {
+                            body_ok = false; // nested loop
+                            break;
+                        }
                     }
                     if (succ != hb.id && !vis[succ]) q.push_back(succ);
                 }
@@ -3090,6 +3095,7 @@ bool LlvmModuleEmitter::emit_function(
         for (const Block &b : f.blocks) {
             auto count_inst = [&](ValueId vid) {
                 const Inst &in = f.inst(vid);
+                if (in.op == Op::Pop) return;
                 for (size_t i = 0; i < in.operands.size(); ++i) {
                     ValueId opv = in.operands[i];
                     if (opv < 0 || static_cast<size_t>(opv) >= total_uses.size()) continue;
@@ -3114,6 +3120,9 @@ bool LlvmModuleEmitter::emit_function(
         }
         for (size_t v = 0; v < f.insts.size(); ++v) {
             if (total_uses[v] > 0 && total_uses[v] == fast_call_uses[v]) {
+                skip_load_global[v] = true;
+            } else if (total_uses[v] == 0 && f.inst(v).op == Op::LoadGlobal &&
+                       immutable_global_funcs.count(f.inst(v).imm_u32)) {
                 skip_load_global[v] = true;
             }
         }
