@@ -21,6 +21,7 @@
 #include "dap/dap_server.h"
 #include "file_io.h"
 #include "parser_api.h"
+#include "stdio_utils.h"
 
 #include "fmt/fmt_cli.h"
 #include "repl.h"
@@ -227,6 +228,7 @@ int main(int argc, char **argv) {
         if (!parse_result.ok()) {
             for (const auto &err : parse_result.errors) {
                 fprintf(stderr, "Parse error at %s:%d:%d: %s\n", err.filename.c_str(), err.line, err.col, err.message.c_str());
+                nari::print_source_context(err.filename, err.line, err.col);
             }
             return ERROR_PARSING;
         }
@@ -257,8 +259,7 @@ int main(int argc, char **argv) {
                 if (Parser::is_registered_type(ti.name)) {
                     continue;
                 }
-                auto type_decl =
-                    std::make_unique<nari::TypeDecl>(ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
+                auto type_decl = std::make_unique<nari::TypeDecl>(ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
                 if (!ti.alias_target.empty()) {
                     type_decl->alias_target = std::make_unique<nari::TypeAnnotation>(ti.alias_target);
                 }
@@ -313,8 +314,7 @@ int main(int argc, char **argv) {
                     return ERROR_READING_FILE;
                 }
                 auto bc_data = reinterpret_cast<const uint8_t *>(module_src.data());
-                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size())
-                );
+                std::unique_ptr<nari::bytecode::Chunk> mod_chunk(nari::bytecode::BytecodeSerializer::deserialize(bc_data, module_src.size()));
                 if (!mod_chunk) {
                     fprintf(stderr, "Failed to deserialize naric module: %s\n", module_path.c_str());
                     Parser::clear_pending_naric_imports();
@@ -324,8 +324,7 @@ int main(int argc, char **argv) {
                     if (Parser::is_registered_type(ti.name)) {
                         continue;
                     }
-                    auto type_decl =
-                        std::make_unique<nari::TypeDecl>(ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
+                    auto type_decl = std::make_unique<nari::TypeDecl>(ti.name, ti.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
                     if (!ti.alias_target.empty()) {
                         type_decl->alias_target = std::make_unique<nari::TypeAnnotation>(ti.alias_target);
                     }

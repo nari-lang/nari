@@ -11,6 +11,7 @@
 #include "bytecode_serializer.h"
 #include "file_io.h"
 #include "parser_api.h"
+#include "stdio_utils.h"
 
 // embedded stdlib
 extern std::string nari_std_prelude_source();
@@ -103,6 +104,7 @@ int main(int argc, char **argv) {
     if (!user_parse.ok()) {
         for (const auto &err : user_parse.errors) {
             fprintf(stderr, "Parse error at %s:%d:%d: %s\n", err.filename.c_str(), err.line, err.col, err.message.c_str());
+            nari::print_source_context(err.filename, err.line, err.col);
         }
         return 3;
     }
@@ -130,8 +132,7 @@ int main(int argc, char **argv) {
             chunk->module_namespace_global = namespace_global;
             for (const auto &binding : exports) {
                 std::string internal = Parser::get_module_function_internal_name(input_path, binding.local_name);
-                chunk->module_exports.push_back(Parser::ModuleExportBinding{ binding.export_name, binding.local_name, internal,
-                                                                             !internal.empty() });
+                chunk->module_exports.push_back(Parser::ModuleExportBinding{ binding.export_name, binding.local_name, internal, !internal.empty() });
             }
         }
     }
