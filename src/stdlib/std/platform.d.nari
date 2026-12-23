@@ -1,6 +1,12 @@
 // std/platform is a native module. This file is declarations for the LSP only.
+
+// CPU type, like "x86_64".
 export const arch = "";
+// OS name, like "linux".
 export const os = "";
+// Byte order: "little" or "big".
 export const endianness = "";
+// True if the JIT is on.
 export const jit = false;
+// This machine's name.
 export const hostname = "";

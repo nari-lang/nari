@@ -8,7 +8,7 @@ constexpr bool starts_with(std::string_view text, std::string_view prefix) noexc
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
-constexpr bool starts_with(const char* text, std::string_view prefix) noexcept {
+constexpr bool starts_with(const char *text, std::string_view prefix) noexcept {
     if (text == nullptr) {
         return false;
     }

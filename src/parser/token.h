@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 // Token types shared between the lexer and the precedence-climbing parser.
@@ -138,9 +139,10 @@ struct Token {
     std::string filename; // for error reporting
 
     // For TK_INTERP_STRING: stores alternating string parts and expression source
-    std::vector<std::string> interp_parts;   // String literals
-    std::vector<std::string> interp_exprs;   // Expression source code to parse
-    std::vector<std::string> interp_formats; // Optional format specs after ':'
+    std::vector<std::string> interp_parts;                  // String literals
+    std::vector<std::string> interp_exprs;                  // Expression source code to parse
+    std::vector<std::string> interp_formats;                // Optional format specs after ':'
+    std::vector<std::pair<int, int>> interp_expr_positions; // (line, col) of each expr's first char
 
     std::string stringify() const {
         if (text.empty()) {

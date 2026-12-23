@@ -9,7 +9,7 @@ InsertBraces: true
 AlignAfterOpenBracket: BlockIndent
 AlwaysBreakTemplateDeclarations: Yes
 
-ColumnLimit: 140
+ColumnLimit: 160
 Cpp11BracedListStyle: false
 AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: None

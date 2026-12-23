@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nari {
@@ -300,11 +301,12 @@ struct NewExpr : Expr {
 
 // string interpolation: `Hello {name}!`
 struct StringInterpolationExpr : Expr {
-    std::vector<std::string> parts;        // string literals between expressions
-    std::vector<std::string> expr_sources; // raw source of each interpolated expression
-    std::vector<std::string> format_specs; // Python-style format specs, e.g. ".3f"
-    std::vector<ExprPtr> exprs;            // pre-parsed ASTs (filled at parse time)
-    bool function_scope = false;           // interpolation expressions may propagate to this function
+    std::vector<std::string> parts;                  // string literals between expressions
+    std::vector<std::string> expr_sources;           // raw source of each interpolated expression
+    std::vector<std::pair<int, int>> expr_positions; // (line, col) of each expr's first char
+    std::vector<std::string> format_specs;           // Python-style format specs, e.g. ".3f"
+    std::vector<ExprPtr> exprs;                      // pre-parsed ASTs (filled at parse time)
+    bool function_scope = false;                     // interpolation expressions may propagate to this function
 
     StringInterpolationExpr() {
         kind = ExprKind::StringInterpolation;

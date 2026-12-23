@@ -4,7 +4,9 @@
 */
 
 #include "lsp_analysis.h"
+#include "builtins/builtin_lists.h"
 #include "common_data.h"
+#include "module_origin.h"
 
 #include <cctype>
 #include <cstdio>
@@ -257,8 +259,7 @@ void collect_local_decls_stmt(const nari::Stmt *s, std::vector<LocalDecl> &out) 
     }
 }
 
-void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines,
-                                      json &diagnostics) {
+void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics) {
     auto find_word_col = [](const std::string &src_line, const std::string &word, size_t search_from = 0) -> int {
         size_t pos = search_from;
         while ((pos = src_line.find(word, pos)) != std::string::npos) {
@@ -363,8 +364,7 @@ void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_fil
     }
 }
 
-void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines,
-                                 json &diagnostics) {
+void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics) {
     for (const auto &fn : funcs) {
         if (!fn || !fn->body) {
             continue;
@@ -492,7 +492,7 @@ void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename
     }
 }
 
-std::string build_func_sig(const nari::Function &fn, const std::string &name_override ) {
+std::string build_func_sig(const nari::Function &fn, const std::string &name_override) {
     const std::string &fname = name_override.empty() ? fn.name : name_override;
     std::string s = "func " + fname + "(";
     for (size_t i = 0; i < fn.params.size(); ++i) {
@@ -518,7 +518,7 @@ std::string build_func_sig(const nari::Function &fn, const std::string &name_ove
     return s;
 }
 
-std::string build_method_sig(const nari::ClassMethod &method, const std::string &owner_class ) {
+std::string build_method_sig(const nari::ClassMethod &method, const std::string &owner_class) {
     std::string s;
     if (method.is_static) {
         s += "static ";
@@ -550,7 +550,7 @@ std::string build_method_sig(const nari::ClassMethod &method, const std::string 
     return s;
 }
 
-int find_identifier_col_in_line(const std::string &src_line, const std::string &word, size_t search_from ) {
+int find_identifier_col_in_line(const std::string &src_line, const std::string &word, size_t search_from) {
     size_t pos = search_from;
     while ((pos = src_line.find(word, pos)) != std::string::npos) {
         bool left_ok = (pos == 0) || (!std::isalnum(static_cast<unsigned char>(src_line[pos - 1])) && src_line[pos - 1] != '_');
@@ -564,8 +564,7 @@ int find_identifier_col_in_line(const std::string &src_line, const std::string &
     return -1;
 }
 
-int resolve_identifier_col(const std::vector<std::string> &source_lines, const std::string &name, int ast_line, int ast_col,
-                                  size_t search_from ) {
+int resolve_identifier_col(const std::vector<std::string> &source_lines, const std::string &name, int ast_line, int ast_col, size_t search_from) {
     if (ast_line >= 1 && ast_line <= static_cast<int>(source_lines.size())) {
         int found = find_identifier_col_in_line(source_lines[ast_line - 1], name, search_from);
         if (found > 0) {
@@ -666,8 +665,7 @@ int find_enclosing_scope_line(const std::vector<SymInfo> &symbols, const std::st
     return enclosing_scope_line;
 }
 
-const SymInfo *find_symbol_in_scope(const std::vector<SymInfo> &symbols, const std::string &name, const std::string &source_file,
-                                           int cursor_line_1) {
+const SymInfo *find_symbol_in_scope(const std::vector<SymInfo> &symbols, const std::string &name, const std::string &source_file, int cursor_line_1) {
     int enclosing_scope_line = find_enclosing_scope_line(symbols, source_file, cursor_line_1);
     const SymInfo *fallback = nullptr;
     for (const auto &sym : symbols) {
@@ -696,8 +694,10 @@ const ClassInfo *find_class_info(const std::vector<ClassInfo> &classes, const st
     return nullptr;
 }
 
-const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name,
-                                           const std::string &member_name, bool static_only, std::unordered_set<std::string> &visited) {
+const MemberInfo *find_class_member(
+    const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only,
+    std::unordered_set<std::string> &visited
+) {
     if (!visited.insert(class_name).second) {
         return nullptr;
     }
@@ -719,8 +719,7 @@ const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const
     return nullptr;
 }
 
-const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name,
-                                           const std::string &member_name, bool static_only) {
+const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only) {
     std::unordered_set<std::string> visited;
     return find_class_member(classes, class_name, member_name, static_only, visited);
 }
@@ -756,8 +755,7 @@ std::filesystem::path find_package_declarations(const std::string &specifier, co
     return {};
 }
 
-bool load_package_declarations(const std::filesystem::path &path, const std::string &binding_name, SymInfo &binding,
-                                      std::vector<ClassInfo> &classes) {
+bool load_package_declarations(const std::filesystem::path &path, const std::string &binding_name, SymInfo &binding, std::vector<ClassInfo> &classes) {
     std::ifstream input(path);
     if (!input) {
         return false;
@@ -843,8 +841,8 @@ bool load_package_declarations(const std::filesystem::path &path, const std::str
     return binding.kind == CK_Function;
 }
 
-std::string infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes,
-                                   const std::string &source_file, int line) {
+std::string
+infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &source_file, int line) {
     std::string simple = infer_expr_type(e);
     if (!simple.empty() || !e) {
         return simple;
@@ -882,8 +880,9 @@ std::string infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &sym
     return "";
 }
 
-std::string resolve_receiver_class_name(const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes,
-                                               const std::string &receiver, const std::string &source_file, int cursor_line_1) {
+std::string resolve_receiver_class_name(
+    const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &receiver, const std::string &source_file, int cursor_line_1
+) {
     if (receiver == "this") {
         int enclosing_scope_line = find_enclosing_scope_line(symbols, source_file, cursor_line_1);
         for (const auto &sym : symbols) {
@@ -966,8 +965,10 @@ std::vector<SymInfo> collect_object_literal_members(const nari::ObjectLiteralExp
     return members;
 }
 
-const ObjectLiteralInfo *find_object_literal_info(const std::vector<ObjectLiteralInfo> &infos, const std::vector<SymInfo> &symbols,
-                                                         const std::string &receiver, const std::string &source_file, int cursor_line_1) {
+const ObjectLiteralInfo *find_object_literal_info(
+    const std::vector<ObjectLiteralInfo> &infos, const std::vector<SymInfo> &symbols, const std::string &receiver, const std::string &source_file,
+    int cursor_line_1
+) {
     const SymInfo *receiver_sym = find_symbol_in_scope(symbols, receiver, source_file, cursor_line_1);
     if (receiver_sym) {
         for (const auto &info : infos) {
@@ -1002,10 +1003,10 @@ const ObjectLiteralInfo *find_object_literal_info(const std::vector<ObjectLitera
     return fallback;
 }
 
-void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path,
-                       const std::vector<std::string> &source_lines, int scope_fn_line ,
-                       std::vector<ObjectLiteralInfo> *object_literals , std::vector<ClassInfo> *classes ,
-                       const std::string &source_file ) {
+void walk_stmts(
+    const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path, const std::vector<std::string> &source_lines,
+    int scope_fn_line, std::vector<ObjectLiteralInfo> *object_literals, std::vector<ClassInfo> *classes, const std::string &source_file
+) {
     for (const auto &sptr : stmts) {
         if (!sptr) {
             continue;
@@ -1093,8 +1094,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                         }
                     }
 
-                    int decl_col =
-                        resolve_identifier_col(source_lines, vd->name, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
+                    int decl_col = resolve_identifier_col(source_lines, vd->name, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
                     if (is_import) {
                         out.push_back({ vd->name, import_detail, CK_Module, s->line, decl_col, import_source_path });
@@ -1124,8 +1124,8 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                         if (classes && vd->initializerExpr && vd->initializerExpr->kind == nari::ExprKind::Call) {
                             const auto *call = static_cast<const nari::CallExpr *>(vd->initializerExpr.get());
                             if (call->callee && call->callee->kind == nari::ExprKind::Ident &&
-                                static_cast<const nari::IdentExpr *>(call->callee.get())->name == "require" && !call->args.empty() &&
-                                call->args[0] && call->args[0]->kind == nari::ExprKind::String) {
+                                static_cast<const nari::IdentExpr *>(call->callee.get())->name == "require" && !call->args.empty() && call->args[0] &&
+                                call->args[0]->kind == nari::ExprKind::String) {
                                 const auto *arg = static_cast<const nari::StringExpr *>(call->args[0].get());
                                 std::filesystem::path declarations = find_package_declarations(arg->value, source_file);
                                 if (!declarations.empty()) {
@@ -1141,8 +1141,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                             info.decl_line = s->line;
                             info.scope_fn_line = scope_fn_line;
                             info.source_file = source_file;
-                            info.members =
-                                collect_object_literal_members(static_cast<const nari::ObjectLiteralExpr *>(vd->initializerExpr.get()));
+                            info.members = collect_object_literal_members(static_cast<const nari::ObjectLiteralExpr *>(vd->initializerExpr.get()));
                             std::vector<std::string> std_module_lines;
                             if (starts_with(source_file, "<std>/")) {
                                 std_module_lines = lsp_split_lines(nari_std_module_source(source_file.substr(6)));
@@ -1154,6 +1153,9 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                                     const size_t key_col = line.rfind(member.name + ":", static_cast<size_t>(std::max(0, member.col - 1)));
                                     if (key_col != std::string::npos) {
                                         member.col = static_cast<int>(key_col + 1);
+                                    }
+                                    if (member.doc_comment.empty()) {
+                                        member.doc_comment = extract_doc_comment(std_module_lines, member.line);
                                     }
                                 }
                             }
@@ -1175,8 +1177,7 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                 for (const auto &[key, local] : vd->object_bindings) {
                     (void)key;
                     if (!local.empty()) {
-                        int decl_col =
-                            resolve_identifier_col(source_lines, local, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
+                        int decl_col = resolve_identifier_col(source_lines, local, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
                         SymInfo si{ local, "variable", CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
@@ -1195,38 +1196,44 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
                 out.push_back(std::move(si));
             }
             if (!fe->val_var.empty()) {
-                int decl_col =
-                    resolve_identifier_col(source_lines, fe->val_var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
+                int decl_col = resolve_identifier_col(source_lines, fe->val_var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
 
                 SymInfo si{ fe->val_var, "variable", CK_Variable, s->line, decl_col, source_file };
                 si.scope_fn_line = scope_fn_line;
                 out.push_back(std::move(si));
             }
             if (fe->body && fe->body->stmt_kind == nari::StmtKind::Block) {
-                walk_stmts(static_cast<const nari::BlockStmt *>(fe->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                           object_literals, classes, source_file);
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(fe->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
+                );
             }
 
         } else if (s->stmt_kind == nari::StmtKind::Block) {
-            walk_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals,
-                       classes, source_file);
+            walk_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes, source_file);
 
         } else if (s->stmt_kind == nari::StmtKind::If) {
             const auto *is = static_cast<const nari::IfStmt *>(s);
             if (is->then_branch && is->then_branch->stmt_kind == nari::StmtKind::Block) {
-                walk_stmts(static_cast<const nari::BlockStmt *>(is->then_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                           object_literals, classes, source_file);
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(is->then_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
+                );
             }
             if (is->else_branch && is->else_branch->stmt_kind == nari::StmtKind::Block) {
-                walk_stmts(static_cast<const nari::BlockStmt *>(is->else_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                           object_literals, classes, source_file);
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(is->else_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
+                );
             }
 
         } else if (s->stmt_kind == nari::StmtKind::While) {
             const auto *ws = static_cast<const nari::WhileStmt *>(s);
             if (ws->body && ws->body->stmt_kind == nari::StmtKind::Block) {
-                walk_stmts(static_cast<const nari::BlockStmt *>(ws->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                           object_literals, classes, source_file);
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(ws->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
+                );
             }
 
         } else if (s->stmt_kind == nari::StmtKind::For) {
@@ -1234,42 +1241,42 @@ void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &o
             if (fs->init && fs->init->stmt_kind == nari::StmtKind::VarDecl) {
                 const auto *vd = static_cast<const nari::VarDeclStmt *>(fs->init.get());
                 if (!vd->name.empty()) {
-                    int decl_col = resolve_identifier_col(
-                        source_lines, vd->name, vd->line, vd->col, (vd->col > 1) ? static_cast<size_t>(vd->col - 1) : 0u
-                    );
+                    int decl_col = resolve_identifier_col(source_lines, vd->name, vd->line, vd->col, (vd->col > 1) ? static_cast<size_t>(vd->col - 1) : 0u);
                     SymInfo si{ vd->name, "variable", CK_Variable, vd->line, decl_col, source_file };
                     si.scope_fn_line = scope_fn_line;
                     out.push_back(std::move(si));
                 }
             }
             if (fs->body && fs->body->stmt_kind == nari::StmtKind::Block) {
-                walk_stmts(static_cast<const nari::BlockStmt *>(fs->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                           object_literals, classes, source_file);
+                walk_stmts(
+                    static_cast<const nari::BlockStmt *>(fs->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
+                );
             }
         } else if (s->stmt_kind == nari::StmtKind::Switch) {
             const auto *ss = static_cast<const nari::SwitchStmt *>(s);
             for (const auto &c : ss->cases) {
                 if (c.body && c.body->stmt_kind == nari::StmtKind::Block) {
                     walk_stmts(
-                        static_cast<const nari::BlockStmt *>(c.body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                        object_literals, classes, source_file
+                        static_cast<const nari::BlockStmt *>(c.body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                        source_file
                     );
                 }
             }
             if (ss->default_body && ss->default_body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
-                    static_cast<const nari::BlockStmt *>(ss->default_body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line,
-                    object_literals, classes, source_file
+                    static_cast<const nari::BlockStmt *>(ss->default_body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
+                    source_file
                 );
             }
         }
     }
 }
 
-std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &doc_filename,
-                                            const std::vector<std::string> &source_lines,
-                                            std::vector<ObjectLiteralInfo> *object_literals ,
-                                            std::vector<ClassInfo> *classes ) {
+std::vector<SymInfo> collect_symbols(
+    const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, std::vector<ObjectLiteralInfo> *object_literals,
+    std::vector<ClassInfo> *classes
+) {
     std::vector<SymInfo> out;
 
     // Build reverse map: namespace global name -> source file path
@@ -1362,19 +1369,83 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
         }
     }
 
+    // Native std modules have no parsed functions. Add their exports as
+    // symbols so hover and completion can see the members.
+    for (const auto &[path, ns_name] : Parser::get_module_namespace_registry()) {
+        (void)ns_name;
+        if (!starts_with(path, "<std>/")) {
+            continue;
+        }
+        const std::string mod_name = path.substr(6);
+        const auto &exports = native_module_exports(nari::module_origin_for_std_name(mod_name));
+        if (exports.empty()) {
+            continue;
+        }
+        const std::string &src = nari_std_module_source(mod_name);
+        std::vector<std::string> decl_lines = lsp_split_lines(src);
+        auto trim_line = [](std::string s) {
+            size_t b = s.find_first_not_of(" \t\r");
+            if (b == std::string::npos) {
+                return std::string();
+            }
+            size_t e = s.find_last_not_of(" \t\r");
+            return s.substr(b, e - b + 1);
+        };
+        for (const auto &e : exports) {
+            SymInfo si;
+            si.name = e.name;
+            si.kind = e.is_constant ? CK_Field : CK_Function;
+            si.source_file = path;
+            for (int li = 0; li < static_cast<int>(decl_lines.size()); li++) {
+                std::string line = trim_line(decl_lines[li]);
+                if (line.rfind("export", 0) != 0) {
+                    continue;
+                }
+                size_t name_at = line.find(e.name);
+                if (name_at == std::string::npos) {
+                    continue;
+                }
+                size_t after = name_at + std::string(e.name).size();
+                if (after < line.size() && line[after] != '(' && line[after] != ' ' && line[after] != '=') {
+                    continue;
+                }
+                si.line = li + 1;
+                si.col = static_cast<int>(decl_lines[li].find(e.name)) + 1;
+                std::string det = trim_line(line.substr(6));
+                if (det.size() >= 2 && det.compare(det.size() - 2, 2, "{}") == 0) {
+                    det = trim_line(det.substr(0, det.size() - 2));
+                }
+                if (!det.empty() && det.back() == '{') {
+                    det = trim_line(det.substr(0, det.size() - 1));
+                }
+                if (!det.empty() && det.back() == '=') {
+                    det = trim_line(det.substr(0, det.size() - 1));
+                }
+                si.detail = det;
+                si.doc_comment = extract_doc_comment(decl_lines, si.line);
+                break;
+            }
+            if (si.detail.empty()) {
+                si.detail = e.is_constant ? e.name : "func " + std::string(e.name) + "()";
+            }
+            out.push_back(std::move(si));
+        }
+    }
+
     for (const auto &[name, cd] : Parser::get_all_registered_classes()) {
         if (!cd) {
             continue;
         }
 
         for (const auto &method : cd->methods) {
-            SymInfo method_info{ method.name,
-                                 build_method_sig(method, cd->name),
-                                 CK_Method,
-                                 method.line,
-                                 resolve_identifier_col(source_lines, method.name, method.line, method.col,
-                                                        (method.col > 1) ? static_cast<size_t>(method.col - 1) : 0u),
-                                 method.filename.empty() ? cd->filename : method.filename };
+            SymInfo method_info{
+                method.name,
+                build_method_sig(method, cd->name),
+                CK_Method,
+                method.line,
+                resolve_identifier_col(source_lines, method.name, method.line, method.col, (method.col > 1) ? static_cast<size_t>(method.col - 1) : 0u),
+                method.filename.empty() ? cd->filename : method.filename
+            };
             method_info.owner_class = cd->name;
             out.push_back(std::move(method_info));
 
@@ -1395,15 +1466,17 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
                                     param_detail,
                                     CK_Variable,
                                     method.line,
-                                    resolve_identifier_col(source_lines, param.name, method.line, method.col,
-                                                           [&source_lines, &method]() -> size_t {
-                                                               if (method.line < 1 || method.line > static_cast<int>(source_lines.size())) {
-                                                                   return 0u;
-                                                               }
-                                                               const std::string &sig = source_lines[method.line - 1];
-                                                               size_t paren = sig.find('(');
-                                                               return paren == std::string::npos ? 0u : paren;
-                                                           }()),
+                                    resolve_identifier_col(
+                                        source_lines, param.name, method.line, method.col,
+                                        [&source_lines, &method]() -> size_t {
+                                            if (method.line < 1 || method.line > static_cast<int>(source_lines.size())) {
+                                                return 0u;
+                                            }
+                                            const std::string &sig = source_lines[method.line - 1];
+                                            size_t paren = sig.find('(');
+                                            return paren == std::string::npos ? 0u : paren;
+                                        }()
+                                    ),
                                     method.filename.empty() ? cd->filename : method.filename };
                 param_info.scope_fn_line = method.line;
                 param_info.inferred_type = infer_annotation_type(param.type.get());
@@ -1411,8 +1484,10 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
             }
 
             if (method.body) {
-                walk_stmts(method.body->stmts, out, ns_to_path, source_lines, method.line, object_literals, classes,
-                           method.filename.empty() ? cd->filename : method.filename);
+                walk_stmts(
+                    method.body->stmts, out, ns_to_path, source_lines, method.line, object_literals, classes,
+                    method.filename.empty() ? cd->filename : method.filename
+                );
             }
         }
     }
@@ -1423,8 +1498,7 @@ std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &d
             continue; // classes handled below
         }
         if (tdecl->is_alias()) {
-            out.push_back({ name, "type " + name + " = " + tdecl->alias_target->to_string(), CK_Struct, tdecl->line, tdecl->col,
-                            tdecl->filename });
+            out.push_back({ name, "type " + name + " = " + tdecl->alias_target->to_string(), CK_Struct, tdecl->line, tdecl->col, tdecl->filename });
         } else {
             std::string detail = (tdecl->kind == nari::TypeDeclKind::Union ? "union " : "type ") + name;
             if (!tdecl->generic_params.empty()) {
@@ -1537,7 +1611,7 @@ std::vector<std::string> lsp_split_lines(const std::string &text) {
 
 // Find 1-based column of `word` as a whole identifier in `src_line`,
 // starting at 0-based byte offset `from`.  Returns -1 if not found.
-int lsp_find_word_col(const std::string &src_line, const std::string &word, size_t from ) {
+int lsp_find_word_col(const std::string &src_line, const std::string &word, size_t from) {
     auto is_id = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
     size_t pos = from;
     while ((pos = src_line.find(word, pos)) != std::string::npos) {
@@ -1551,7 +1625,6 @@ int lsp_find_word_col(const std::string &src_line, const std::string &word, size
     }
     return -1;
 }
-
 
 // Text utilities
 

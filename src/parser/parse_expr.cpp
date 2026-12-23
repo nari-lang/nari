@@ -3,8 +3,8 @@
   Parser class methods split verbatim from parser.cpp.
 */
 
-#include "parser/parser.h"
 #include "common_data.h"
+#include "parser/parser.h"
 
 namespace Parser {
 
@@ -893,6 +893,7 @@ ExprPtr Parser::parse_primary() {
         interp->function_scope = function_depth > 0;
         interp->parts = tok.interp_parts;
         interp->expr_sources = tok.interp_exprs;
+        interp->expr_positions = tok.interp_expr_positions;
         interp->format_specs = tok.interp_formats;
 
         next();

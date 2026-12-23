@@ -642,6 +642,7 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                     tok.interp_parts.push_back(current_part);
                     current_part.clear();
                     advance();
+                    tok.interp_expr_positions.push_back({ line, col });
 
                     // extract until matching '}', ignoring braces inside quoted strings
                     std::string expr;

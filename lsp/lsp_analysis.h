@@ -47,17 +47,34 @@ bool is_scope_owner_kind(int kind);
 int find_enclosing_scope_line(const std::vector<SymInfo> &symbols, const std::string &source_file, int cursor_line_1);
 const SymInfo *find_symbol_in_scope(const std::vector<SymInfo> &symbols, const std::string &name, const std::string &source_file, int cursor_line_1);
 const ClassInfo *find_class_info(const std::vector<ClassInfo> &classes, const std::string &name);
-const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only, std::unordered_set<std::string> &visited);
-const MemberInfo *find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only = false);
+const MemberInfo *find_class_member(
+    const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only,
+    std::unordered_set<std::string> &visited
+);
+const MemberInfo *
+find_class_member(const std::vector<ClassInfo> &classes, const std::string &class_name, const std::string &member_name, bool static_only = false);
 std::filesystem::path find_package_declarations(const std::string &specifier, const std::string &source_file);
 bool load_package_declarations(const std::filesystem::path &path, const std::string &binding_name, SymInfo &binding, std::vector<ClassInfo> &classes);
-std::string infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &source_file, int line);
-std::string resolve_receiver_class_name(const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &receiver, const std::string &source_file, int cursor_line_1);
+std::string
+infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &source_file, int line);
+std::string resolve_receiver_class_name(
+    const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &receiver, const std::string &source_file, int cursor_line_1
+);
 std::string build_function_expr_sig(const std::string &name, const nari::FunctionExpr *fn);
 std::vector<SymInfo> collect_object_literal_members(const nari::ObjectLiteralExpr *object_expr);
-const ObjectLiteralInfo *find_object_literal_info(const std::vector<ObjectLiteralInfo> &infos, const std::vector<SymInfo> &symbols, const std::string &receiver, const std::string &source_file, int cursor_line_1);
-void walk_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path, const std::vector<std::string> &source_lines, int scope_fn_line = 0, std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr, const std::string &source_file = "");
-std::vector<SymInfo> collect_symbols(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr);
+const ObjectLiteralInfo *find_object_literal_info(
+    const std::vector<ObjectLiteralInfo> &infos, const std::vector<SymInfo> &symbols, const std::string &receiver, const std::string &source_file,
+    int cursor_line_1
+);
+void walk_stmts(
+    const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path, const std::vector<std::string> &source_lines,
+    int scope_fn_line = 0, std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr,
+    const std::string &source_file = ""
+);
+std::vector<SymInfo> collect_symbols(
+    const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines,
+    std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr
+);
 std::vector<ClassInfo> collect_classes();
 #endif // DISABLE_PARSER
 

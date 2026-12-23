@@ -500,7 +500,7 @@ void VM::reset_execution_state() {
     overflow_jmp = nullptr;
 }
 
-// Runs one REPL line in this live VM. 
+// Runs one REPL line in this live VM.
 // A panics leaves the VM reset and ready for the next line
 bool VM::run_repl_line(const FuncList &funcs) {
     reset_execution_state();

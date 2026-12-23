@@ -1,16 +1,32 @@
 // std/ffi is a native module. This file is declarations for the LSP only.
-export func load_library(path) {}
-export func get_symbol(lib, name) {}
-export func call(lib, name, sig, args) {}
-export func membersof(type) {}
-export func alloc(size) {}
-export func alloc_struct(type) {}
-export func managed_struct(type) {}
-export func read_struct(ptr, type) {}
-export func write_struct(ptr, type, value) {}
-export func sizeof(type) {}
-export func utf16(str) {}
-export func utf16_read(ptr) {}
-export func free(ptr) {}
-export func create_callback(fn, sig) {}
-export func free_callback(cb) {}
+
+// Loads a shared library by path or name.
+export func load_library(path: string) {}
+// Finds a function in a loaded library. Null if missing.
+export func get_symbol(lib: object, name: string) {}
+// Calls a C function by name, using a signature object.
+export func call(lib: object, name: string, sig: object, args: array) {}
+// Lists the fields of a struct or union type by name.
+export func membersof(type_name: string) {}
+// Gets a zeroed buffer of the given size.
+export func alloc(size: number) {}
+// Gets zeroed memory for one struct value.
+export func alloc_struct(type_name: string) {}
+// Makes a struct value you can read and write by field name.
+export func managed_struct(type_name: string) {}
+// Reads a struct from raw memory or a managed value.
+export func read_struct(ptr: any, type_name: string) {}
+// Writes a struct to raw memory or a managed value.
+export func write_struct(ptr: any, type_name: string, value: object) {}
+// Size in bytes of a type given by name.
+export func sizeof(type_name: string) {}
+// Makes a UTF-16 copy of a string. Free it with free.
+export func utf16(str: string) {}
+// Reads a UTF-16 buffer back into a string.
+export func utf16_read(ptr: any) {}
+// Frees memory from alloc, alloc_struct or utf16.
+export func free(ptr: any) {}
+// Turns a function into a C function pointer.
+export func create_callback(fn: function, sig: object) {}
+// Frees a callback made by create_callback.
+export func free_callback(cb: any) {}

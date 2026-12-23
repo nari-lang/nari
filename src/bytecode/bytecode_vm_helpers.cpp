@@ -416,7 +416,7 @@ void VM::ensure_static_fields_inited(const std::string &class_name, const nari::
     }
 }
 
-// Min args = params with no default. 
+// Min args = params with no default.
 // Max = all params, or UINT32_MAX for rest params.
 static void ctor_min_max_args(const nari::ClassMethod *ctor, uint32_t &min_args, uint32_t &max_args) {
     min_args = 0;
@@ -433,7 +433,7 @@ static void ctor_min_max_args(const nari::ClassMethod *ctor, uint32_t &min_args,
     }
 }
 
-// Warns if got is outside [min_args, max_args]. 
+// Warns if got is outside [min_args, max_args].
 // UINT32_MAX max_args means rest params.
 static void warn_bad_ctor_argc(const std::string &class_name, uint32_t min_args, uint32_t max_args, size_t got) {
     if (got >= min_args && (max_args == UINT32_MAX || got <= max_args)) {

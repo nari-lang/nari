@@ -1,8 +1,8 @@
 #include "io.h"
 
 #ifndef NO_THREADS
-#include "io_event_loop.h"
 #include "common_data.h"
+#include "io_event_loop.h"
 
 #include <algorithm>
 #include <atomic>

@@ -42,6 +42,8 @@ class NariLspServer {
     std::map<std::string, SymInfo> builtin_syms_;
     std::map<std::string, std::vector<SymInfo>> stdlib_member_syms_;
     std::map<std::string, SymInfo> method_syms_;
+    // Std exports by name, for auto-import completions.
+    std::map<std::string, StdExportInfo> std_export_index_;
     // Type-specific method maps: type_name -> {method_name -> SymInfo}
     // Keys are "regex", "string", "array", "number", "bool", etc.
     std::map<std::string, std::map<std::string, SymInfo>> method_type_syms_;
@@ -71,7 +73,8 @@ class NariLspServer {
     };
     static bool same_symbol_identity(const SymInfo &a, const SymInfo &b);
     bool resolve_symbol_at(const std::string &uri, int line, int col, ResolvedSymbol &out);
-    template <typename Fn> static void for_each_identifier_occurrence(const std::string &content, Fn &&fn) {
+    template <typename Fn>
+    static void for_each_identifier_occurrence(const std::string &content, Fn &&fn) {
         const auto is_ident = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
         std::istringstream ss(content);
         std::string line;

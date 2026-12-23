@@ -42,6 +42,16 @@ struct SymInfo {
     std::string import_export_name; // exported name before any local alias
 };
 
+// One std module export, for auto-import completions.
+struct StdExportInfo {
+    std::string module_spec; // e.g. "std/serialization"
+    std::string export_name;
+    std::string detail;
+    int kind = CK_Variable;
+    // Object const exports (like JSON): member name -> detail.
+    std::vector<std::pair<std::string, std::string>> object_members;
+};
+
 struct MemberInfo {
     std::string name;
     std::string detail;

@@ -97,125 +97,125 @@ void write_lsp_message(const std::string &body) {
 #include <fstream>
 #include <iostream>
 
-    NariLspServer::~NariLspServer() {
-        // Signal and join the background parse thread cleanly.
-        {
-            std::lock_guard<std::mutex> lock(parse_queue_mutex_);
-            parse_thread_stop_ = true;
-        }
-        parse_queue_cv_.notify_all();
-        if (parse_thread.joinable()) {
-            parse_thread.join();
-        }
-        if (builtins_thread.joinable()) {
-            builtins_thread.join();
-        }
+NariLspServer::~NariLspServer() {
+    // Signal and join the background parse thread cleanly.
+    {
+        std::lock_guard<std::mutex> lock(parse_queue_mutex_);
+        parse_thread_stop_ = true;
     }
-
-    void NariLspServer::run() {
-        lsp_log("run: starting init_builtins on background thread");
-        builtins_thread = std::thread([this]() {
-            init_builtins();
-            lsp_log("run: init_builtins thread finished");
-        });
-        // Start the dedicated background parse thread.
-        parse_thread = std::thread([this]() { parse_thread_func(); });
-        lsp_log("run: entering main loop");
-        while (!this->exit) {
-            std::string body;
-            if (!nari::protocol::read_message(std::cin, body)) {
-                break;
-            }
-            json msg = json::parse(body);
-            if (msg.is_object()) {
-                dispatch(msg);
-            }
-        }
+    parse_queue_cv_.notify_all();
+    if (parse_thread.joinable()) {
+        parse_thread.join();
     }
+    if (builtins_thread.joinable()) {
+        builtins_thread.join();
+    }
+}
 
-    void NariLspServer::dispatch(const json &msg) {
-        const std::string method = msg.value("method", std::string{});
-        const json id = msg.contains("id") ? msg["id"] : json(nullptr);
-        const json params = msg.contains("params") ? msg["params"] : json::object();
-
-        lsp_log("dispatch: " + method);
-
-        if (method == "initialize") {
-            handle_initialize(id);
-        } else if (method == "initialized") { /* no-op */
-        } else if (method == "shutdown") {
-            handle_shutdown(id);
-        } else if (method == "exit") {
-            exit = true;
-        } else if (method == "textDocument/didOpen") {
-            handle_did_open(params);
-        } else if (method == "textDocument/didChange") {
-            handle_did_change(params);
-        } else if (method == "textDocument/didClose") {
-            handle_did_close(params);
-        } else if (method == "textDocument/completion") {
-            handle_completion(id, params);
-        } else if (method == "textDocument/hover") {
-            handle_hover(id, params);
-        } else if (method == "textDocument/signatureHelp") {
-            handle_signature_help(id, params);
-        } else if (method == "textDocument/definition") {
-            handle_definition(id, params);
-        } else if (method == "textDocument/references") {
-            handle_references(id, params);
-        } else if (method == "textDocument/typeDefinition") {
-            handle_type_definition(id, params);
-        } else if (method == "textDocument/codeAction") {
-            handle_code_action(id, params);
-        } else if (method == "textDocument/inlayHint") {
-            handle_inlay_hints(id, params);
-        } else if (method == "textDocument/semanticTokens/full") {
-            handle_semantic_tokens_full(id, params);
-        } else if (!id.is_null()) {
-            send_error(id, -32601, "Method not found: " + method);
+void NariLspServer::run() {
+    lsp_log("run: starting init_builtins on background thread");
+    builtins_thread = std::thread([this]() {
+        init_builtins();
+        lsp_log("run: init_builtins thread finished");
+    });
+    // Start the dedicated background parse thread.
+    parse_thread = std::thread([this]() { parse_thread_func(); });
+    lsp_log("run: entering main loop");
+    while (!this->exit) {
+        std::string body;
+        if (!nari::protocol::read_message(std::cin, body)) {
+            break;
+        }
+        json msg = json::parse(body);
+        if (msg.is_object()) {
+            dispatch(msg);
         }
     }
+}
 
-    void NariLspServer::send_response(const json &id, json result) {
-        json resp;
-        resp["jsonrpc"] = "2.0";
-        resp["id"] = id;
-        resp["result"] = std::move(result);
-        write_lsp_message(resp.dump());
+void NariLspServer::dispatch(const json &msg) {
+    const std::string method = msg.value("method", std::string{});
+    const json id = msg.contains("id") ? msg["id"] : json(nullptr);
+    const json params = msg.contains("params") ? msg["params"] : json::object();
+
+    lsp_log("dispatch: " + method);
+
+    if (method == "initialize") {
+        handle_initialize(id);
+    } else if (method == "initialized") { /* no-op */
+    } else if (method == "shutdown") {
+        handle_shutdown(id);
+    } else if (method == "exit") {
+        exit = true;
+    } else if (method == "textDocument/didOpen") {
+        handle_did_open(params);
+    } else if (method == "textDocument/didChange") {
+        handle_did_change(params);
+    } else if (method == "textDocument/didClose") {
+        handle_did_close(params);
+    } else if (method == "textDocument/completion") {
+        handle_completion(id, params);
+    } else if (method == "textDocument/hover") {
+        handle_hover(id, params);
+    } else if (method == "textDocument/signatureHelp") {
+        handle_signature_help(id, params);
+    } else if (method == "textDocument/definition") {
+        handle_definition(id, params);
+    } else if (method == "textDocument/references") {
+        handle_references(id, params);
+    } else if (method == "textDocument/typeDefinition") {
+        handle_type_definition(id, params);
+    } else if (method == "textDocument/codeAction") {
+        handle_code_action(id, params);
+    } else if (method == "textDocument/inlayHint") {
+        handle_inlay_hints(id, params);
+    } else if (method == "textDocument/semanticTokens/full") {
+        handle_semantic_tokens_full(id, params);
+    } else if (!id.is_null()) {
+        send_error(id, -32601, "Method not found: " + method);
     }
+}
 
-    void NariLspServer::send_error(const json &id, int code, const std::string &msg) {
-        json resp;
-        resp["jsonrpc"] = "2.0";
-        resp["id"] = id;
-        resp["error"]["code"] = code;
-        resp["error"]["message"] = msg;
-        write_lsp_message(resp.dump());
-    }
+void NariLspServer::send_response(const json &id, json result) {
+    json resp;
+    resp["jsonrpc"] = "2.0";
+    resp["id"] = id;
+    resp["result"] = std::move(result);
+    write_lsp_message(resp.dump());
+}
 
-    void NariLspServer::send_notification(const std::string &method, json params) {
-        json notif;
-        notif["jsonrpc"] = "2.0";
-        notif["method"] = method;
-        notif["params"] = std::move(params);
-        write_lsp_message(notif.dump());
-    }
+void NariLspServer::send_error(const json &id, int code, const std::string &msg) {
+    json resp;
+    resp["jsonrpc"] = "2.0";
+    resp["id"] = id;
+    resp["error"]["code"] = code;
+    resp["error"]["message"] = msg;
+    write_lsp_message(resp.dump());
+}
 
-    int main(int argc, char **argv) {
-        for (int i = 1; i < argc; ++i) {
-            std::string arg = argv[i];
-            if (arg == "--version" || arg == "-version") {
-                std::printf("nari-lsp %s\n", NARI_CLI_VERSION_STR);
-                return 0;
-            }
+void NariLspServer::send_notification(const std::string &method, json params) {
+    json notif;
+    notif["jsonrpc"] = "2.0";
+    notif["method"] = method;
+    notif["params"] = std::move(params);
+    write_lsp_message(notif.dump());
+}
+
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--version" || arg == "-version") {
+            std::printf("nari-lsp %s\n", NARI_CLI_VERSION_STR);
+            return 0;
         }
-        nari::protocol::use_binary_stdio();
-        // Disable stdio sync for maximum throughput on the LSP pipe
-        std::ios::sync_with_stdio(false);
-        std::cin.tie(nullptr);
-        init_logger();
-
-        NariLspServer server;
-        server.run();
-        return 0;
     }
+    nari::protocol::use_binary_stdio();
+    // Disable stdio sync for maximum throughput on the LSP pipe
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    init_logger();
+
+    NariLspServer server;
+    server.run();
+    return 0;
+}

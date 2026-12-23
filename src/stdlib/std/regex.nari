@@ -1,14 +1,14 @@
 // Regex
-//  Stdlib surface over the runtime's regex engine (SRELL, ECMAScript syntax).
-//  Lets you build regexes from dynamic strings (literals like /foo/i remain the primary form).
-//  Returns/uses native regex values, so .test() / .exec() remain available as methods.
+//  Lets you build regexes from dynamic strings (literals like /foo/i are the primary form).
+//  Returns/uses native regex values, .test() / .exec() are available as methods.
 //
 // import { Regex } from "std/regex";
 
 export let Regex = {
     // Regex.new(pattern, flags?) -> Result<regex, string>. Returns Err with a
     // RegexError message on malformed pattern; Ok(regex) otherwise.
-    // flags: any of "imsguvy" (g/u/v/y silently accepted).
+    //
+    // TODO: flags! any of "imsguvy" (g/u/v/y silently accepted).
     new: func(pattern, flags) {
         if (flags == null) { flags = ""; }
         return __regex_new(pattern, flags);
@@ -73,9 +73,8 @@ export let Regex = {
         return parts;
     },
 
-    // Regex.replace(re, str, replacement) -> str with FIRST match replaced.
-    // `replacement` is a literal string ($1 etc. not interpolated - use
-    // Regex.replace_with for callback-based substitution).
+    // Regex.replace(re, str, replacement) -> str with first match replaced.
+    // `replacement` is a literal string ($1 etc. not interpolated. Use Regex.replace_with for callback-based substitution).
     replace: func(re, str, replacement) {
         if (typeof(re) == "string") { re = __regex_new(re, "").unwrap(); }
         let m = re.exec(str);
@@ -83,8 +82,8 @@ export let Regex = {
         return str.substr(0, m.index) + replacement + str.substr(m.index + m.value.length());
     },
 
-    // Regex.replace_all(re, str, replacement) -> str with EVERY non-overlapping
-    // match replaced. Literal replacement (see Regex.replace).
+    // Regex.replace_all(re, str, replacement) -> str with every non-overlapping match replaced.
+    // Literal replacement (see Regex.replace).
     replace_all: func(re, str, replacement) {
         if (typeof(re) == "string") { re = __regex_new(re, "").unwrap(); }
         let out = "";

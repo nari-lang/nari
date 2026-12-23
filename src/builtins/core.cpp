@@ -81,8 +81,8 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
         return runtime_fatal("eval is unavailable: no active execution tier", call);
     }
 
-    // Compile into the running chunk and execute. 
-    // Any `__top_level__@` bodies from imports in the eval'd source run first, in source order. 
+    // Compile into the running chunk and execute.
+    // Any `__top_level__@` bodies from imports in the eval'd source run first, in source order.
     // No entry yields null.
     return external_eval_source(funcs, has_entry ? wrapper_name : std::string());
 }
