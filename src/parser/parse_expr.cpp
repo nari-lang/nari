@@ -426,6 +426,60 @@ ExprPtr Parser::parse_postfix() {
             auto ue = std::make_unique<nari::UnaryExpr>(opname, std::move(expr));
             set_loc(ue.get(), op);
             expr = std::move(ue);
+        } else if (tok.kind == TokenKind::TK_LT && looks_like_call_type_args()) {
+            // generic call with type arguments
+            next(); // consume '<'
+            std::vector<nari::TypeAnnotationPtr> type_args;
+            while (true) {
+                auto ta = parse_type_annotation();
+                if (!ta || recover_failed_) {
+                    return {};
+                }
+                type_args.push_back(std::move(ta));
+                if (peek().kind == TokenKind::TK_COMMA) {
+                    next();
+                    continue;
+                }
+                break;
+            }
+            if (!consume_type_gt()) {
+                return {};
+            }
+            Token op = peek();
+            if (!expect(TokenKind::TK_LPAREN, "call start (")) {
+                return {};
+            }
+            auto call = std::make_unique<nari::CallExpr>(std::move(expr));
+            call->type_args = std::move(type_args);
+            set_loc(call.get(), op);
+
+            if (peek().kind != TokenKind::TK_RPAREN) {
+                while (true) {
+                    if (peek().kind == TokenKind::TK_ELLIPSIS) {
+                        next(); // consume '...'
+                        auto spread = std::make_unique<nari::SpreadExpr>(parse_expression());
+                        if (recover_failed_) {
+                            return {};
+                        }
+                        call->args.push_back(std::move(spread));
+                        call->has_spread = true;
+                    } else {
+                        call->args.push_back(parse_expression());
+                        if (recover_failed_) {
+                            return {};
+                        }
+                    }
+                    if (peek().kind == TokenKind::TK_COMMA) {
+                        next();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            if (!expect(TokenKind::TK_RPAREN, "call end )")) {
+                return {};
+            }
+            expr = std::move(call);
         } else if (tok.kind == TokenKind::TK_LPAREN) {
             // function call: expr(args...)
             Token op = tok;

@@ -1,0 +1,10 @@
+import { JSON } from "std/serialization"
+
+type JsonItem = {
+    id: int,
+    name: string,
+}
+
+let p = JSON.parse<JsonItem>("{\"id\":1,\"name\":\"a\"}").unwrap()
+let bad: string = p.id
+print(bad)

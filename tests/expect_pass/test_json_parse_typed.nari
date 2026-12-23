@@ -1,0 +1,42 @@
+import { JSON } from "std/serialization"
+
+type JsonItem = {
+    id: int,
+    name: string,
+    score: int,
+    tags: int[],
+    active: bool,
+}
+
+func roundtrip(raw: string) -> int {
+    let p: JsonItem = JSON.parse<JsonItem>(raw).unwrap()
+    if (!p.active) {
+        return -1
+    }
+    return p.id + p.score + p.tags[0] + p.tags[1] + p.tags[2]
+}
+
+let s = "{\"id\":42,\"name\":\"nari\",\"score\":100,\"tags\":[1,2,3],\"active\":true}"
+let total = roundtrip(s)
+if (total != 148) {
+    panic("unexpected total: " + to_string(total))
+}
+
+let inline_obj = JSON.parse<{ a: int, b: string }>("{\"a\":7,\"b\":\"ok\"}").unwrap()
+if (inline_obj.a != 7 || inline_obj.b != "ok") {
+    panic("unexpected inline_obj")
+}
+
+let nums: int[] = JSON.parse<int[]>("[10,20,30]").unwrap()
+if (nums[0] + nums[1] + nums[2] != 60) {
+    panic("unexpected nums sum")
+}
+
+// Verify normal `<` and `>` comparisons still parse cleanly alongside call type args
+let x = 3
+let y = 5
+if (!(x < y && y > x)) {
+    panic("comparison failed")
+}
+
+print("ok")

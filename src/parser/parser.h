@@ -120,6 +120,7 @@ class Parser {
     }
 
     bool skip_type_annotation(size_t &pos) const;
+    bool looks_like_call_type_args() const;
     bool looks_like_function_type() const;
     nari::TypeDeclPtr parse_type_decl();
     std::unique_ptr<nari::TypeAnnotation> parse_type_annotation();

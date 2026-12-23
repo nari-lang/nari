@@ -132,6 +132,32 @@ bool Parser::looks_like_func_keyword_decl() {
     return false;
 }
 
+bool Parser::looks_like_call_type_args() const {
+    size_t pos = idx;
+    if (pos >= toks.size() || toks[pos].kind != TokenKind::TK_LT) {
+        return false;
+    }
+    ++pos; // skip '<'
+    if (pos >= toks.size()) {
+        return false;
+    }
+    while (true) {
+        if (!skip_type_annotation(pos)) {
+            return false;
+        }
+        if (pos < toks.size() && toks[pos].kind == TokenKind::TK_COMMA) {
+            ++pos;
+            continue;
+        }
+        break;
+    }
+    if (pos >= toks.size() || toks[pos].kind != TokenKind::TK_GT) {
+        return false;
+    }
+    ++pos; // skip '>'
+    return pos < toks.size() && toks[pos].kind == TokenKind::TK_LPAREN;
+}
+
 bool Parser::looks_like_foreach_loop() {
     // for ( IDENT in ... )
     // for ( IDENT , IDENT in ... )

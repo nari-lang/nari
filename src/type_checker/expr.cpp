@@ -517,6 +517,9 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
 
         case ExprKind::Call: {
             const auto *call = static_cast<const CallExpr *>(expr);
+            if (!call->type_args.empty() && !(call->callee && call->callee->kind == ExprKind::Member)) {
+                report_node("Explicit type arguments are currently only supported on JSON.parse<T>(s)", call);
+            }
             if (call->callee && call->callee->kind == ExprKind::Ident) {
                 const auto *id = static_cast<const IdentExpr *>(call->callee.get());
                 // Direct named function call
@@ -642,6 +645,20 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                         result = TypeAnnotation::make_named("any");
                     } else {
                         result = TypeAnnotation::make_named("any");
+                    }
+                }
+                if (!call->type_args.empty()) {
+                    const bool is_json_parse = (mem->member == "parse" && mem->object &&
+                                                mem->object->kind == ExprKind::Ident &&
+                                                static_cast<const IdentExpr *>(mem->object.get())->name == "JSON");
+                    if (is_json_parse && call->type_args.size() == 1) {
+                        auto resolved_target = resolve_type(call->type_args[0].get());
+                        auto res_ty = TypeAnnotation::make_named("Result");
+                        res_ty->generic_args.push_back(resolved_target ? resolved_target->clone() : call->type_args[0]->clone());
+                        res_ty->generic_args.push_back(TypeAnnotation::make_named("Error"));
+                        result = std::move(res_ty);
+                    } else {
+                        report_node("Method '" + mem->member + "' does not accept explicit type arguments", call);
                     }
                 }
                 if ((mem->optional || call->optional) && result && !has_null_type(result.get())) {
