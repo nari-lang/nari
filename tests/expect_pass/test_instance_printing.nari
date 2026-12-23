@@ -1,0 +1,21 @@
+// Class instances print their fields, like plain objects do.
+import { assert } from "../lib/assert.nari";
+
+class Point {
+    x: number = 1;
+    y: number = 2;
+}
+let p = new Point();
+assert(to_string(p) == "<Point instance {x: 1, y: 2}>", "instance fields not printed: " + p);
+
+class Node {
+    next: Node = null;
+}
+let n = new Node();
+n.next = n;
+assert(to_string(n) == "<Node instance {next: [Circular]}>", "cycle not handled: " + n);
+
+class Empty {}
+assert(to_string(new Empty()) == "<Empty instance>", "empty instance format changed");
+
+print("test_instance_printing: PASS");

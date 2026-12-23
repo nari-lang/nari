@@ -559,7 +559,7 @@ inline std::string Value::to_string(bool in_container_context) const {
         auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), get_float());
         return ec == std::errc() ? std::string(buf, p) : std::to_string(get_float());
     }
-    // `seen` tracks the ancestor container chain to prevent recursing until the C stack overflows.
+    // `seen` tracks the ancestor container chain to prevent recursing.
     std::vector<const void *> seen;
     return to_string_impl(in_container_context, seen);
 }
@@ -584,67 +584,67 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         return in_container_context ? (std::string("\"") + s + "\"") : s;
     }
     if (is_array()) {
-        const void *p = heap_ptr();
-        for (const void *q : seen) {
-            if (q == p) {
+        const void *container_ptr = heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
                 return "[Circular]";
             }
         }
         if (seen.size() >= kMaxDepth) {
             return "...";
         }
-        seen.push_back(p);
-        std::string r = "[";
+        seen.push_back(container_ptr);
+        std::string out = "[";
         const auto &a = get_array();
         for (size_t i = 0; i < a.size(); i++) {
             if (i) {
-                r += ", ";
+                out += ", ";
             }
-            r += a[i].to_string_impl(true, seen);
+            out += a[i].to_string_impl(true, seen);
         }
-        r += "]";
+        out += "]";
         seen.pop_back();
-        return r;
+        return out;
     }
     if (is_bytes()) {
-        std::string r = "bytes([";
+        std::string out = "bytes([";
         const auto &b = get_bytes();
         for (size_t i = 0; i < b.size(); i++) {
             if (i) {
-                r += ", ";
+                out += ", ";
             }
-            r += std::to_string(static_cast<unsigned>(b[i]));
+            out += std::to_string(static_cast<unsigned>(b[i]));
         }
-        r += "])";
-        return r;
+        out += "])";
+        return out;
     }
     if (is_object()) {
-        const void *p = heap_ptr();
-        for (const void *q : seen) {
-            if (q == p) {
+        const void *container_ptr = heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
                 return "[Circular]";
             }
         }
         if (seen.size() >= kMaxDepth) {
             return "...";
         }
-        seen.push_back(p);
-        std::string r = "{";
+        seen.push_back(container_ptr);
+        std::string out = "{";
         const auto *o = get_obj_ptr();
         bool first = true;
         if (o) {
             for (const auto &k : o->get_keys()) {
                 const Value *v = o->get_field(k);
                 if (!first) {
-                    r += ", ";
+                    out += ", ";
                 }
                 first = false;
-                r += k + ": " + (v ? v->to_string_impl(true, seen) : Value::none().to_string_impl(true, seen));
+                out += k + ": " + (v ? v->to_string_impl(true, seen) : Value::none().to_string_impl(true, seen));
             }
         }
-        r += "}";
+        out += "}";
         seen.pop_back();
-        return r;
+        return out;
     }
     if (is_function()) {
         return "<function " + get_function().name + ">";
@@ -653,17 +653,42 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         return "<handle>";
     }
     if (is_class_instance()) {
+        // Fields print like object fields. seen/depth stop cycles.
         auto *ci = get_class_instance();
-        return ci ? ("<" + ci->class_name + " instance>") : "<instance>";
+        if (!ci) {
+            return "<instance>";
+        }
+        const void *container_ptr = heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
+                return "[Circular]";
+            }
+        }
+        if (seen.size() >= kMaxDepth) {
+            return "...";
+        }
+        seen.push_back(container_ptr);
+        std::string out = "<" + ci->class_name + " instance";
+        bool first = true;
+        if (ci->layout) {
+            for (size_t i = 0; i < ci->layout->names.size() && i < ci->field_values.size(); i++) {
+                out += first ? " {" : ", ";
+                first = false;
+                out += ci->layout->names[i] + ": " + ci->field_values[i].to_string_impl(true, seen);
+            }
+        }
+        out += first ? ">" : "}>";
+        seen.pop_back();
+        return out;
     }
     if (is_regex()) {
-        const auto *re = get_regex();
-        return re ? ("/" + re->pattern + "/" + re->flags) : "/(?:)/";
+        const auto *regex = get_regex();
+        return regex ? ("/" + regex->pattern + "/" + regex->flags) : "/(?:)/";
     }
     if (is_delegate()) {
-        const void *p = heap_ptr();
-        for (const void *q : seen) {
-            if (q == p) {
+        const void *container_ptr = heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
                 return "[Circular]";
             }
         }
@@ -674,10 +699,10 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         if (!d) {
             return "<delegate>";
         }
-        seen.push_back(p);
-        std::string r = "<delegate " + d->target.to_string_impl(true, seen) + ">";
+        seen.push_back(container_ptr);
+        std::string out = "<delegate " + d->target.to_string_impl(true, seen) + ">";
         seen.pop_back();
-        return r;
+        return out;
     }
     return "<unknown>";
 }
