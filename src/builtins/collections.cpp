@@ -40,8 +40,7 @@ Value ScriptRuntime::builtin_toNumber(Value *argvals, size_t argc, const nari::C
                 ++first;
             }
             int64_t integer = 0;
-            auto [ptr, ec] = std::from_chars(first, last, integer);
-            if (ec == std::errc() && ptr == last) {
+            if (nari_small_num::parse_i64(first, last, integer)) {
                 return Value::make_int_checked(integer);
             }
 

@@ -558,9 +558,9 @@ inline bool is_truthy(const Value &v) {
 }
 inline std::string Value::to_string(bool in_container_context) const {
     if (is_int()) {
-        char buf[32];
-        auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), get_int());
-        return ec == std::errc() ? std::string(buf, p) : std::to_string(get_int());
+        char buf[24];
+        char *p = nari_small_num::format_i64(buf, get_int());
+        return std::string(buf, p);
     }
     if (is_string()) {
         const auto &s = get_string();
@@ -587,7 +587,9 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         return "<null>";
     }
     if (is_int()) {
-        return std::to_string(get_int());
+        char buf[24];
+        char *p = nari_small_num::format_i64(buf, get_int());
+        return std::string(buf, p);
     }
     if (is_float()) {
         char buf[64];

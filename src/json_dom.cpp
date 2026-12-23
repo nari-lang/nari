@@ -143,15 +143,13 @@ struct JsonParser {
         if (!is_float) {
             if (negative) {
                 int64_t value;
-                const auto result = std::from_chars(start, p, value);
-                if (result.ec == std::errc()) {
+                if (nari_small_num::parse_i64(start, p, value)) {
                     out = JsonValue(value);
                     return true;
                 }
             } else {
                 uint64_t value;
-                const auto result = std::from_chars(start, p, value);
-                if (result.ec == std::errc()) {
+                if (nari_small_num::parse_u64(start, p, value)) {
                     out = value <= uint64_t(INT64_MAX) ? JsonValue(static_cast<int64_t>(value)) : JsonValue(value);
                     return true;
                 }
@@ -379,14 +377,14 @@ void dump_into(const JsonValue &val, std::string &out, int indent, int depth) {
             return;
         case JsonValue::Type::Int: {
             char buf[24];
-            auto res = std::to_chars(buf, buf + sizeof(buf), val.tp_int);
-            out.append(buf, res.ptr - buf);
+            char *end = nari_small_num::format_i64(buf, val.tp_int);
+            out.append(buf, end - buf);
             return;
         }
         case JsonValue::Type::UInt: {
             char buf[24];
-            auto res = std::to_chars(buf, buf + sizeof(buf), val.tp_uint);
-            out.append(buf, res.ptr - buf);
+            char *end = nari_small_num::format_u64(buf, val.tp_uint);
+            out.append(buf, end - buf);
             return;
         }
         case JsonValue::Type::Float:

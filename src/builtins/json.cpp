@@ -4,6 +4,11 @@
 #include "json_dom.h"
 
 #include <charconv>
+#if defined(NARI_AOT_NO_INTERPRETER) && defined(__clang__)
+#define NARI_AOT_MINIMIZE __attribute__((minsize))
+#else
+#define NARI_AOT_MINIMIZE
+#endif
 #if defined(__SSE2__) || defined(__AVX2__)
 #include <immintrin.h>
 #endif
@@ -185,7 +190,7 @@ static bool json_enter(std::vector<const void *> &seen, const void *p) {
 
 // Nari Value -> JsonValue DOM (used for indented stringify). On cyclic or
 // too-deeply-nested input, sets ok=false and leaves `out` partial.
-static bool value_to_jdom(const Value &v, JsonValue &out, std::vector<const void *> &seen, bool &ok) {
+NARI_AOT_MINIMIZE static bool value_to_jdom(const Value &v, JsonValue &out, std::vector<const void *> &seen, bool &ok) {
     if (v.is_none()) {
         out = JsonValue();
         return true;
@@ -1255,8 +1260,7 @@ struct JsonOutBuf {
 
     __attribute__((noinline, cold)) void put_int_slow(int64_t v) {
         ensure(24);
-        auto res = std::to_chars(cur, cur + 24, v);
-        cur = res.ptr;
+        cur = nari_small_num::format_i64(cur, v);
     }
 
     NARI_ALWAYS_INLINE void put_int(int64_t v) {
@@ -1417,7 +1421,7 @@ __attribute__((noinline, cold)) static void json_init_shape_keys(const ObjectSha
     }
 }
 
-__attribute__((noinline, cold)) static bool json_serialize_dict_object(const ObjectObj *o, JsonOutBuf &out, JsonSeenStack &seen) {
+__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_dict_object(const ObjectObj *o, JsonOutBuf &out, JsonSeenStack &seen) {
     bool first = true;
     for (const auto &name : o->get_keys()) {
         if (const Value *val = o->get_field(name)) {
@@ -1435,7 +1439,7 @@ __attribute__((noinline, cold)) static bool json_serialize_dict_object(const Obj
     return true;
 }
 
-__attribute__((noinline, cold)) static bool json_serialize_class_instance(const ClassInstance *ci, JsonOutBuf &out, JsonSeenStack &seen) {
+__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_class_instance(const ClassInstance *ci, JsonOutBuf &out, JsonSeenStack &seen) {
     if (!seen.enter(ci)) {
         return false;
     }
@@ -1457,7 +1461,7 @@ __attribute__((noinline, cold)) static bool json_serialize_class_instance(const 
     return true;
 }
 
-__attribute__((noinline, cold)) static void json_serialize_bytes(const BytesObj *bo, JsonOutBuf &out) {
+__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static void json_serialize_bytes(const BytesObj *bo, JsonOutBuf &out) {
     out.put('[');
     const auto &data = bo->v;
     for (size_t i = 0; i < data.size(); i++) {
@@ -1709,8 +1713,7 @@ char *aot_json_buf_put_int(char *cur, int64_t v) {
         }
         return cur;
     }
-    auto res = std::to_chars(cur, cur + 24, v);
-    return res.ptr;
+    return nari_small_num::format_i64(cur, v);
 }
 
 char *aot_json_buf_put_str(char *cur, char *end, uint64_t str_bits) {

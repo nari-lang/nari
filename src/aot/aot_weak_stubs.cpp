@@ -34,82 +34,26 @@ static Value aot_disabled_stub(const char *subsystem, const nari::CallExpr *call
     return runtime_fatal(std::string(subsystem) + " support was not linked into this AOT binary", call);
 }
 
-NARI_AOT_WEAK Value ScriptRuntime::builtin_http_fetch(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("HTTP", call);
-}
+#define AOT_WEAK_BUILTIN(subsystem, method) \
+    NARI_AOT_WEAK Value ScriptRuntime::method(Value *, size_t, const CallExpr *call) { \
+        return aot_disabled_stub(subsystem, call); \
+    }
+#define AOT_WEAK_HTTP(bname, method) AOT_WEAK_BUILTIN("HTTP", method)
+#define AOT_WEAK_REGEX(bname, method) AOT_WEAK_BUILTIN("Regex", method)
+#define AOT_WEAK_ARCHIVE(bname, method) AOT_WEAK_BUILTIN("Archive", method)
+#define AOT_WEAK_HASH(bname, method) AOT_WEAK_BUILTIN("Hash", method)
+#define AOT_WEAK_FFI(bname, method) AOT_WEAK_BUILTIN("FFI", method)
 
-NARI_AOT_WEAK Value ScriptRuntime::builtin_regex_new(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Regex", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_regex_test(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Regex", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_regex_exec(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Regex", call);
-}
+INTERNAL_BUILTIN_HTTP_LIST(AOT_WEAK_HTTP)
+regex_methods(AOT_WEAK_REGEX)
+INTERNAL_BUILTIN_REGEX_LIST(AOT_WEAK_REGEX)
+INTERNAL_BUILTIN_ARCHIVE_LIST(AOT_WEAK_ARCHIVE)
+INTERNAL_BUILTIN_HASH_LIST(AOT_WEAK_HASH)
+INTERNAL_BUILTIN_FFI_LIST(AOT_WEAK_FFI)
 
-NARI_AOT_WEAK Value ScriptRuntime::builtin_archive_list(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Archive", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_archive_extract(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Archive", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_archive_create(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Archive", call);
-}
-
-NARI_AOT_WEAK Value ScriptRuntime::builtin_hash_sha1(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Hash", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_hash_sha256(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Hash", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_hash_sha256_file(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("Hash", call);
-}
-
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_load_library(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_get_symbol(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_call(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_membersof(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_alloc(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_alloc_struct(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_managed_struct(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_read_struct(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_write_struct(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_sizeof(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_utf16(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_utf16_read(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_free(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_create_callback(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
-NARI_AOT_WEAK Value ScriptRuntime::builtin_ffi_free_callback(Value *, size_t, const nari::CallExpr *call) {
-    return aot_disabled_stub("FFI", call);
-}
+#undef AOT_WEAK_FFI
+#undef AOT_WEAK_HASH
+#undef AOT_WEAK_ARCHIVE
+#undef AOT_WEAK_REGEX
+#undef AOT_WEAK_HTTP
+#undef AOT_WEAK_BUILTIN

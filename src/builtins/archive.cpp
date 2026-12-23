@@ -38,7 +38,9 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#ifndef NARI_AOT_NO_LIBCXX
 #include <filesystem>
+#endif
 #include <optional>
 #include <string>
 #include <string_view>
@@ -47,6 +49,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
 
 #if !defined(_WIN32) && !defined(NARI_MCU) && !defined(__EMSCRIPTEN__)
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -56,7 +59,241 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
 typedef unsigned short mode_t;
 #endif
 
+#ifdef NARI_AOT_NO_LIBCXX
+// Minimal POSIX-only path/filesystem surface used by the AOT archive support.
+// This keeps pure AOT binaries free of libc++'s std::filesystem implementation.
+namespace stdfs {
+
+class path {
+  public:
+    path() = default;
+    path(const char *v) : value_(v ? v : "") {}
+    path(const std::string &v) : value_(v) {}
+    path(std::string &&v) : value_(std::move(v)) {}
+
+    const std::string &string() const { return value_; }
+    const std::string &generic_string() const { return value_; }
+    const char *c_str() const { return value_.c_str(); }
+    bool empty() const { return value_.empty(); }
+    bool is_absolute() const { return !value_.empty() && value_[0] == '/'; }
+
+    path filename() const {
+        if (value_.empty() || value_ == "/") return path();
+        size_t end = value_.size();
+        while (end > 0 && value_[end - 1] == '/') --end;
+        if (end == 0) return path();
+        size_t slash = value_.rfind('/', end - 1);
+        size_t begin = slash == std::string::npos ? 0 : slash + 1;
+        return path(value_.substr(begin, end - begin));
+    }
+
+    path parent_path() const {
+        if (value_.empty()) return path();
+        size_t end = value_.size();
+        while (end > 1 && value_[end - 1] == '/') --end;
+        size_t slash = value_.rfind('/', end - 1);
+        if (slash == std::string::npos) return path();
+        if (slash == 0) return path("/");
+        return path(value_.substr(0, slash));
+    }
+
+    bool has_parent_path() const { return value_.find('/') != std::string::npos && value_ != "/"; }
+
+    path lexically_normal() const;
+
+  private:
+    std::string value_;
+};
+
+inline path operator/(const path &lhs, const path &rhs) {
+    if (rhs.is_absolute()) return rhs;
+    if (lhs.empty() || lhs.string() == ".") return rhs.lexically_normal();
+    if (lhs.string().back() == '/') return path(lhs.string() + rhs.string()).lexically_normal();
+    return path(lhs.string() + "/" + rhs.string()).lexically_normal();
+}
+
+inline bool operator==(const path &lhs, const path &rhs) {
+    return lhs.generic_string() == rhs.generic_string();
+}
+
+enum class perm_options { replace, add, remove };
+using perms = unsigned;
+
+struct file_status {
+    mode_t mode = 0;
+    bool present = false;
+};
+
+struct PathComponents {
+    std::vector<std::string> parts;
+};
+
+inline std::vector<std::string> split_components(const std::string &raw) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < raw.size()) {
+        while (i < raw.size() && raw[i] == '/') ++i;
+        if (i >= raw.size()) break;
+        size_t begin = i;
+        while (i < raw.size() && raw[i] != '/') ++i;
+        out.emplace_back(raw.substr(begin, i - begin));
+    }
+    return out;
+}
+
+inline std::string normalize_string(const std::string &raw) {
+    if (raw.empty()) return {};
+    bool absolute = raw[0] == '/';
+    std::vector<std::string> parts;
+    for (std::string &part : split_components(raw)) {
+        if (part == ".") continue;
+        if (part == "..") {
+            if (!parts.empty() && parts.back() != "..") parts.pop_back();
+            else if (!absolute) parts.push_back(part);
+            continue;
+        }
+        parts.push_back(std::move(part));
+    }
+    std::string out = absolute ? "/" : "";
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i) out += '/';
+        out += parts[i];
+    }
+    if (out.empty()) out = ".";
+    return out;
+}
+
+inline path path::lexically_normal() const {
+    return path(normalize_string(value_));
+}
+
+inline void create_directories(const path &p, std::error_code &ec) {
+    nari::fs::create_directories(nari::fs::Path(p.generic_string()), ec);
+}
+
+inline path canonical(const path &p, std::error_code &ec) {
+    char resolved[PATH_MAX];
+    if (::realpath(p.c_str(), resolved)) {
+        ec.clear();
+        return path(resolved);
+    }
+    ec = std::error_code(errno, std::generic_category());
+    return path();
+}
+
+inline path weakly_canonical(const path &p, std::error_code &ec) {
+    char resolved[PATH_MAX];
+    if (::realpath(p.c_str(), resolved)) {
+        ec.clear();
+        return path(resolved);
+    }
+    int err = errno;
+    if (err == ENOENT || err == ENOTDIR) {
+        ec.clear();
+        nari::fs::Path abs = nari::fs::absolute(nari::fs::Path(p.generic_string()));
+        return path(abs.generic_string());
+    }
+    ec = std::error_code(err, std::generic_category());
+    return path();
+}
+
+inline path relative(const path &p, const path &base, std::error_code &ec) {
+    ec.clear();
+    path ap = weakly_canonical(p, ec);
+    if (ec) return path();
+    path ab = weakly_canonical(base, ec);
+    if (ec) return path();
+    std::vector<std::string> a = split_components(ap.generic_string());
+    std::vector<std::string> b = split_components(ab.generic_string());
+    size_t common = 0;
+    while (common < a.size() && common < b.size() && a[common] == b[common]) ++common;
+    std::string out;
+    for (size_t i = common; i < b.size(); ++i) {
+        if (!out.empty()) out += '/';
+        out += "..";
+    }
+    for (size_t i = common; i < a.size(); ++i) {
+        if (!out.empty()) out += '/';
+        out += a[i];
+    }
+    return path(out);
+}
+
+inline file_status symlink_status(const path &p, std::error_code &ec) {
+    struct stat st {};
+    if (::lstat(p.c_str(), &st) == 0) {
+        ec.clear();
+        return file_status{st.st_mode, true};
+    }
+    ec = std::error_code(errno, std::generic_category());
+    return file_status{};
+}
+
+inline bool is_directory(const file_status &st) { return st.present && S_ISDIR(st.mode); }
+inline bool is_symlink(const file_status &st) { return st.present && S_ISLNK(st.mode); }
+inline bool is_regular_file(const file_status &st) { return st.present && S_ISREG(st.mode); }
+
+inline bool is_regular_file(const path &p, std::error_code &ec) {
+    file_status st = symlink_status(p, ec);
+    if (ec) return false;
+    struct stat st2 {};
+    if (::stat(p.c_str(), &st2) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) { ec.clear(); return false; }
+        ec = std::error_code(errno, std::generic_category());
+        return false;
+    }
+    return S_ISREG(st2.st_mode);
+}
+
+inline path read_symlink(const path &p, std::error_code &ec) {
+    char buf[PATH_MAX];
+    ssize_t n = ::readlink(p.c_str(), buf, sizeof(buf) - 1);
+    if (n < 0) {
+        ec = std::error_code(errno, std::generic_category());
+        return path();
+    }
+    buf[n] = ' ';
+    ec.clear();
+    return path(std::string(buf, static_cast<size_t>(n)));
+}
+
+inline uintmax_t file_size(const path &p, std::error_code &ec) {
+    struct stat st {};
+    if (::stat(p.c_str(), &st) != 0) {
+        ec = std::error_code(errno, std::generic_category());
+        return 0;
+    }
+    ec.clear();
+    return static_cast<uintmax_t>(st.st_size);
+}
+
+inline bool remove(const path &p, std::error_code &ec) {
+    if (::remove(p.c_str()) == 0) { ec.clear(); return true; }
+    int err = errno;
+    if (err == ENOENT || err == ENOTDIR) { ec.clear(); return false; }
+    ec = std::error_code(err, std::generic_category());
+    return false;
+}
+
+inline void permissions(const path &p, perms mode, perm_options, std::error_code &ec) {
+    if (::chmod(p.c_str(), static_cast<mode_t>(mode)) == 0) ec.clear();
+    else ec = std::error_code(errno, std::generic_category());
+}
+
+inline void create_hard_link(const path &from, const path &to, std::error_code &ec) {
+    if (::link(from.c_str(), to.c_str()) == 0) ec.clear();
+    else ec = std::error_code(errno, std::generic_category());
+}
+
+inline void create_symlink(const path &target, const path &link, std::error_code &ec) {
+    if (::symlink(target.c_str(), link.c_str()) == 0) ec.clear();
+    else ec = std::error_code(errno, std::generic_category());
+}
+
+} // namespace stdfs
+#else
 namespace stdfs = std::filesystem;
+#endif
 
 namespace {
 
@@ -289,8 +526,15 @@ int open_archive_dir(int root_fd, const stdfs::path &relative, bool create) {
     if (current < 0) {
         return -1;
     }
+#ifdef NARI_AOT_NO_LIBCXX
+    std::vector<std::string> parts = stdfs::split_components(relative.generic_string());
+#else
+    std::vector<std::string> parts;
     for (const auto &component : relative) {
-        std::string name = component.string();
+        parts.push_back(component.string());
+    }
+#endif
+    for (const std::string &name : parts) {
         if (name.empty() || name == ".") {
             continue;
         }
