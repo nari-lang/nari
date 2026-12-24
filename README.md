@@ -6,7 +6,11 @@
 
 ---
 
-Nari is a dynamically typed scripting language designed for rapid development with support for asynchronous programming, first-class functions, and seamless C interoperability through its foreign function interface. The language combines modern features with a straightforward syntax, making it suitable for both quick scripts and more complex applications.
+Nari is a dynamically typed scripting language designed for rapid development with support for asynchronous programming, first-class functions, and easy C interop through FFI. Nari is highly specialized and is most suitable for rapid prototyping.
+
+> [!NOTE]
+> Nari is in beta!
+> Expect bugs, and expect features to be reworked or removed while I work to get it to 1.0.
 
 <div align="center">
   <img src="https://img.shields.io/github/commit-activity/w/nari-lang/nari?style=flat" />
@@ -19,7 +23,7 @@ Nari is a dynamically typed scripting language designed for rapid development wi
 
 ### Linux and macOS
 
-The recommended way to install Nari is through [nariup](https://github.com/nari-lang/nariup), the toolchain manager for Nari.
+The easiest way to install Nari is through [nariup](https://github.com/nari-lang/nariup), the toolchain manager for Nari.
 ```bash
 curl -fsSL https://nari-lang.org/install-nariup.sh | sh
 nariup # opens the menu
@@ -52,8 +56,8 @@ nari script.naric
 
 ## Editor Support
 
-See [EDITOR_SUPPORT.md](EDITOR_SUPPORT.md) for information on the VS Code extension, `nari-lsp`, debugging, syntax highlighting, and editor integration.
-For GDB source and bytecode breakpoints, see [docs/gdb-debugging.md](docs/gdb-debugging.md).
+See [EDITOR_SUPPORT.md](EDITOR_SUPPORT.md) for information on the VSCode extension, `nari-lsp`, debugging, syntax highlighting, and other editor integration.
+For GDB breakpoints, see [docs/gdb-debugging.md](docs/gdb-debugging.md).
 
 ## Documentation
 
@@ -223,20 +227,6 @@ Nari is implemented in C++20 and includes:
 * Class system with inheritance and encapsulation (see [Classes](docs/18-classes.md))
 * Integration with libffi for dynamic C function calls
 * Embedded standard library compiled into the interpreter binary
-
-## Project Structure
-
-* `src/`: Core interpreter, runtime, bytecode VM/compiler, debugger, DAP server, JIT, GC, and builtins
-* `src/stdlib/`: Standard library implemented in Nari and embedded into normal builds
-* `docs/`: Language documentation
-* `examples/`: Example programs
-* `tests/`: Passing, expected-failing, dependency, and robustness tests
-* `lsp/`: C++ language server plus the VS Code extension under `lsp/extension/`
-* (separate repositories) `npkg`: the package-manager CLI used with `nari.toml` projects, see [Package Management](docs/19-package-management.md); `nariup`: the toolchain installer
-* `tools/`: Build and code-generation utilities
-* `toolchain/`: Meson cross/native toolchain files
-* `thirdparty/`: Vendored or manually managed third-party sources; most normal dependencies are installed through Conan
-* `workspace/`: Local experiments and scratch files; this directory is gitignored
 
 ## License
 
