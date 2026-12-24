@@ -25,9 +25,6 @@ void set_runtime_trace_level(TraceLevel level) {
     g_trace_level = static_cast<int>(level);
     g_trace_enabled = (g_trace_level > 0);
 }
-TraceLevel get_runtime_trace_level() {
-    return static_cast<TraceLevel>(g_trace_level);
-}
 void runtime_log(TraceLevel level, const std::string &msg) {
     if (g_trace_enabled && static_cast<int>(level) <= g_trace_level) {
         fprintf(stderr, "%s\n", msg.c_str());
@@ -175,26 +172,6 @@ static NARI_ALWAYS_INLINE Value delegate_trap_ptr(DelegateData *d, TrapId which)
     // dict-mode or pending-lazy handler: full id lookup
     const Value *t = h->get_field_by_id(trap_field_id(which));
     return (t && t->is_function()) ? *t : Value::none();
-}
-
-// Invoke a resolved trap function with a fixed-arity argument list
-Value ScriptRuntime::invoke_trap(const Value &trap, const Value &a, const Value &b) {
-    GcTempRoot temp_root(*this);
-    temp_root.add(&trap);
-    Value args[2] = { a, b };
-    temp_root.add(&args[0]);
-    temp_root.add(&args[1]);
-    return call_function_value(trap, args, 2);
-}
-
-Value ScriptRuntime::invoke_trap(const Value &trap, const Value &a, const Value &b, const Value &c) {
-    GcTempRoot temp_root(*this);
-    temp_root.add(&trap);
-    Value args[3] = { a, b, c };
-    temp_root.add(&args[0]);
-    temp_root.add(&args[1]);
-    temp_root.add(&args[2]);
-    return call_function_value(trap, args, 3);
 }
 
 Value ScriptRuntime::delegate_get(const Value &del, const Value &key) {
@@ -422,14 +399,6 @@ std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
             }
         }
     }
-    for (const std::map<std::string, Value> *m : gc_extra_map_roots) {
-        if (m) {
-            for (const auto &[key, value] : *m) {
-                roots.push_back(&value);
-            }
-        }
-    }
-
     for (const auto &[key, vals] : gc_async_roots) {
         for (const Value &v : vals) {
             roots.push_back(&v);

@@ -15,7 +15,6 @@ class IOThreadPool {
     void submit(IOOperationPtr op);
     bool is_stopped() const;
     bool has_completed();
-    bool has_pending();
     IOOperationPtr pop_completed();
 
     IOThreadPool(const IOThreadPool &) = delete;

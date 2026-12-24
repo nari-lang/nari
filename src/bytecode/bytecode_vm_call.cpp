@@ -376,18 +376,6 @@ void VM::runtime_panic(Value error) {
     dispatch_throw(std::move(error));
 }
 
-void VM::poll_io() {
-    runtime->process_completed_io();
-}
-
-void VM::tick_event_loop() {
-    if (!runtime || has_error) {
-        return;
-    }
-    runtime->process_completed_io();
-    runtime->fire_due_intervals();
-}
-
 void VM::register_chunk_functions(size_t from) {
     if (from == 0) {
         runtime->build_variant_descriptors();

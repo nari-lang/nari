@@ -1368,13 +1368,6 @@ Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISig
     return Value::none();
 }
 
-std::shared_ptr<nari::FFILibrary> nari::FFIRegistry::get_library(const std::string &path) {
-    auto it = libraries.find(path);
-    if (it != libraries.end()) {
-        return it->second;
-    }
-    return nullptr;
-}
 
 std::shared_ptr<nari::FFILibrary> nari::FFIRegistry::load_library(const std::string &path) {
     auto it = libraries.find(path);
@@ -1922,13 +1915,6 @@ void FFICallbackManager::free_callback(void *code_ptr) {
     }
 }
 
-FFICallback *FFICallbackManager::get_callback(void *code_ptr) {
-    auto it = callbacks.find(code_ptr);
-    if (it != callbacks.end()) {
-        return it->second.get();
-    }
-    return nullptr;
-}
 
 } // namespace nari
 

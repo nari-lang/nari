@@ -9,7 +9,6 @@
 #include "module_origin.h"
 
 #include <cctype>
-#include <cstdio>
 #include <fstream>
 #include <sstream>
 
@@ -1758,7 +1757,6 @@ std::vector<ClassInfo> collect_classes() {
             m.col = f.col;
             m.source_file = f.filename.empty() ? cd->filename : f.filename;
             m.is_method = false;
-            m.is_public = (f.visibility == nari::Visibility::Public);
             m.is_static = f.is_static;
             ci.members.push_back(std::move(m));
         }
@@ -1770,8 +1768,10 @@ std::vector<ClassInfo> collect_classes() {
             m.col = meth.col;
             m.source_file = meth.filename.empty() ? cd->filename : meth.filename;
             m.is_method = true;
-            m.is_public = (meth.visibility == nari::Visibility::Public);
             m.is_static = meth.is_static;
+            for (const auto &param : meth.params) {
+                m.parameter_types.push_back(param.type ? param.type->to_string() : "");
+            }
             m.return_type = meth.return_type ? meth.return_type->to_string() : infer_body_return_type(meth.body.get(), {});
             if (!m.return_type.empty() && !meth.return_type && m.detail.find(" -> ") == std::string::npos) {
                 m.detail += " -> " + m.return_type;

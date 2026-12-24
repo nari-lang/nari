@@ -1219,42 +1219,6 @@ func scanDefsForMacroSurvivors(text, wantedMacros, survived) {
     }
 }
 
-func collectMacroNames(text) {
-    let names = {}
-    let lines = text.split("\n")
-    for (line in lines) {
-        let trimmed = line.trim()
-        if (!trimmed.starts_with("#define ")) {
-            continue
-        }
-        let rest = trimmed.substr(8).trim()
-        if (rest == "") {
-            continue
-        }
-
-        let split = -1
-        let i = 0
-        while (i < rest.length()) {
-            if (is_whitespace(rest.char_at(i))) {
-                split = i
-                break
-            }
-            i = i + 1
-        }
-        let name = split < 0 ? rest : rest.substr(0, split)
-        if (name.index_of("(") >= 0) {
-            let paren = name.index_of("(")
-            if (paren > 0) {
-                name = name.substr(0, paren)
-            }
-        }
-        if (name != "") {
-            names[name] = true
-        }
-    }
-    return names
-}
-
 func renderStructMacroLiteral(typeName, innerTokens, structMap, typeNames, valueIdents) {
     if (!structMap.has_key(typeName)) {
         return null

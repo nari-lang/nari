@@ -63,7 +63,6 @@ void jit_substr_to_number(VM *);
 void jit_load_this(VM *);
 void jit_new_instance(VM *, uint32_t, uint32_t);
 void jit_make_array(VM *, uint32_t);
-void jit_make_array_reserved(VM *, uint32_t);
 uint64_t jit_make_array_reserved_raw(uint32_t);
 void jit_array_push(VM *);
 void jit_array_spread(VM *);

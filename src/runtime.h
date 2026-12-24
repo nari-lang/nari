@@ -60,7 +60,6 @@ inline void reset_runtime_error_flag() {
 
 bool runtime_trace_enabled();
 void set_runtime_trace_level(TraceLevel level);
-TraceLevel get_runtime_trace_level();
 void runtime_log(TraceLevel level, const std::string &msg);
 
 } // namespace Runtime
@@ -77,12 +76,10 @@ class ScriptRuntime {
     // temporary GC roots for C++ locals in builtins that hold heap Values across a nested callback
     std::vector<const Value *> gc_extra_value_roots;
     std::vector<const std::vector<Value> *> gc_extra_vec_roots;
-    std::vector<const std::map<std::string, Value> *> gc_extra_map_roots;
     struct GcTempRoot {
         ScriptRuntime &rt;
-        size_t vbase, cbase, mbase;
-        explicit GcTempRoot(ScriptRuntime &r)
-            : rt(r), vbase(r.gc_extra_value_roots.size()), cbase(r.gc_extra_vec_roots.size()), mbase(r.gc_extra_map_roots.size()) {
+        size_t vbase, cbase;
+        explicit GcTempRoot(ScriptRuntime &r) : rt(r), vbase(r.gc_extra_value_roots.size()), cbase(r.gc_extra_vec_roots.size()) {
         }
         void add(const Value *v) {
             rt.gc_extra_value_roots.push_back(v);
@@ -90,18 +87,12 @@ class ScriptRuntime {
         void add_vec(const std::vector<Value> *c) {
             rt.gc_extra_vec_roots.push_back(c);
         }
-        void add_map(const std::map<std::string, Value> *m) {
-            rt.gc_extra_map_roots.push_back(m);
-        }
         ~GcTempRoot() {
             if (rt.gc_extra_value_roots.size() > vbase) {
                 rt.gc_extra_value_roots.erase(rt.gc_extra_value_roots.begin() + vbase, rt.gc_extra_value_roots.end());
             }
             if (NARI_UNLIKELY(rt.gc_extra_vec_roots.size() > cbase)) {
                 rt.gc_extra_vec_roots.erase(rt.gc_extra_vec_roots.begin() + cbase, rt.gc_extra_vec_roots.end());
-            }
-            if (NARI_UNLIKELY(rt.gc_extra_map_roots.size() > mbase)) {
-                rt.gc_extra_map_roots.erase(rt.gc_extra_map_roots.begin() + mbase, rt.gc_extra_map_roots.end());
             }
         }
         GcTempRoot(const GcTempRoot &) = delete;
@@ -284,10 +275,6 @@ class ScriptRuntime {
     Value make_err(const Value &error) {
         return construct_variant("Err", "Result", { error }, true);
     }
-    Value make_none() {
-        return construct_variant("None", "Option", {}, false);
-    }
-
     // Enum variant descriptors, built from Parser enum decls at VM start.
     // Ids are 1-based indices into this table, 0 means "not a variant".
     struct VariantDescriptor {
@@ -343,8 +330,6 @@ class ScriptRuntime {
 
     // Fixed-arity trap invocation
     //  (get/has: {target,key}; set: {target,key,val}; call: {target,argsArr})
-    Value invoke_trap(const Value &trap, const Value &a0, const Value &a1);
-    Value invoke_trap(const Value &trap, const Value &a0, const Value &a1, const Value &a2);
     // default (no-trap) behavior against the wrapped target, also used directly by the trap dispatchers.
     Value delegate_default_get(const Value &target, const Value &key);
     void delegate_default_set(Value &target, const Value &key, const Value &val);
@@ -634,7 +619,7 @@ class ScriptRuntime {
     std::unordered_map<int64_t, IntervalData> active_intervals;
     int64_t next_interval_id = 1;
     // set_timeout ops in flight.
-    // counted separately from io_pool->has_pending() so the end-of-program timer loop waits for timers
+    // counted separately from completed I/O so the end-of-program timer loop waits for timers
     //  without also waiting on a blocking TcpAccept, which would never complete and would hang every server script.
     int64_t pending_timeouts = 0;
 
@@ -678,7 +663,7 @@ class ScriptRuntime {
 #endif
 
     // Is there timer work still owed to the script? Deliberately narrower than
-    // io_pool->has_pending(): see pending_timeouts above.
+    // see pending_timeouts above.
     bool has_pending_timers() const {
         return pending_timeouts > 0 || !active_intervals.empty();
     }

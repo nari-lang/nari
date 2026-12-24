@@ -4,7 +4,6 @@
 // (Split from lsp/lsp_server.cpp.)
 
 #include "lsp_analysis.h"
-#include "lsp_symbols.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -30,7 +29,6 @@ class NariLspServer {
     void run();
 
   private:
-    bool shutdown = false;
     bool exit = false;
     std::unordered_map<std::string, DocState> docs;
     // Protects docs: request handlers take shared_lock; parse thread takes
@@ -48,7 +46,6 @@ class NariLspServer {
     // Keys are "regex", "string", "array", "number", "bool", etc.
     std::map<std::string, std::map<std::string, SymInfo>> method_type_syms_;
     std::string builtin_decls_uri_;
-    std::string stdlib_decls_uri_;
     // Background parse queue: latest document content wins per URI.
     struct ParseRequest {
         std::string uri;

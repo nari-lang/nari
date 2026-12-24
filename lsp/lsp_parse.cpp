@@ -459,7 +459,6 @@ void NariLspServer::init_builtins() {
                     }
                     StdExportInfo info;
                     info.module_spec = "std/" + mod_name;
-                    info.export_name = binding.export_name;
                     info.kind = binding.is_function ? CK_Function : Parser::get_registered_class(binding.export_name) ? CK_Class : CK_Module;
                     for (const auto &raw : src_lines) {
                         std::string line = trim_line(raw);
@@ -533,7 +532,6 @@ void NariLspServer::init_builtins() {
         std_export_index_ = std::move(new_std_exports);
         builtin_decls_uri_ = std::move(decls_uri);
         stdlib_member_syms_ = std::move(new_member_syms);
-        stdlib_decls_uri_ = path_to_uri(stdlib_file);
         method_syms_ = std::move(new_method_syms);
         method_type_syms_ = std::move(new_method_type_syms);
     }

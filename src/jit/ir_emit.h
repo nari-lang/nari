@@ -123,10 +123,6 @@ struct FinishCache {
         have_reg = false;
         have_base = false;
     }
-    void reload() {
-        invalidate();
-        (void)get();
-    }
     void merge_slow_path() {
         invalidate();
     }
@@ -208,12 +204,6 @@ struct FinishCache {
     }
     void drop_pend(int n) {
         npend -= n;
-    }
-    int pend_snapshot() const {
-        return npend;
-    }
-    void pend_restore(int n) {
-        npend = n;
     }
     // Materialize every pending push except the top `k`, and guarantee the
     // cached endp register is live. An op that consumes the top k values can

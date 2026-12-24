@@ -4802,7 +4802,6 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             arch::shr(cc, tb, 48);
                             arch::cmp_imm(cc, tb.r32(), Imm(static_cast<int>(tag._int)));
                             arch::jcc(cc, arch::CC::kNE, slow);
-                            arch::Gp dummy_neq = cc.new_gp64("r_fd_neq");
                             Label int_neq_go = cc.new_label();
                             arch::jmp(cc, int_neq_go);
                             cc.bind(check_strs);
@@ -5827,10 +5826,10 @@ static bool emit_leaf_method_body(
                         b_nn = (rb.cval >= 0);
                         b_up = b_nn ? static_cast<uint64_t>(rb.cval) : UINT64_MAX;
                     }
+#if NARI_JIT_ARM64
                     const bool res_nn = a_nn && b_nn;
                     const bool static_safe = res_nn && a_up <= kInt48MaxU && b_up <= kInt48MaxU && (b_up == 0 || a_up <= kInt48MaxU / b_up);
                     const bool no_64_overflow = res_nn && a_up <= 0xFFFFFFFFULL && b_up <= 0xFFFFFFFFULL;
-#if NARI_JIT_ARM64
                     arch::Gp vb;
                     if (!unbox_int(rb, vb, b_nn, b_up)) {
                         return nullptr;

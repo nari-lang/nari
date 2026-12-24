@@ -303,14 +303,6 @@ bool IOThreadPool::has_completed() {
 #endif
     return !impl->completed.empty();
 }
-bool IOThreadPool::has_pending() {
-#ifndef NO_THREADS
-    if (impl->pending != 0) {
-        return true;
-    }
-#endif
-    return has_completed();
-}
 IOOperationPtr IOThreadPool::pop_completed() {
 #ifndef NO_THREADS
     std::lock_guard<std::mutex> lock(impl->completed_mutex);

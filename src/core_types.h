@@ -541,16 +541,10 @@ class OwnedArray {
     const_iterator begin() const noexcept {
         return storage_begin;
     }
-    const_iterator cbegin() const noexcept {
-        return storage_begin;
-    }
     iterator end() noexcept {
         return storage_end;
     }
     const_iterator end() const noexcept {
-        return storage_end;
-    }
-    const_iterator cend() const noexcept {
         return storage_end;
     }
     reverse_iterator rbegin() noexcept {
@@ -1045,7 +1039,6 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     // Header free-list pool (see PooledHeapObject in core_types.cpp).
     // Only the fixed-size header block is recycled
     std::vector<std::string> get_keys() const;
-    void clear_fields();
     Value *get_field(const std::string &name) noexcept;
     const Value *get_field(const std::string &name) const noexcept;
     // Lookup by a pre-interned field id, skipping the per-call intern_field() string hash.

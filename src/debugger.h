@@ -128,10 +128,6 @@ class DebugController {
         return last_stop;
     }
 
-    // wait until the VM stops or exits.
-    // used after `launch` to sync up with the first stopOnEntry / uncaught-throw event
-    bool wait_for_stop_or_exit();
-
     // register a callback fired on every VM-thread stop
     // the DAP server uses this to push a `stopped` event as soon as it's published.
     using StopListener = std::function<void(const StopSnapshot &)>;

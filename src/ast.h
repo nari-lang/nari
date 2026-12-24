@@ -23,10 +23,10 @@ using BlockPtr = std::unique_ptr<BlockStmt>;
 using FunctionPtr = std::unique_ptr<Function>;
 
 struct TypeAnnotation {
-    std::string name; // "number", "string", "bool", etc.
-    std::vector<std::string> generic_params;
-    bool is_array = false;        // type[]
-    size_t fixed_array_count = 0; // type[N], used for inline FFI fields
+    std::string name;                        // "number", "string", "bool", etc.
+    std::vector<std::string> generic_params; // T params, any type
+    bool is_array = false;                   // type[]
+    size_t fixed_array_count = 0;            // type[N], used for inline FFI fields
 
     TypeAnnotation() = default;
 
@@ -88,7 +88,6 @@ struct Param {
     }
 };
 
-// type tags for fast dispatch (avoids dynamic_cast in hot paths)
 enum class ExprKind {
     Ident,
     String,
@@ -149,15 +148,13 @@ struct StringExpr : Expr {
 };
 
 struct NumberExpr : Expr {
-    // Nari integers are NaN-boxed with a 48-bit payload,
-    // so this is the full range an int-typed number can represent.
+    // Nari integers are NaN-boxed with a 48-bit payload, so this is the full range an int-typed number can represent.
     static constexpr int64_t AST_INT48_MIN = -(1LL << 47);
     static constexpr int64_t AST_INT48_MAX = (1LL << 47) - 1;
 
     bool is_float = false;
     // Set when an out-of-int48 integer literal was promoted to float by the constructor below.
-    // `i` still holds the exact original integer in that case,
-    // so a consumer that can make the value fit again
+    // `i` still holds the exact original integer in case it's needed by the consumer
     bool promoted_from_int = false;
     int64_t i = 0;
     double f = 0.0;
@@ -619,14 +616,6 @@ struct ClassDecl : ASTNode {
     explicit ClassDecl(std::string n) : name(std::move(n)) {
     }
 
-    ClassMethod *get_constructor() {
-        for (ClassMethod &method : methods) {
-            if (method.is_constructor) {
-                return &method;
-            }
-        }
-        return nullptr;
-    }
 };
 
 using ClassDeclPtr = std::unique_ptr<ClassDecl>;
@@ -723,14 +712,6 @@ struct Function : ASTNode {
 
     explicit Function(std::string n) : name(std::move(n)) {
     }
-};
-
-struct Program {
-    std::vector<FunctionPtr> functions;
-    std::vector<TypeDeclPtr> types;
-    std::vector<EnumDeclPtr> enums;
-    std::vector<ClassDeclPtr> classes;
-    std::vector<StmtPtr> top_level_stmts;
 };
 
 } // namespace nari

@@ -37,11 +37,6 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     Label done = cc.new_label();
     // Every temporary below is written and consumed within two instructions, so one virtual register per role is enough.
     arch::Gp dc_tmp = cc.new_gp64("dc_tmp");
-    auto jump_if_owned = [&](const arch::Mem &field, const char *) {
-        arch::load(cc, dc_tmp, field);
-        arch::test_zero(cc, dc_tmp);
-        arch::jcc(cc, arch::CC::kNE, slow);
-    };
 
     arch::Gp endp = fc.get();
 

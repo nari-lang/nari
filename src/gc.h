@@ -44,14 +44,8 @@ class GarbageCollector {
     inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
     inline void clear_fast_obj_flag(HeapHeader *p) noexcept;
 
-    // remove from tracking.
-    void untrack(HeapHeader *p);
-
     // mark phase
     void mark_value(const Value &v);
-    void mark_ptr(HeapHeader *p);
-    bool is_marked(HeapHeader *p) const;
-    void clear_marks();
 
     // collection
     size_t sweep();
@@ -61,21 +55,6 @@ class GarbageCollector {
     // statistics
     size_t get_tracked_count() const {
         return tracked_count;
-    }
-    size_t get_allocation_count() const {
-        return allocation_count;
-    }
-    size_t get_total_collections() const {
-        return total_collections;
-    }
-    size_t get_total_collected() const {
-        return total_collected;
-    }
-    size_t get_total_allocated() const {
-        return total_allocated;
-    }
-    size_t get_peak_tracked() const {
-        return peak_tracked;
     }
 
     bool should_collect() const {
@@ -93,9 +72,6 @@ class GarbageCollector {
         collection_threshold = t;
         collection_target = tracked_count + t;
     }
-    size_t get_collection_threshold() const {
-        return collection_threshold;
-    }
 
     void set_enabled(bool e) {
         enabled = e;
@@ -107,9 +83,6 @@ class GarbageCollector {
     void set_memory_limit(size_t limit) {
         memory_limit = limit;
         memory_target = limit;
-    }
-    size_t get_memory_limit() const {
-        return memory_limit;
     }
     size_t get_estimated_memory_usage() const {
         return estimated_memory_usage;

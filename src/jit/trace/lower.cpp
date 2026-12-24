@@ -699,7 +699,6 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     std::vector<AsmVEntry> vstack;
 
     auto vpush_gp = [&](arch::Gp r, TraceType t) { vstack.push_back(AsmVEntry(r, t)); };
-    auto vpush_gp_aux = [&](arch::Gp r, arch::Gp aux, TraceType t) { vstack.push_back(AsmVEntry(r, aux, t)); };
     auto vpush_xmm = [&](arch::Vec r, TraceType t) { vstack.push_back(AsmVEntry(r, t)); };
     auto vpop = [&]() -> AsmVEntry {
         AsmVEntry e = vstack.back();

@@ -93,10 +93,6 @@ void write_lsp_message(const std::string &body) {
 
 #include "lsp_server.h"
 
-#include <cstdio>
-#include <fstream>
-#include <iostream>
-
 NariLspServer::~NariLspServer() {
     // Signal and join the background parse thread cleanly.
     {

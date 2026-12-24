@@ -77,47 +77,6 @@ void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     }
 }
 
-void GarbageCollector::untrack(HeapHeader *p) {
-    if (!p || !p->gc_tracked) {
-        return;
-    }
-    const size_t index = p->gc_index;
-    HeapHeader *last = tracked_objects.back();
-    if (index + 1 != tracked_objects.size()) {
-        tracked_objects[index] = last;
-        tracked_flags[index] = tracked_flags.back();
-        last->gc_index = index;
-    }
-    tracked_objects.pop_back();
-    tracked_flags.pop_back();
-    p->gc_tracked = false;
-    size_t est = p->gc_est;
-    estimated_memory_usage = (estimated_memory_usage >= est) ? estimated_memory_usage - est : 0;
-    tracked_count = tracked_objects.size();
-}
-
-// mark phase
-void GarbageCollector::mark_ptr(HeapHeader *p) {
-    if (!p) {
-        return;
-    }
-    p->gc_marked = true;
-    if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
-        tracked_flags[p->gc_index] |= kGcFlagMarked;
-    }
-}
-
-bool GarbageCollector::is_marked(HeapHeader *p) const {
-    return p && p->gc_marked;
-}
-
-void GarbageCollector::clear_marks() {
-    for (size_t i = 0; i < tracked_objects.size(); i++) {
-        tracked_objects[i]->gc_marked = false;
-        tracked_flags[i] &= static_cast<uint8_t>(~kGcFlagMarked);
-    }
-}
-
 // iterative mark: an explicit worklist keeps C-stack usage independent of data shape
 void GarbageCollector::mark_value(const Value &root) {
     auto push = [this](const Value &v) {
@@ -263,15 +222,6 @@ size_t GarbageCollector::sweep() {
         return 0;
     }
 
-    static const size_t kGcPrefetch = []() -> size_t {
-        if (const char *e = getenv("NARI_GC_PREFETCH")) {
-            long v = strtol(e, nullptr, 10);
-            if (v >= 0 && v < 4096) {
-                return static_cast<size_t>(v);
-            }
-        }
-        return 16;
-    }();
     // Single-pass forward sweep using the compact parallel `tracked_flags` array:
     // dead inline-only ObjectObjs are reclaimed without dereferencing their heap
     // cache lines at all, avoiding L3/DRAM misses on bulk short-lived objects.

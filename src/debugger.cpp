@@ -248,11 +248,5 @@ void DebugController::notify_exited(int code) {
     }
 }
 
-bool DebugController::wait_for_stop_or_exit() {
-    std::unique_lock<std::mutex> lock(this->mtx);
-    stopped_cv.wait(lock, [&] { return stopped || exited; });
-    return stopped;
-}
-
 } // namespace dbg
 } // namespace nari

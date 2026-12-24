@@ -29,11 +29,8 @@ class MethodJITBase {
 
     virtual ~MethodJITBase() = default;
     virtual CompiledFunc compile_chunk(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx) = 0;
-    virtual bool is_compiled(uint32_t chunk_idx) const = 0;
-    virtual CompiledFunc get_compiled(uint32_t chunk_idx) const = 0;
-    virtual CompiledFunc get_compiled_fast(uint32_t idx) const = 0;
 
-    // Non-virtual form of get_compiled_fast for the per-call dispatch path.
+    // Fast lookup for the per-call dispatch path.
     CompiledFunc compiled_at(uint32_t idx) const {
         return idx < fn_table_size_ ? fn_table_[idx].load(std::memory_order_acquire) : nullptr;
     }
@@ -69,9 +66,6 @@ class AsmJITMethodCompiler : public MethodJITBase {
 
     CompiledFunc compile_chunk(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx) override;
     CompiledFunc compile_with_context(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, nari::bytecode::VM *vm, bool captures_ok);
-    bool is_compiled(uint32_t chunk_idx) const override;
-    CompiledFunc get_compiled(uint32_t chunk_idx) const override;
-    CompiledFunc get_compiled_fast(uint32_t idx) const override;
 
   private:
     nari::bytecode::VM *compile_vm_ = nullptr;

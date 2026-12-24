@@ -126,25 +126,6 @@ struct CC {
 
 // Map Nari comparison opcode to condition code.
 // op must be one of: OP_LT, OP_LE, OP_GT, OP_GE, OP_EQ, OP_NE
-inline CC::Cond opcode_to_cc(uint8_t op) {
-    using OpCode = nari::bytecode::OpCode;
-    switch (static_cast<OpCode>(op)) {
-        case OpCode::OP_EQ:
-            return CC::kEQ;
-        case OpCode::OP_NE:
-            return CC::kNE;
-        case OpCode::OP_LT:
-            return CC::kLT;
-        case OpCode::OP_LE:
-            return CC::kLE;
-        case OpCode::OP_GT:
-            return CC::kGT;
-        case OpCode::OP_GE:
-            return CC::kGE;
-        default:
-            return CC::kEQ;
-    }
-}
 
 // Memory operand construction.
 // x86: qword_ptr(base, offset)  ARM64: a64::ptr(base, offset)
@@ -451,16 +432,6 @@ inline void signed_div(Compiler &cc, const Gp &quot, const Gp &rem, const Gp &a,
 }
 
 // Signed division, quotient only: q = a / b
-inline void sdiv_only(Compiler &cc, const Gp &q, const Gp &a, const Gp &b) {
-#if NARI_JIT_ARM64
-    cc.sdiv(q, a, b);
-#else
-    Gp rem = cc.new_gp64("div_rem_");
-    cc.mov(q, a);
-    cc.cqo(rem, q);
-    cc.idiv(rem, q, b);
-#endif
-}
 
 // Signed modulo only: rem = a % b
 inline void smod_only(Compiler &cc, const Gp &rem, const Gp &a, const Gp &b) {
@@ -618,13 +589,6 @@ inline void and_reg(Compiler &cc, const Gp &dst, const Gp &src) {
 }
 
 // OR two GP registers
-inline void or_reg(Compiler &cc, const Gp &dst, const Gp &src) {
-#if NARI_JIT_ARM64
-    cc.orr(dst, dst, src);
-#else
-    cc.or_(dst, src);
-#endif
-}
 
 // OR GP register with 64-bit memory operand: dst |= [mem]
 inline void or_mem(Compiler &cc, const Gp &dst, const Mem &mem) {
@@ -638,13 +602,6 @@ inline void or_mem(Compiler &cc, const Gp &dst, const Mem &mem) {
 }
 
 // SUB two GP registers: dst = dst - src
-inline void sub_reg(Compiler &cc, const Gp &dst, const Gp &src) {
-#if NARI_JIT_ARM64
-    cc.sub(dst, dst, src);
-#else
-    cc.sub(dst, src);
-#endif
-}
 
 // IMUL (signed multiply) two GP registers: dst = a * b (low 64 bits)
 inline void imul(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
@@ -746,23 +703,9 @@ inline void int_to_f64(Compiler &cc, const Vec &dst, const Gp &src) {
 }
 
 // sqrtsd / fsqrt: square root of double
-inline void sqrt_f64(Compiler &cc, const Vec &dst, const Vec &src) {
-#if NARI_JIT_ARM64
-    cc.fsqrt(dst, src);
-#else
-    cc.sqrtsd(dst, src);
-#endif
-}
 
 // zero a GP register
 // x86: xor r, r  ARM64: mov r, #0
-inline void zero_reg(Compiler &cc, const Gp &dst) {
-#if NARI_JIT_ARM64
-    cc.mov(dst, asmjit::Imm(0));
-#else
-    cc.xor_(dst, dst);
-#endif
-}
 
 // three-operand add: dst = a + b
 inline void add3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
@@ -780,35 +723,10 @@ inline void add3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
 }
 
 // negate: dst = -dst
-inline void neg(Compiler &cc, const Gp &dst) {
-#if NARI_JIT_ARM64
-    cc.neg(dst, dst);
-#else
-    cc.neg(dst);
-#endif
-}
 
 // branch if register is zero
-inline void branch_if_zero(Compiler &cc, const Gp &reg, const asmjit::Label &label) {
-#if NARI_JIT_ARM64
-    cc.cmp(reg, asmjit::Imm(0));
-    cc.b(asmjit::arm::CondCode::kEQ, label);
-#else
-    cc.test(reg, reg);
-    cc.je(label);
-#endif
-}
 
 // Branch if register is nonzero
-inline void branch_if_nonzero(Compiler &cc, const Gp &reg, const asmjit::Label &label) {
-#if NARI_JIT_ARM64
-    cc.cmp(reg, asmjit::Imm(0));
-    cc.b(asmjit::arm::CondCode::kNE, label);
-#else
-    cc.test(reg, reg);
-    cc.jne(label);
-#endif
-}
 
 // Add immediate to GP register: dst += imm
 inline void add_imm(Compiler &cc, const Gp &dst, int64_t imm) {
@@ -899,53 +817,12 @@ inline void shl(Compiler &cc, const Gp &dst, const Gp &src, int shift) {
 }
 
 // shift left by register: dst = src << shift_reg
-inline void shl_reg(Compiler &cc, const Gp &dst, const Gp &src, const Gp &shift_reg) {
-#if NARI_JIT_ARM64
-    cc.lsl(dst, src, shift_reg);
-#else
-    // x86 shift count must be in cl
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.shl(dst, shift_reg.r8());
-#endif
-}
 
 // shift right arithmetic by register: dst = src >> shift_reg (sign-extending)
-inline void sar_reg(Compiler &cc, const Gp &dst, const Gp &src, const Gp &shift_reg) {
-#if NARI_JIT_ARM64
-    cc.asr(dst, src, shift_reg);
-#else
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.sar(dst, shift_reg.r8());
-#endif
-}
 
 // shift right logical by register: dst = src >>> shift_reg
-inline void shr_reg(Compiler &cc, const Gp &dst, const Gp &src, const Gp &shift_reg) {
-#if NARI_JIT_ARM64
-    cc.lsr(dst, src, shift_reg);
-#else
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.shr(dst, shift_reg.r8());
-#endif
-}
 
 // XOR two GP registers: dst = a ^ b
-inline void xor_reg(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
-#if NARI_JIT_ARM64
-    cc.eor(dst, a, b);
-#else
-    if (dst.id() != a.id()) {
-        cc.mov(dst, a);
-    }
-    cc.xor_(dst, b);
-#endif
-}
 
 // x86 `<logic> r64, imm` only encodes a sign-extended imm32. Constants outside
 // that range (e.g. 64-bit nan-box tags) must go through a scratch register.
@@ -1019,16 +896,6 @@ inline void or3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
 }
 
 // AND three GP registers: dst = a & b
-inline void and3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
-#if NARI_JIT_ARM64
-    cc.and_(dst, a, b);
-#else
-    if (dst.id() != a.id()) {
-        cc.mov(dst, a);
-    }
-    cc.and_(dst, b);
-#endif
-}
 
 // XOR three GP registers: dst = a ^ b
 inline void xor3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
@@ -1043,16 +910,6 @@ inline void xor3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
 }
 
 // bitwise NOT: dst = ~src
-inline void not_reg(Compiler &cc, const Gp &dst, const Gp &src) {
-#if NARI_JIT_ARM64
-    cc.mvn(dst, src);
-#else
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.not_(dst);
-#endif
-}
 
 // three-operand sub: dst = a - b
 inline void sub3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
@@ -1067,44 +924,8 @@ inline void sub3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
 }
 
 // 3-operand sub with immediate: dst = src - imm
-inline void sub3_imm(Compiler &cc, const Gp &dst, const Gp &src, int64_t imm) {
-#if NARI_JIT_ARM64
-    if (imm >= 0 && imm <= 4095) {
-        cc.sub(dst, src, asmjit::Imm(imm));
-    } else if (imm < 0 && (-imm) >= 0 && (-imm) <= 4095) {
-        cc.add(dst, src, asmjit::Imm(-imm));
-    } else {
-        Gp tmp = cc.new_gp64();
-        cc.mov(tmp, asmjit::Imm(imm));
-        cc.sub(dst, src, tmp);
-    }
-#else
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.sub(dst, asmjit::Imm(imm));
-#endif
-}
 
 // 3-operand add with immediate: dst = src + imm
-inline void add3_imm(Compiler &cc, const Gp &dst, const Gp &src, int64_t imm) {
-#if NARI_JIT_ARM64
-    if (imm >= 0 && imm <= 4095) {
-        cc.add(dst, src, asmjit::Imm(imm));
-    } else if (imm < 0 && (-imm) >= 0 && (-imm) <= 4095) {
-        cc.sub(dst, src, asmjit::Imm(-imm));
-    } else {
-        Gp tmp = cc.new_gp64();
-        cc.mov(tmp, asmjit::Imm(imm));
-        cc.add(dst, src, tmp);
-    }
-#else
-    if (dst.id() != src.id()) {
-        cc.mov(dst, src);
-    }
-    cc.add(dst, asmjit::Imm(imm));
-#endif
-}
 
 // float add: dst = a + b
 inline void fadd(Compiler &cc, const Vec &dst, const Vec &a, const Vec &b) {
@@ -1155,72 +976,16 @@ inline void fdiv(Compiler &cc, const Vec &dst, const Vec &a, const Vec &b) {
 }
 
 // float negate: dst = -src
-inline void fneg(Compiler &cc, const Vec &dst, const Vec &src) {
-#if NARI_JIT_ARM64
-    cc.fneg(dst, src);
-#else
-    // x86: xorpd with sign-bit mask
-    auto zero = cc.new_xmm_sd("fneg_zero");
-    cc.xorpd(zero, zero);
-    cc.movsd(dst, zero);
-    cc.subsd(dst, src);
-#endif
-}
 
 // float convert to signed int64: dst = static_cast<int64_t>(src)
-inline void f64_to_int(Compiler &cc, const Gp &dst, const Vec &src) {
-#if NARI_JIT_ARM64
-    cc.fcvtzs(dst, src);
-#else
-    cc.cvttsd2si(dst, src);
-#endif
-}
 
 // test register with immediate and branch if zero
-inline void test_imm_jz(Compiler &cc, const Gp &reg, int64_t imm, const asmjit::Label &label) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp64();
-    cc.mov(tmp, asmjit::Imm(imm));
-    cc.tst(reg, tmp);
-    cc.b(asmjit::arm::CondCode::kEQ, label);
-#else
-    cc.test(reg, asmjit::Imm(imm));
-    cc.jz(label);
-#endif
-}
 
 // test register with immediate and branch if nonzero
-inline void test_imm_jnz(Compiler &cc, const Gp &reg, int64_t imm, const asmjit::Label &label) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp64();
-    cc.mov(tmp, asmjit::Imm(imm));
-    cc.tst(reg, tmp);
-    cc.b(asmjit::arm::CondCode::kNE, label);
-#else
-    cc.test(reg, asmjit::Imm(imm));
-    cc.jnz(label);
-#endif
-}
 
 // test register with immediate (sets flags, no branch)
-inline void test_imm(Compiler &cc, const Gp &reg, int64_t imm) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp64();
-    cc.mov(tmp, asmjit::Imm(imm));
-    cc.tst(reg, tmp);
-#else
-    cc.test(reg, asmjit::Imm(imm));
-#endif
-}
 
 // zero-extend byte register to 64-bit: dst = static_cast<uint64_t>(static_cast<uint8_t>(src))
-inline void zx_r8(Compiler &cc, const Gp &dst, const Gp &src) {
-#if NARI_JIT_ARM64
-    cc.uxtb(dst.w(), src.w());
-#else
-    cc.movzx(dst, src.r8());
-#endif
-}
 
 // load 16-bit from memory, zero-extended to 64-bit register
 inline void load16_zx(Compiler &cc, const Gp &dst, const Mem &mem) {
@@ -1288,16 +1053,6 @@ inline void lea(Compiler &cc, const Gp &dst, const Gp &base, int64_t offset) {
 }
 
 // multiply: dst = src * reg (3-operand register form)
-inline void mul3(Compiler &cc, const Gp &dst, const Gp &a, const Gp &b) {
-#if NARI_JIT_ARM64
-    cc.mul(dst, a, b);
-#else
-    if (dst.id() != a.id()) {
-        cc.mov(dst, a);
-    }
-    cc.imul(dst, b);
-#endif
-}
 
 // cc.js (jump if sign/negative): test sign bit = MSB
 inline void js(Compiler &cc, const Gp &reg, const asmjit::Label &label) {
@@ -1332,33 +1087,10 @@ inline void inc(Compiler &cc, const Gp &dst) {
 }
 
 // new_stack: allocate stack slot (works on both archs via Compiler API)
-inline Mem new_stack(Compiler &cc, uint32_t size, uint32_t alignment) {
-    return cc.new_stack(size, alignment);
-}
 
 // decrement a 32-bit memory location: [base+offset] -= 1
-inline void dec_mem32(Compiler &cc, const Gp &base, int32_t offset) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp32();
-    cc.ldr(tmp, arch::ptr32(base, offset));
-    cc.sub(tmp, tmp, asmjit::Imm(1));
-    cc.str(tmp, arch::ptr32(base, offset));
-#else
-    cc.dec(asmjit::x86::dword_ptr(base, offset));
-#endif
-}
 
 // increment a 32-bit memory location: [base+offset] += 1
-inline void inc_mem32(Compiler &cc, const Gp &base, int32_t offset) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp32();
-    cc.ldr(tmp, arch::ptr32(base, offset));
-    cc.add(tmp, tmp, asmjit::Imm(1));
-    cc.str(tmp, arch::ptr32(base, offset));
-#else
-    cc.inc(asmjit::x86::dword_ptr(base, offset));
-#endif
-}
 
 // memory load/store wrappers (x86 cc.mov(gp,mem)/cc.mov(mem,gp) -> ARM64 ldr/str)
 
@@ -1425,26 +1157,8 @@ inline void cmp_mem(Compiler &cc, const Gp &reg, const Mem &mem) {
 }
 
 // compare GP register (32-bit) with 32-bit memory value
-inline void cmp_mem32(Compiler &cc, const Gp &reg, const Mem &mem) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp32();
-    cc.ldr(tmp, mem);
-    cc.cmp(reg.r32(), tmp);
-#else
-    cc.cmp(reg.r32(), mem);
-#endif
-}
 
 // add memory value to GP register: dst += [mem]
-inline void add_mem(Compiler &cc, const Gp &dst, const Mem &mem) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp64();
-    cc.ldr(tmp, mem);
-    cc.add(dst, dst, tmp);
-#else
-    cc.add(dst, mem);
-#endif
-}
 
 // subtract memory value from GP register: dst -= [mem]
 inline void sub_mem(Compiler &cc, const Gp &dst, const Mem &mem) {
@@ -1480,17 +1194,6 @@ inline void cmp_mem16_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) 
 }
 
 // compare 16-bit memory value vs GP register (for hoisted constants)
-inline void cmp_mem16_reg(Compiler &cc, const Mem &mem, const Gp &reg) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp32();
-    cc.ldrh(tmp, mem);
-    cc.cmp(tmp, reg);
-#else
-    Gp tmp = cc.new_gp32();
-    cc.movzx(tmp, mem);
-    cc.cmp(tmp, reg);
-#endif
-}
 
 // compare 32-bit memory value vs immediate
 inline void cmp_mem32_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) {
@@ -1504,15 +1207,6 @@ inline void cmp_mem32_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) 
 }
 
 // compare 64-bit memory value vs immediate
-inline void cmp_mem_imm(Compiler &cc, const Mem &mem, const asmjit::Imm &imm) {
-#if NARI_JIT_ARM64
-    Gp tmp = cc.new_gp64();
-    cc.ldr(tmp, mem);
-    cmp_imm(cc, tmp, imm);
-#else
-    cc.cmp(mem, imm);
-#endif
-}
 
 // Signed modulo by compile-time positive constant d >= 2 (d <= INT32_MAX).
 // Replaces ~40-cycle idiv with 5-cycle bitmask (power of 2) or ~8-cycle

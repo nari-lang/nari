@@ -77,19 +77,6 @@ namespace jit {
 // This function assumes the return value has already been pushed on the VM stack.
 // Deliberately uses less registers to avoid register pressure at return sites.
 
-bool AsmJITMethodCompiler::is_compiled(uint32_t chunk_idx) const {
-    return chunk_idx < this->compiled_fn_count && compiled_fn_vec[chunk_idx].load(std::memory_order_acquire) != nullptr;
-}
-
-using CompiledFunc = AsmJITMethodCompiler::CompiledFunc;
-
-CompiledFunc AsmJITMethodCompiler::get_compiled(uint32_t chunk_idx) const {
-    return chunk_idx < this->compiled_fn_count ? compiled_fn_vec[chunk_idx].load(std::memory_order_acquire) : nullptr;
-}
-CompiledFunc AsmJITMethodCompiler::get_compiled_fast(uint32_t idx) const {
-    return idx < this->compiled_fn_count ? compiled_fn_vec[idx].load(std::memory_order_acquire) : nullptr;
-}
-
 // reset all per-chunk state when the bound chunk changes.
 // when a new chunk arrives, free all generated code via the JitRuntime
 // drop all per-chunk tables, and resize fresh for the incoming chunk.

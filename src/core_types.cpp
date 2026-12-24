@@ -267,24 +267,6 @@ std::vector<std::string> ObjectObj::get_keys() const {
     return out;
 }
 
-void ObjectObj::clear_fields() {
-    if (inline_fields_active) {
-        fields.storage_end = inline_fields_ptr();
-    } else {
-        fields.clear();
-    }
-    if (extras) {
-        extras->lazy_field_context = nullptr;
-        extras->lazy_field_factory = nullptr;
-        extras->lazy_field_invoker = nullptr;
-        extras->lazy_payload = Value::none();
-        extras->lazy_captures.reset();
-    }
-    lazy_field_mask = 0;
-    if (dict) {
-        dict->clear();
-    }
-}
 
 Value *ObjectObj::get_field(const std::string &name) noexcept {
     return get_field_by_id(intern_field(name));

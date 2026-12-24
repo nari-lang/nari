@@ -221,12 +221,6 @@ struct Constant {
     Constant() : type(Type::NONE), as_int(0) {
     }
 
-    static Constant make_none() {
-        Constant c;
-        c.type = Type::NONE;
-        return c;
-    }
-
     static Constant make_int(int64_t val) {
         Constant c;
         // Values are NaN-boxed with a 48-bit int payload, so an INT constant outside int48 cannot be materialized.
@@ -698,11 +692,6 @@ struct CallFrame {
         return nullptr;
     }
 
-    // returns 0 when not allocated
-    size_t upvalue_count() const {
-        return (inline_upvalue ? 1 : 0) + (open_upvalues ? open_upvalues->size() : 0);
-    }
-
     uint16_t inline_upvalue_idx;
     CellRef inline_upvalue;
 
@@ -841,7 +830,6 @@ class VM {
         size_t temp = 0;
         size_t extra_value = 0;
         size_t extra_vec = 0;
-        size_t extra_map = 0;
     };
     GcRootSnapshot snapshot_gc_roots() const {
         GcRootSnapshot snap;
@@ -849,7 +837,6 @@ class VM {
         if (runtime) {
             snap.extra_value = runtime->gc_extra_value_roots.size();
             snap.extra_vec = runtime->gc_extra_vec_roots.size();
-            snap.extra_map = runtime->gc_extra_map_roots.size();
         }
         return snap;
     }
@@ -863,9 +850,6 @@ class VM {
             }
             if (runtime->gc_extra_vec_roots.size() > snap.extra_vec) {
                 runtime->gc_extra_vec_roots.resize(snap.extra_vec);
-            }
-            if (runtime->gc_extra_map_roots.size() > snap.extra_map) {
-                runtime->gc_extra_map_roots.resize(snap.extra_map);
             }
         }
     }
@@ -1032,10 +1016,6 @@ class VM {
         jit_capture2_raw = captures && captures->size() > 2 ? (*captures)[2].get() : nullptr;
     }
 
-    // check if there is an active try/catch handler
-    bool has_try_handler() const {
-        return !try_stack.empty();
-    }
     // dispatch a throw to the nearest try/catch handler (returns false if uncaught)
     bool dispatch_throw(Value error);
     // Capture a pending script panic at the innermost __nari_catch boundary.
@@ -1043,10 +1023,6 @@ class VM {
     Value call_function_value_catching(const Value &func_val, const Value *args = nullptr, size_t argc = 0, const Value *receiver = nullptr);
     // report an uncatchable runtime panic and terminate execution.
     void runtime_panic(Value error);
-    // poll pending I/O completions (usable from JIT helpers)
-    void poll_io();
-    // non-blocking single tick of the event loop (completed I/O + due set_interval timers)
-    void tick_event_loop();
 
   private:
     uint8_t *&ip() {

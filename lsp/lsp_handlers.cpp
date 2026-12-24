@@ -84,7 +84,6 @@ void NariLspServer::handle_initialize(const json &id) {
 }
 
 void NariLspServer::handle_shutdown(const json &id) {
-    shutdown = true;
     send_response(id, nullptr);
 }
 

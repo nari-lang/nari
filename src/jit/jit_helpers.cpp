@@ -2321,15 +2321,6 @@ void jit_make_array(VM *vm, uint32_t size) {
     vm->jit_safepoint(); // result is on the stack (rooted) before any collect
 }
 
-void jit_make_array_reserved(VM *vm, uint32_t reserve_cap) {
-    Value array = Value::make_array(nullptr, 0);
-    if (reserve_cap > 0) {
-        array.get_array().reserve(reserve_cap);
-    }
-    vm->push(std::move(array));
-    vm->jit_safepoint(); // result is on the stack (rooted) before any collect
-}
-
 uint64_t jit_make_array_reserved_raw(uint32_t reserve_cap) {
     auto &gc = GarbageCollector::instance();
     ArrayObj *arr = gc.pop_recycled_array();

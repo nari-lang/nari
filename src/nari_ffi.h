@@ -513,8 +513,6 @@ class FFICallbackManager {
     void *create_callback(const FFISignature &sig, const Value &nari_func, ScriptRuntime *runtime);
     void free_callback(void *code_ptr);
 
-    FFICallback *get_callback(void *code_ptr);
-
     // every live callback holds a Nari function Value that native code may invoke at any time, so it must stay alive.
     void collect_roots(std::vector<const Value *> &roots) const {
         for (const auto &[code, cb] : callbacks) {
@@ -540,7 +538,6 @@ class FFIRegistry {
     }
 
     std::shared_ptr<FFILibrary> load_library(const std::string &path);
-    std::shared_ptr<FFILibrary> get_library(const std::string &path);
     std::string find_library(const std::string &name);
 
   private:
