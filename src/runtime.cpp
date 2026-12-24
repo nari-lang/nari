@@ -296,147 +296,91 @@ Value ScriptRuntime::delegate_call_method(const Value &del, const std::string &m
     return Value::none();
 }
 
-// pattern matching, this is for match, not regex :)
-Value ScriptRuntime::construct_result_variant(const char *variant, const Value &payload, const Value &constructor) {
-    ResultConstructorTmpl &cache = std::strcmp(variant, "Ok") == 0 ? ok_template : err_template;
-    const Value &standard = std::strcmp(variant, "Ok") == 0 ? standard_ok_constructor : standard_err_constructor;
-    if (constructor.raw_bits() != standard.raw_bits()) {
-        std::vector<Value> args{ payload };
-        return call_function_value(constructor, args);
+uint16_t ScriptRuntime::find_or_create_variant_descriptor(
+    const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const std::vector<std::string> &struct_fields
+) {
+    for (size_t i = 0; i < variant_descriptors_.size(); i++) {
+        const auto &d = variant_descriptors_[i];
+        if (d.enum_name == enum_name && d.variant_name == variant_name) {
+            return static_cast<uint16_t>(i + 1);
+        }
     }
-    if (cache.initialized && cache.constructor.raw_bits() == constructor.raw_bits() && cache.usable) {
-        return instantiate_result_template(cache, payload);
-    }
-
-    std::vector<Value> args{ payload };
-    Value result = call_function_value(constructor, args);
-    if (!cache.initialized) {
-        initialize_result_template(cache, constructor, result, payload);
-    }
-    return result;
+    VariantDescriptor desc;
+    desc.enum_name = enum_name;
+    desc.variant_name = variant_name;
+    desc.payload_kind = payload_kind;
+    desc.struct_fields = struct_fields;
+    desc.variant_value = Value::make_string(variant_name);
+    desc.enum_value = Value::make_string(enum_name);
+    variant_descriptors_.push_back(std::move(desc));
+    return static_cast<uint16_t>(variant_descriptors_.size());
 }
 
-bool ScriptRuntime::initialize_result_template(
-    ResultConstructorTmpl &cache, const Value &constructor, const Value &result, const Value &payload
-) {
-    cache.initialized = true;
-    cache.constructor = constructor;
-    if (!result.is_object()) {
-        return false;
-    }
-
-    const ObjectObj *obj = result.get_obj_ptr();
-    if (obj->dict_mode || !obj->shape || obj->shape->field_ids.size() != obj->fields.size()) {
-        return false;
-    }
-
-    cache.shape = obj->shape;
-    cache.fields.assign(obj->fields.begin(), obj->fields.end());
-    cache.shape_version = obj->shape_version;
-    if (const Value *variant = obj->get_field("__variant")) {
-        cache.unwrap_returns_payload = variant->is_string() && variant->get_string() == "Ok";
-    }
-    bool found_data = false;
-    CellRef payload_cell;
-    for (size_t slot = 0; slot < obj->shape->field_ids.size(); ++slot) {
-        if (obj->shape->name_at(slot) == "__data") {
-            cache.data_slot = slot;
-            found_data = true;
-        }
-
-        const Value &field = obj->fields[slot];
-        if (!field.is_function() || !field.get_function().captures) {
+void ScriptRuntime::build_variant_descriptors() {
+    for (const auto &[enum_name, decl] : Parser::get_all_registered_enums()) {
+        if (!decl) {
             continue;
         }
-        const FunctionData &fn = field.get_function();
-        if (fn.captures->size() != 1 || !(*fn.captures)[0] || !Value::values_equal(*(*fn.captures)[0], payload)) {
-            cache.fields.clear();
-            cache.methods.clear();
-            return false;
-        }
-        if (!payload_cell) {
-            payload_cell = (*fn.captures)[0];
-        } else if (payload_cell != (*fn.captures)[0]) {
-            cache.fields.clear();
-            cache.methods.clear();
-            return false;
-        }
-        cache.methods.push_back(ResultMethodTmpl{ slot, fn.name, fn.jit_func_idx, fn.jit_locals_count, fn.jit_meta, fn.jit_inline_kind,
-                                                  fn.jit_native_kind, fn.jit_inline_imm, fn.jit_param_count, fn.jit_rest_param_index,
-                                                  fn.jit_js_undefined_params });
-        if (slot < 64) {
-            cache.lazy_mask_all |= uint64_t{ 1 } << slot;
-            if (cache.unwrap_returns_payload && obj->shape->name_at(slot) == "unwrap") {
-                cache.unwrap_lazy_mask = uint64_t{ 1 } << slot;
+        for (const auto &variant : decl->variants) {
+            uint8_t kind = 0;
+            std::vector<std::string> fields;
+            if (variant.is_struct()) {
+                kind = 3;
+                for (const auto &[fname, ftype] : variant.named_fields) {
+                    (void)ftype;
+                    fields.push_back(fname);
+                }
+            } else if (variant.is_tuple()) {
+                kind = variant.tuple_fields.size() == 1 ? 1 : 2;
             }
+            find_or_create_variant_descriptor(enum_name, variant.name, kind, fields);
         }
-        cache.fields[slot] = Value::none();
     }
-    cache.usable = found_data && !cache.methods.empty();
-    return cache.usable;
 }
 
-Value ScriptRuntime::instantiate_result_template(ResultConstructorTmpl &cache, const Value &payload) {
-    Value result = Value::make_object();
-    ObjectObj *obj = result.get_obj_ptr();
-    obj->shape = cache.shape;
-    Value *dst = obj->init_fields_uninitialized(static_cast<uint32_t>(cache.fields.size()));
-    std::copy(cache.fields.begin(), cache.fields.end(), dst);
-    dst[cache.data_slot] = payload;
-    obj->shape_version = cache.shape_version;
-    obj->lazy_field_mask = cache.lazy_mask_all;
-    ObjectExtras &ex = obj->ensure_extras();
-    ex.lazy_field_context = &cache;
-    ex.lazy_field_factory = &ScriptRuntime::make_result_method;
-    ex.lazy_field_invoker = &ScriptRuntime::invoke_result_method;
-    ex.lazy_payload = payload;
-    return result;
-}
-
-Value ScriptRuntime::make_result_method(void *context, const ObjectObj *obj, uint32_t slot) {
-    const auto *cache = static_cast<const ResultConstructorTmpl *>(context);
-    const ResultMethodTmpl *method = nullptr;
-    for (const ResultMethodTmpl &candidate : cache->methods) {
-        if (candidate.slot == slot) {
-            method = &candidate;
+Value ScriptRuntime::make_variant_value(uint16_t desc_id, const Value *args, size_t argc) {
+    const VariantDescriptor *desc = variant_descriptor(desc_id);
+    if (!desc) {
+        return Value::make_object();
+    }
+    Value payload = Value::none();
+    switch (desc->payload_kind) {
+        case 1:
+            payload = (argc > 0 && args) ? args[0] : Value::none();
+            break;
+        case 2: {
+            std::vector<Value> elems;
+            for (size_t i = 0; i < argc; i++) {
+                elems.push_back(args[i]);
+            }
+            payload = Value::make_array(std::move(elems));
             break;
         }
+        case 3: {
+            Value data_obj = Value::make_object();
+            ObjectObj *data_o = data_obj.get_obj_ptr();
+            for (size_t i = 0; i < desc->struct_fields.size() && i < argc; i++) {
+                data_o->set_field(desc->struct_fields[i], args[i]);
+            }
+            payload = data_obj;
+            break;
+        }
+        default:
+            break;
     }
-    if (!method || !obj->extras) {
-        return Value::none();
-    }
-    ObjectExtras &ex = *obj->extras;
-    if (!ex.lazy_captures) {
-        ex.lazy_captures = std::make_shared<std::vector<CellRef>>();
-        ex.lazy_captures->push_back(CellRef::make(ex.lazy_payload));
-    }
-    Value closure = Value::make_function(method->name);
-    FunctionData &fn = closure.get_function();
-    fn.captures = ex.lazy_captures;
-    fn.cache_jit_captures();
-    fn.jit_func_idx = method->jit_func_idx;
-    fn.jit_locals_count = method->jit_locals_count;
-    fn.jit_meta = method->jit_meta;
-    fn.jit_param_count = method->jit_param_count;
-    fn.jit_rest_param_index = method->jit_rest_param_index;
-    fn.jit_js_undefined_params = method->jit_js_undefined_params;
-    fn.jit_inline_kind = method->jit_inline_kind;
-    fn.jit_native_kind = method->jit_native_kind;
-    fn.jit_inline_imm = method->jit_inline_imm;
-    GarbageCollector::instance().track(&fn, GarbageCollector::TrackedType::Function);
-    return closure;
-}
 
-bool ScriptRuntime::invoke_result_method(void *context, const ObjectObj *obj, uint32_t slot, const Value *, size_t argc, Value &result) {
-    if (argc != 0) {
-        return false;
+    Value obj = Value::make_object();
+    ObjectObj *o = obj.get_obj_ptr();
+    ObjectExtras &ex = o->ensure_extras();
+    ex.variant_desc = desc_id;
+    ex.variant_display = desc->variant_name;
+    ex.variant_kind = desc->payload_kind;
+    ex.lazy_payload = payload;
+    // Tag fields stay out of the field table, access goes through the variant helpers.
+    for (const auto &[mname, mfn] : desc->methods) {
+        o->set_field(mname, mfn);
     }
-    const auto *cache = static_cast<const ResultConstructorTmpl *>(context);
-    if (cache->unwrap_returns_payload && obj->extras && slot < cache->shape->field_ids.size() && cache->shape->name_at(slot) == "unwrap") {
-        result = obj->extras->lazy_payload;
-        return true;
-    }
-    return false;
+    return obj;
 }
 
 // collects from
@@ -445,18 +389,15 @@ bool ScriptRuntime::invoke_result_method(void *context, const ObjectObj *obj, ui
 std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
     std::vector<const Value *> roots;
 
-    for (const auto *cache : { &ok_template, &err_template }) {
-        if (cache->initialized) {
-            roots.push_back(&cache->constructor);
-            for (const Value &field : cache->fields) {
-                roots.push_back(&field);
-            }
+    for (const auto &desc : variant_descriptors_) {
+        roots.push_back(&desc.variant_value);
+        roots.push_back(&desc.enum_value);
+        for (const auto &[mname, mfn] : desc.methods) {
+            (void)mname;
+            roots.push_back(&mfn);
         }
     }
-    roots.push_back(&standard_ok_constructor);
-    roots.push_back(&standard_err_constructor);
 
-    // an armed interval owns its callback; set_timeout uses async_root_set instead
     for (const auto &[id, interval] : active_intervals) {
         roots.push_back(&interval.callback);
     }
@@ -527,8 +468,8 @@ void ScriptRuntime::collect_garbage() {
 
     if (Runtime::runtime_trace_enabled()) {
         Runtime::runtime_log(
-            Runtime::TraceLevel::Debug, "GC: Collected " + std::to_string(collected) + " unreachable objects. " +
-                                            "Tracked objects: " + std::to_string(gc.get_tracked_count())
+            Runtime::TraceLevel::Debug,
+            "GC: Collected " + std::to_string(collected) + " unreachable objects. " + "Tracked objects: " + std::to_string(gc.get_tracked_count())
         );
     }
 }

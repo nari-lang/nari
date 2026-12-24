@@ -224,8 +224,7 @@ struct IOEventLoop::Impl {
         if (status == ARES_SUCCESS && addresses && addresses->nodes) {
             result.address = *reinterpret_cast<const sockaddr_in *>(addresses->nodes->ai_addr);
         } else {
-            result.error =
-                "Failed to resolve host: " + callback->host + ": " + (status == ARES_SUCCESS ? "No IPv4 address" : ares_strerror(status));
+            result.error = "Failed to resolve host: " + callback->host + ": " + (status == ARES_SUCCESS ? "No IPv4 address" : ares_strerror(status));
         }
         result.ready = true;
         --callback->loop.dns_pending;
@@ -473,8 +472,7 @@ struct IOEventLoop::Impl {
             }
             state.wait_events = CURL_WAIT_POLLOUT;
             auto bytes = sendto(
-                op->socket_fd, op->data.data(), static_cast<int>(op->data.size()), 0, reinterpret_cast<sockaddr *>(&state.dns->address),
-                sizeof(sockaddr_in)
+                op->socket_fd, op->data.data(), static_cast<int>(op->data.size()), 0, reinterpret_cast<sockaddr *>(&state.dns->address), sizeof(sockaddr_in)
             );
             if (bytes < 0) {
                 return retry_socket(state, "Failed to send UDP datagram");
@@ -484,8 +482,7 @@ struct IOEventLoop::Impl {
             char buffer[65536];
             sockaddr_in address{};
             socklen_t length = sizeof(address);
-            auto bytes =
-                recvfrom(op->socket_fd, buffer, static_cast<int>(sizeof(buffer)), 0, reinterpret_cast<sockaddr *>(&address), &length);
+            auto bytes = recvfrom(op->socket_fd, buffer, static_cast<int>(sizeof(buffer)), 0, reinterpret_cast<sockaddr *>(&address), &length);
             if (bytes < 0) {
                 if (retry_socket(state, "Failed to receive UDP datagram")) {
                     return true;
@@ -526,10 +523,9 @@ struct IOEventLoop::Impl {
         set(CURLOPT_MAXREDIRS, 5L);
         set(CURLOPT_PROTOCOLS_STR, "http,https");
         // Redirects from HTTPS must retain transport security.
-        bool secure =
-            op->full_url.size() >= 8 && std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) {
-                return std::tolower(static_cast<unsigned char>(a)) == b;
-            });
+        bool secure = op->full_url.size() >= 8 && std::equal(op->full_url.begin(), op->full_url.begin() + 8, "https://", [](char a, char b) {
+                          return std::tolower(static_cast<unsigned char>(a)) == b;
+                      });
         set(CURLOPT_REDIR_PROTOCOLS_STR, secure ? "https" : "http,https");
         if (op->timeout_ms > 0) {
             set(CURLOPT_TIMEOUT_MS, op->timeout_ms);
@@ -551,8 +547,7 @@ struct IOEventLoop::Impl {
                 }
                 size_t bytes = size * count;
                 const uint64_t limit = static_cast<uint64_t>(response.max_response_bytes);
-                if (response.max_response_bytes >= 0 &&
-                    (response.result_string.size() > limit || bytes > limit - response.result_string.size())) {
+                if (response.max_response_bytes >= 0 && (response.result_string.size() > limit || bytes > limit - response.result_string.size())) {
                     response.error_msg = "HTTP response exceeds max_bytes";
                     return 0;
                 }
@@ -798,8 +793,8 @@ struct IOEventLoop::Impl {
                     if (!socket.revents || dns_sockets.find(static_cast<ares_socket_t>(socket.fd)) == dns_sockets.end()) {
                         continue;
                     }
-                    unsigned flags = (socket.revents & CURL_WAIT_POLLIN ? ARES_FD_EVENT_READ : 0) |
-                                     (socket.revents & CURL_WAIT_POLLOUT ? ARES_FD_EVENT_WRITE : 0);
+                    unsigned flags =
+                        (socket.revents & CURL_WAIT_POLLIN ? ARES_FD_EVENT_READ : 0) | (socket.revents & CURL_WAIT_POLLOUT ? ARES_FD_EVENT_WRITE : 0);
                     if (!flags) {
                         flags = ARES_FD_EVENT_READ | ARES_FD_EVENT_WRITE;
                     }

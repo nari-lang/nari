@@ -311,7 +311,8 @@ Value *ObjectObj::materialize_lazy_field(uint32_t slot) const {
     if (bit && (lazy_field_mask & bit) && extras && extras->lazy_field_factory) {
         fields[slot] = extras->lazy_field_factory(extras->lazy_field_context, this, slot);
         lazy_field_mask &= ~bit;
-        if (lazy_field_mask == 0) {
+        if (lazy_field_mask == 0 && extras->variant_desc == 0) {
+            // variant objects keep their payload in lazy_payload; never reset it
             extras->lazy_field_context = nullptr;
             extras->lazy_field_factory = nullptr;
             extras->lazy_field_invoker = nullptr;
@@ -326,7 +327,8 @@ void ObjectObj::clear_lazy_field(uint32_t slot) noexcept {
     if (slot < 64) {
         lazy_field_mask &= ~(uint64_t{ 1 } << slot);
     }
-    if (lazy_field_mask == 0 && extras) {
+    if (lazy_field_mask == 0 && extras && extras->variant_desc == 0) {
+        // variant objects keep their payload in lazy_payload; never reset it
         extras->lazy_field_context = nullptr;
         extras->lazy_field_factory = nullptr;
         extras->lazy_field_invoker = nullptr;

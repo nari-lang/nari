@@ -209,8 +209,7 @@ class ScriptRuntime {
     }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
-        static constexpr const char *type_names[] = { "null",   "int",      "float", "string", "bool", "array",
-                                                      "object", "function", "regex", "handle", "bytes" };
+        static constexpr const char *type_names[] = { "null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes" };
         static_assert(sizeof(type_names) / sizeof(type_names[0]) == TY_COUNT, "type_names must match TypeofIdx");
         for (size_t i = 0; i < typeof_values.size(); ++i) {
             typeof_values[i] = Value::make_const_string(type_names[i]);
@@ -280,84 +279,58 @@ class ScriptRuntime {
     }
 
     Value make_ok(const Value &value) {
-        static const std::string kOk = "Ok";
-        Value ctor = resolve_global(kOk);
-        return ctor.is_function() ? construct_result_variant("Ok", value, ctor) : construct_variant("Ok", "Result", { value }, true);
+        return construct_variant("Ok", "Result", { value }, true);
     }
     Value make_err(const Value &error) {
-        static const std::string kErr = "Err";
-        Value ctor = resolve_global(kErr);
-        return ctor.is_function() ? construct_result_variant("Err", error, ctor) : construct_variant("Err", "Result", { error }, true);
+        return construct_variant("Err", "Result", { error }, true);
     }
     Value make_none() {
         return construct_variant("None", "Option", {}, false);
     }
 
-    static ObjectObj::LazyFieldInvoker jit_result_method_invoker() {
-        return &ScriptRuntime::invoke_result_method;
+    // Enum variant descriptors, built from Parser enum decls at VM start.
+    // Ids are 1-based indices into this table, 0 means "not a variant".
+    struct VariantDescriptor {
+        std::string enum_name;
+        std::string variant_name;
+        uint8_t payload_kind = 0; // 0 none, 1 single, 2 tuple, 3 struct
+        std::vector<std::string> struct_fields;
+        std::vector<std::pair<std::string, Value>> methods;
+        Value variant_value;
+        Value enum_value;
+    };
+
+    uint16_t find_or_create_variant_descriptor(
+        const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const std::vector<std::string> &struct_fields
+    );
+    const VariantDescriptor *variant_descriptor(uint16_t id) const {
+        return (id >= 1 && id <= variant_descriptors_.size()) ? &variant_descriptors_[id - 1] : nullptr;
+    }
+    void build_variant_descriptors();
+    Value make_variant_value(uint16_t desc_id, const Value *args, size_t argc);
+
+    static bool is_variant_object(const Value &v) {
+        return v.is_object() && v.get_obj_ptr() && v.get_obj_ptr()->extras && v.get_obj_ptr()->extras->variant_desc != 0;
+    }
+    static uint16_t variant_desc_of(const Value &v) {
+        return is_variant_object(v) ? v.get_obj_ptr()->extras->variant_desc : 0;
+    }
+    // Payload of a variant value (extras slot shared with lazy_payload).
+    static Value variant_payload_of(const Value &v) {
+        return is_variant_object(v) ? v.get_obj_ptr()->extras->lazy_payload : Value::none();
     }
 
   private:
-    struct ResultMethodTmpl {
-        size_t slot = 0;
-        std::string name;
-        int32_t jit_func_idx = -1;
-        uint32_t jit_locals_count = 0;
-        nari::bytecode::FunctionMeta *jit_meta = nullptr;
-        JitInlineKind jit_inline_kind = JitInlineKind::None;
-        int32_t jit_native_kind = 0;
-        int64_t jit_inline_imm = 0;
-        // ResultMethodTmpl is built with a positional aggregate initializer,
-        // so new members must not shift the existing ones.
-        uint8_t jit_param_count = 0;
-        int8_t jit_rest_param_index = -1;
-        bool jit_js_undefined_params = false;
-    };
-    struct ResultConstructorTmpl {
-        // Kept at offset 0 so JIT inline `.unwrap()` reads it directly at [ctx + 0].
-        uint64_t unwrap_lazy_mask = 0;
-        uint64_t lazy_mask_all = 0;
-        Value constructor;
-        const ObjectShape *shape = nullptr;
-        std::vector<Value> fields;
-        std::vector<ResultMethodTmpl> methods;
-        size_t data_slot = 0;
-        uint32_t shape_version = 0;
-        bool initialized = false;
-        bool usable = false;
-        bool unwrap_returns_payload = false;
-    };
-    ResultConstructorTmpl ok_template;
-    ResultConstructorTmpl err_template;
-    Value standard_ok_constructor;
-    Value standard_err_constructor;
-
-    Value construct_result_variant(const char *variant, const Value &payload, const Value &constructor);
-    bool initialize_result_template(ResultConstructorTmpl &cache, const Value &constructor, const Value &result, const Value &payload);
-    // `cache` must outlive the returned object (a runtime-owned template); its
-    // address is retained as the instance's lazy-field context (read as const).
-    Value instantiate_result_template(ResultConstructorTmpl &cache, const Value &payload);
-    static Value make_result_method(void *context, const ObjectObj *obj, uint32_t slot);
-    static bool invoke_result_method(void *context, const ObjectObj *obj, uint32_t slot, const Value *args, size_t argc, Value &result);
+    std::vector<VariantDescriptor> variant_descriptors_;
 
     Value construct_variant(const char *variant, const char *enum_name, std::vector<Value> args, bool has_data) {
         Value ctor = resolve_global(variant);
         if (ctor.is_function()) {
-            if (has_data && !args.empty() && std::strcmp(enum_name, "Result") == 0) {
-                return construct_result_variant(variant, args[0], ctor);
-            }
             return call_function_value(ctor, args);
         }
-        // fallback to building a lite variant object so at least pattern matching keeps working
-        // this will have no methods attached
-        Value obj = Value::make_object();
-        auto *o = obj.get_obj_ptr();
-        o->set_field("__variant", Value::make_string(variant));
-        o->set_field("__enum", Value::make_string(enum_name));
-        if (has_data && !args.empty()) {
-            o->set_field("__data", args[0]);
-        }
-        return obj;
+        uint8_t kind = has_data ? (args.size() > 1 ? 2 : 1) : 0;
+        uint16_t desc = find_or_create_variant_descriptor(enum_name, variant, kind, {});
+        return make_variant_value(desc, args.data(), args.size());
     }
 
   public:
@@ -617,8 +590,8 @@ class ScriptRuntime {
     }
 
     bool is_builtin_name(const std::string &name) const {
-        return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) ||
-               get_internal_builtin_table().count(name) || get_extension_table().count(name);
+        return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) || get_internal_builtin_table().count(name) ||
+               get_extension_table().count(name);
     }
 
     // call_builtin: raw pointer + count, zero heap allocation.
@@ -924,6 +897,7 @@ class ScriptRuntime {
     Value builtin_platform_cwd(Value *, size_t, const CallExpr *);
     Value builtin_platform_isatty(Value *, size_t, const CallExpr *);
     Value builtin_stdlib_version(Value *, size_t, const CallExpr *);
+    Value builtin_register_variant_methods(Value *, size_t, const CallExpr *);
 
     Value builtin_process_argc(Value *, size_t, const CallExpr *);
     Value builtin_process_argv(Value *, size_t, const CallExpr *);

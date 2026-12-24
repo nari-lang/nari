@@ -71,8 +71,7 @@ inline bool read_message(std::istream &input, std::string &body) {
         value = value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
         size_t parsed_length = 0;
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), parsed_length);
-        if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() || parsed_length == 0 ||
-            (have_length && parsed_length != length)) {
+        if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() || parsed_length == 0 || (have_length && parsed_length != length)) {
             return false;
         }
         length = parsed_length;

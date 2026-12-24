@@ -305,8 +305,7 @@ StmtPtr Parser::parse_stmt_core() {
             }
         }
 
-        if (tok.text == "var" && peek(1).kind == TokenKind::TK_IDENT &&
-            (peek(2).kind == TokenKind::TK_EQUAL || peek(2).kind == TokenKind::TK_SEMICOLON)) {
+        if (tok.text == "var" && peek(1).kind == TokenKind::TK_IDENT && (peek(2).kind == TokenKind::TK_EQUAL || peek(2).kind == TokenKind::TK_SEMICOLON)) {
             error_and_exit("'var' is not a valid variable declaration; use 'let', 'global', or 'const'");
             return {};
         }
@@ -737,9 +736,8 @@ StmtPtr Parser::parse_stmt_core() {
         es->col = tok.col;
         es->filename = tok.filename.empty() ? current_filename : tok.filename;
         return es;
-    } else if (tok.kind == TokenKind::TK_LPAREN || tok.kind == TokenKind::TK_LBRACKET || tok.kind == TokenKind::TK_REGEX ||
-               tok.kind == TokenKind::TK_NUMBER || tok.kind == TokenKind::TK_MINUS || tok.kind == TokenKind::TK_PLUS ||
-               tok.kind == TokenKind::TK_BANG || tok.kind == TokenKind::TK_TILDE) {
+    } else if (tok.kind == TokenKind::TK_LPAREN || tok.kind == TokenKind::TK_LBRACKET || tok.kind == TokenKind::TK_REGEX || tok.kind == TokenKind::TK_NUMBER ||
+               tok.kind == TokenKind::TK_MINUS || tok.kind == TokenKind::TK_PLUS || tok.kind == TokenKind::TK_BANG || tok.kind == TokenKind::TK_TILDE) {
         // Expression statements starting with `(`, `[`, a regex literal, a
         // number, or a unary operator, plus assignments to member/index
         // targets reached through them, e.g. `(get_obj()).field = 1`.

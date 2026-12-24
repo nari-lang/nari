@@ -64,6 +64,16 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
         fn->line = decl.line;
         fn->col = decl.col;
         fn->is_enum_ctor = true;
+        fn->enum_name = decl.name;
+        if (variant.is_struct()) {
+            fn->variant_payload_kind = 3;
+            for (const auto &[field_name, field_type] : variant.named_fields) {
+                (void)field_type;
+                fn->variant_struct_fields.push_back(field_name);
+            }
+        } else if (variant.is_tuple()) {
+            fn->variant_payload_kind = variant.tuple_fields.size() == 1 ? 1 : 2;
+        }
 
         // build the return object: { __variant: "VariantName", __enum: "EnumName", ... }
         auto obj = std::make_unique<nari::ObjectLiteralExpr>();

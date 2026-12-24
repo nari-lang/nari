@@ -444,8 +444,7 @@ struct ForEachStmt : Stmt {
         stmt_kind = StmtKind::ForEach;
     }
 
-    ForEachStmt(std::string v, std::string vv, ExprPtr it, StmtPtr b)
-        : var(std::move(v)), val_var(std::move(vv)), iterable(std::move(it)), body(std::move(b)) {
+    ForEachStmt(std::string v, std::string vv, ExprPtr it, StmtPtr b) : var(std::move(v)), val_var(std::move(vv)), iterable(std::move(it)), body(std::move(b)) {
         stmt_kind = StmtKind::ForEach;
     }
 };
@@ -712,9 +711,12 @@ struct Function : ASTNode {
     std::string name;
     std::vector<Param> params;
     BlockPtr body;
-    TypeAnnotationPtr return_type; // optional return type annotation
-    bool strict_mode = false;      // "use strict"
-    bool is_enum_ctor = false;     // synthesized from an enum variant, not written by the user
+    TypeAnnotationPtr return_type;    // optional return type annotation
+    bool strict_mode = false;         // "use strict"
+    bool is_enum_ctor = false;        // synthesized from an enum variant, not written by the user
+    std::string enum_name;            // owning enum when is_enum_ctor
+    uint8_t variant_payload_kind = 0; // 0 none, 1 single, 2 tuple, 3 struct
+    std::vector<std::string> variant_struct_fields;
     ModuleOrigin origin_module = ModuleOrigin::None;
 
     Function() = default;

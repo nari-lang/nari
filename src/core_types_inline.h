@@ -625,6 +625,21 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
                 return "[Circular]";
             }
         }
+        // Variant values print as Name(payload)
+        if (const ObjectObj *vo = get_obj_ptr()) {
+            if (vo->extras && vo->extras->variant_desc != 0) {
+                if (vo->extras->variant_kind == 0) {
+                    return vo->extras->variant_display;
+                }
+                if (seen.size() >= kMaxDepth) {
+                    return vo->extras->variant_display + "(...)";
+                }
+                seen.push_back(container_ptr);
+                std::string out = vo->extras->variant_display + "(" + vo->extras->lazy_payload.to_string_impl(true, seen) + ")";
+                seen.pop_back();
+                return out;
+            }
+        }
         if (seen.size() >= kMaxDepth) {
             return "...";
         }
@@ -738,7 +753,53 @@ inline bool Value::values_equal(const Value &a, const Value &b) {
         const auto &y = b.get_bytes();
         return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin());
     }
+    // Variant values: equal when same variant and equal payloads.
+    if (a.is_object() && b.is_object()) {
+        const ObjectObj *oa = a.get_obj_ptr();
+        const ObjectObj *ob = b.get_obj_ptr();
+        if (oa && ob && oa->extras && ob->extras && oa->extras->variant_desc != 0 && oa->extras->variant_desc == ob->extras->variant_desc) {
+            return variant_payload_equal(oa->extras->lazy_payload, ob->extras->lazy_payload);
+        }
+    }
     return a._raw == b._raw;
+}
+
+inline bool Value::variant_payload_equal(const Value &a, const Value &b) {
+    if (a.is_object() && b.is_object()) {
+        const ObjectObj *oa = a.get_obj_ptr();
+        const ObjectObj *ob = b.get_obj_ptr();
+        if (oa && ob) {
+            if (oa->extras && ob->extras && oa->extras->variant_desc != 0 && oa->extras->variant_desc == ob->extras->variant_desc) {
+                return variant_payload_equal(oa->extras->lazy_payload, ob->extras->lazy_payload);
+            }
+            const auto ka = oa->get_keys();
+            if (ka.size() != ob->get_keys().size()) {
+                return false;
+            }
+            for (const auto &k : ka) {
+                const Value *va = oa->get_field(k);
+                const Value *vb = ob->get_field(k);
+                if (!va || !vb || !variant_payload_equal(*va, *vb)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    if (a.is_array() && b.is_array()) {
+        const auto &aa = a.get_array();
+        const auto &bb = b.get_array();
+        if (aa.size() != bb.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < aa.size(); i++) {
+            if (!variant_payload_equal(aa[i], bb[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return values_equal(a, b);
 }
 
 // Three-way ordering, shared by <, <=, > and >=. The bytecode interpreter and the
@@ -814,6 +875,16 @@ inline bool Value::compare_ordered(const Value &a, const Value &b, int &cmp) {
         }
         cmp = x.size() < y.size() ? -1 : (x.size() > y.size() ? 1 : 0);
         return true;
+    }
+    // Equal variants compare equal (keeps == coherent with <=/>=).
+    if (a.is_object() && b.is_object()) {
+        const ObjectObj *oa = a.get_obj_ptr();
+        const ObjectObj *ob = b.get_obj_ptr();
+        if (oa && ob && oa->extras && ob->extras && oa->extras->variant_desc != 0 && oa->extras->variant_desc == ob->extras->variant_desc &&
+            variant_payload_equal(oa->extras->lazy_payload, ob->extras->lazy_payload)) {
+            cmp = 0;
+            return true;
+        }
     }
     // Two heap values have an order only when they are the same object.
     if (a._raw == b._raw) {

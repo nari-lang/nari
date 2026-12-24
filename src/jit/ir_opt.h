@@ -44,8 +44,8 @@ IntArraySlots analyze_array_of_int_arrays_and_length_loops(Func &f, uint32_t pus
 // Gives a type to every SSA value and to each local slot. Repeats until the CFG
 // comes to a fixpoint. A type that the pass cannot prove stays Unknown.
 void infer_types(
-    Func &func, std::vector<Ty> &out_slot_types, const GlobalTypeMap *global_types = nullptr,
-    const IntArraySlots *int_array_slots = nullptr, bool int48_params = false, const IntArraySlots *readonly_int_array_slots = nullptr
+    Func &func, std::vector<Ty> &out_slot_types, const GlobalTypeMap *global_types = nullptr, const IntArraySlots *int_array_slots = nullptr,
+    bool int48_params = false, const IntArraySlots *readonly_int_array_slots = nullptr
 );
 
 // Changes dynamic numeric operations into typed operations when the lattice

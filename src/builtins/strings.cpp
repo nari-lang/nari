@@ -104,9 +104,7 @@ Value ScriptRuntime::builtin_index_of(Value *argvals, size_t argc, const nari::C
 
     // string.index_of(search)
     if (!argvals[0].is_string()) {
-        return runtime_fatal(
-            "TypeError: 'index_of' can only be called on a string, array, or bytes, got " + value_type_name(argvals[0]), callExpr
-        );
+        return runtime_fatal("TypeError: 'index_of' can only be called on a string, array, or bytes, got " + value_type_name(argvals[0]), callExpr);
     }
     std::string str = argvals[0].to_string();
     std::string search = argvals[1].to_string();
@@ -193,10 +191,8 @@ Value ScriptRuntime::builtin_split(Value *argvals, size_t argc, const nari::Call
     if (argc >= 2) {
         std::string str_storage;
         std::string delim_storage;
-        const std::string &str =
-            (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
-        const std::string &delim =
-            (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (delim_storage = argvals[1].to_string());
+        const std::string &str = (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
+        const std::string &delim = (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (delim_storage = argvals[1].to_string());
         Value arr_val = Value::make_array();
         Array &result = arr_val.get_array();
 
@@ -384,10 +380,8 @@ Value ScriptRuntime::builtin_starts_with(Value *argvals, size_t argc, const nari
     if (argc >= 2) {
         std::string str_storage;
         std::string prefix_storage;
-        const std::string &str =
-            (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
-        const std::string &prefix =
-            (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (prefix_storage = argvals[1].to_string());
+        const std::string &str = (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
+        const std::string &prefix = (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (prefix_storage = argvals[1].to_string());
         return Value::make_bool(starts_with(str, prefix));
     }
     return Value::make_bool(false);
@@ -397,10 +391,8 @@ Value ScriptRuntime::builtin_ends_with(Value *argvals, size_t argc, const nari::
     if (argc >= 2) {
         std::string str_storage;
         std::string suffix_storage;
-        const std::string &str =
-            (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
-        const std::string &suffix =
-            (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (suffix_storage = argvals[1].to_string());
+        const std::string &str = (argvals[0].is_string() && !argvals[0].is_sso()) ? argvals[0].get_string() : (str_storage = argvals[0].to_string());
+        const std::string &suffix = (argvals[1].is_string() && !argvals[1].is_sso()) ? argvals[1].get_string() : (suffix_storage = argvals[1].to_string());
         return Value::make_bool(str.size() >= suffix.size() && str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0);
     }
     return Value::make_bool(false);
@@ -526,8 +518,7 @@ Value ScriptRuntime::builtin_base64_encode(Value *argvals, size_t argc, const na
     out.reserve(((s.size() + 2) / 3) * 4);
     size_t i = 0;
     for (; i + 2 < s.size(); i += 3) {
-        unsigned int n =
-            (static_cast<unsigned char>(s[i]) << 16) | (static_cast<unsigned char>(s[i + 1]) << 8) | (static_cast<unsigned char>(s[i + 2]));
+        unsigned int n = (static_cast<unsigned char>(s[i]) << 16) | (static_cast<unsigned char>(s[i + 1]) << 8) | (static_cast<unsigned char>(s[i + 2]));
         out.push_back(B64_ALPHABET[(n >> 18) & 0x3F]);
         out.push_back(B64_ALPHABET[(n >> 12) & 0x3F]);
         out.push_back(B64_ALPHABET[(n >> 6) & 0x3F]);

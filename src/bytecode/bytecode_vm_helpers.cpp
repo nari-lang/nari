@@ -89,8 +89,7 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
             ic.shape = oobj->shape;
             ic.name_idx = name_idx;
             ic.slot = sit;
-            if (name_idx < js_get_prop_static_ic.size() &&
-                oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
+            if (name_idx < js_get_prop_static_ic.size() && oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
                 auto &sic = js_get_prop_static_ic[name_idx];
                 if (sic.shape != oobj->shape) {
                     sic.shape2 = sic.shape;
@@ -110,8 +109,7 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
 }
 
 void VM::run_event_loop() {
-    while (runtime->has_pending_events() && !has_error && !Runtime::g_shutdown_requested.load() && !Runtime::g_runtime_error_occurred.load()
-    ) {
+    while (runtime->has_pending_events() && !has_error && !Runtime::g_shutdown_requested.load() && !Runtime::g_runtime_error_occurred.load()) {
         runtime->process_completed_io(); // set_timeout completions
         runtime->fire_due_intervals();   // set_interval deadlines
         NARI_SLEEP_MILLIS(1);
@@ -440,9 +438,7 @@ static void warn_bad_ctor_argc(const std::string &class_name, uint32_t min_args,
         return;
     }
     if (min_args == max_args) {
-        fprintf(
-            stderr, "constructor '%s' takes %u %s, got %zu\n", class_name.c_str(), min_args, min_args == 1 ? "argument" : "arguments", got
-        );
+        fprintf(stderr, "constructor '%s' takes %u %s, got %zu\n", class_name.c_str(), min_args, min_args == 1 ? "argument" : "arguments", got);
     } else if (max_args == UINT32_MAX) {
         fprintf(stderr, "constructor '%s' takes at least %u arguments, got %zu\n", class_name.c_str(), min_args, got);
     } else {
@@ -635,11 +631,10 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
     }
     out_func_idx = it->second;
     out_is_private = (method->visibility == nari::Visibility::Private);
-    if (instance->layout && method_name_idx < class_method_ic.size() &&
-        instance->layout->index.find(method_name) == instance->layout->index.end()) {
+    if (instance->layout && method_name_idx < class_method_ic.size() && instance->layout->index.find(method_name) == instance->layout->index.end()) {
         FunctionMeta *meta = &chunk->functions[out_func_idx];
-        const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 &&
-                             meta->capture_count == 0 && !meta->js_undefined_params && meta->var_names.size() <= 8;
+        const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 &&
+                             !meta->js_undefined_params && meta->var_names.size() <= 8;
         ClassMethodIC &ic = class_method_ic[method_name_idx];
         if (ic.layout0 == nullptr || ic.layout0 == instance->layout) {
             ic.layout0 = instance->layout;
@@ -765,8 +760,7 @@ void VM::note_jit_callee(uint32_t func_idx) {
 }
 
 void VM::call_user_function(
-    uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures, const CapturesList &cell_captures,
-    const Value *receiver
+    uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures, const CapturesList &cell_captures, const Value *receiver
 ) {
     if (captures && !captures->empty() && !cell_captures) {
         auto cells = std::make_shared<std::vector<CellRef>>();
@@ -819,9 +813,7 @@ bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_cap
 #endif
 
 // no alloc version of call_user_function
-void VM::call_user_function_stack(
-    uint32_t func_idx, size_t args_base, size_t argc, const CapturesList &cell_captures, const Value *receiver
-) {
+void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t argc, const CapturesList &cell_captures, const Value *receiver) {
     if (frames.size() >= MAX_CALL_DEPTH) {
         fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
         has_error = true;
@@ -921,9 +913,7 @@ void VM::call_user_function_stack(
 }
 
 // Span variant of call_user_function for runtime re-entry, this avoids creating a Vector<Value>.
-void VM::call_user_function_span(
-    uint32_t func_idx, const Value *args, size_t argc, const CapturesList &cell_captures, const Value *receiver
-) {
+void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t argc, const CapturesList &cell_captures, const Value *receiver) {
     if (frames.size() >= MAX_CALL_DEPTH) {
         fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
         has_error = true;

@@ -180,9 +180,7 @@ bool read_cancellable(const std::string &path, std::string &output, std::error_c
     return false;
 }
 
-bool write_cancellable(
-    const std::string &path, const void *data, size_t size, std::error_code &error, bool append, const std::atomic<bool> *cancel
-) {
+bool write_cancellable(const std::string &path, const void *data, size_t size, std::error_code &error, bool append, const std::atomic<bool> *cancel) {
     PipeSignalGuard signals;
     if (signals.status != 0) {
         error = std::error_code(signals.status, std::generic_category());
@@ -366,9 +364,7 @@ bool read_file(const std::string &path, std::string &output, std::error_code &er
     return success;
 }
 
-bool write_file(
-    const std::string &path, const void *data, size_t size, std::error_code &error, bool append, const std::atomic<bool> *cancel
-) {
+bool write_file(const std::string &path, const void *data, size_t size, std::error_code &error, bool append, const std::atomic<bool> *cancel) {
     error.clear();
     if (cancelled(cancel, error)) {
         return false;

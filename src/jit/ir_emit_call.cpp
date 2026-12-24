@@ -180,9 +180,7 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     fc.invalidate();
 }
 
-void AsmJITMethodCompiler::emit_ir_call_value(
-    IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint, const DirectCallee *dc
-) {
+void AsmJITMethodCompiler::emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint, const DirectCallee *dc) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &vm_arg_scratch = ctx.vm_arg_scratch;
@@ -224,17 +222,13 @@ void AsmJITMethodCompiler::emit_ir_call_value(
         arch::zero_extend_48(cc, object);
         arch::cmp_mem8_imm(cc, arch::ptr8(object, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._array)));
         arch::jcc(cc, arch::CC::kEQ, length);
-        arch::cmp_mem8_imm(
-            cc, arch::ptr8(object, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string))
-        );
+        arch::cmp_mem8_imm(cc, arch::ptr8(object, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
         arch::jcc(cc, arch::CC::kNE, slow);
 
         cc.bind(length);
         arch::Gp result = cc.new_gp64("ir_cv_length_result");
         InvokeNode *inv;
-        arch::invoke_imm(
-            cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_js_length)), FuncSignature::build<uint64_t, void *>()
-        );
+        arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_js_length)), FuncSignature::build<uint64_t, void *>());
         inv->set_arg(0, object);
         inv->set_ret(0, result);
         check_error_bail(ctx);
@@ -369,9 +363,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             arch::Gp array = cc.new_gp64("ir_cv_get_prop_array");
             arch::load(cc, array, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
             arch::zero_extend_48(cc, array);
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(array, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._array))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(array, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._array)));
             arch::jcc(cc, arch::CC::kNE, slow);
             arch::load16_zx(cc, native_tag, arch::ptr16(endp, static_cast<int>((-ValSize + tag.word_off))));
             arch::cmp_imm(cc, native_tag.r32(), Imm(static_cast<int>(tag._int)));
@@ -407,9 +399,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             arch::Gp string_obj = cc.new_gp64("ir_cv_char_string");
             arch::load(cc, string_obj, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
             arch::zero_extend_48(cc, string_obj);
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(string_obj, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(string_obj, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
             arch::jcc(cc, arch::CC::kNE, slow);
             arch::load16_zx(cc, native_tag, arch::ptr16(endp, static_cast<int>((-ValSize + tag.word_off))));
             arch::cmp_imm(cc, native_tag.r32(), Imm(static_cast<int>(tag._int)));
@@ -424,8 +414,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             arch::Gp char_result = cc.new_gp64("ir_cv_char_result");
             InvokeNode *char_inv;
             arch::invoke_imm(
-                cc, &char_inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_string_char_code_at)),
-                FuncSignature::build<uint64_t, void *, int64_t>()
+                cc, &char_inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_string_char_code_at)), FuncSignature::build<uint64_t, void *, int64_t>()
             );
             char_inv->set_arg(0, string_obj);
             char_inv->set_arg(1, char_index);
@@ -479,9 +468,7 @@ void AsmJITMethodCompiler::emit_ir_call_value(
             arch::Gp cp_string = cc.new_gp64("ir_cv_cp_string");
             arch::load(cc, cp_string, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
             arch::zero_extend_48(cc, cp_string);
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(cp_string, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(cp_string, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
             arch::jcc(cc, arch::CC::kNE, slow);
             arch::load16_zx(cc, native_tag, arch::ptr16(endp, static_cast<int>((-ValSize + tag.word_off))));
             arch::cmp_imm(cc, native_tag.r32(), Imm(static_cast<int>(tag._int)));

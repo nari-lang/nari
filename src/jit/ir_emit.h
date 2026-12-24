@@ -31,8 +31,8 @@ struct DirectCallee {
 // NARI_DCS_CENSUS=1: per-emitted-site tally of why a Call could not become a
 // guarded direct call. Static (site) counts, not dynamic frequency.
 struct DcsCensus {
-    uint64_t sites = 0, argc_gt4 = 0, callee_op[64] = {}, cap_not_ok = 0, cap_oob = 0, not_fn = 0, no_meta = 0, native = 0,
-             rest_or_cap0 = 0, arity = 0, fill_gt8 = 0, ok = 0;
+    uint64_t sites = 0, argc_gt4 = 0, callee_op[64] = {}, cap_not_ok = 0, cap_oob = 0, not_fn = 0, no_meta = 0, native = 0, rest_or_cap0 = 0, arity = 0,
+             fill_gt8 = 0, ok = 0;
     ~DcsCensus() {
         if (sites == 0) {
             return;
@@ -40,10 +40,7 @@ struct DcsCensus {
         fprintf(stderr, "\n=== direct-call SITE census (%llu Call sites) ===\n", static_cast<unsigned long long>(sites));
         auto p = [&](const char *n, uint64_t v) {
             if (v) {
-                fprintf(
-                    stderr, "%10llu  %5.1f%%  %s\n", static_cast<unsigned long long>(v),
-                    100.0 * static_cast<double>(v) / static_cast<double>(sites), n
-                );
+                fprintf(stderr, "%10llu  %5.1f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(sites), n);
             }
         };
         p("argc > 4", argc_gt4);

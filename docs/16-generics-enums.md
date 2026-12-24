@@ -117,35 +117,29 @@ in a match arm is an object with the named fields.
 
 ## Creating Enum Values
 
-Enum variants are constructed using helper functions that create objects with special fields:
+Declaring an `enum` generates a constructor function for each variant, named
+after the variant:
 
 ```nari
-// Define constructors for Result<T, E>
-func Ok(value) {
-    return {
-        __variant: "Ok",
-        __data: value
-    };
+enum Direction {
+    North,
+    South
 }
 
-func Err(error) {
-    return {
-        __variant: "Err",
-        __data: error
-    };
-}
-
-// Use the constructors
-let success = Ok(42);
+let d = North();        // unit variants take no arguments
+let success = Ok(42);   // tuple variants take positional arguments
 let failure = Err("something went wrong");
 ```
 
-**Convention:** Constructor function names match variant names.
+An enum value knows which variant it is without storing that in a visible
+field. `keys()` and printing only show real data and methods — for example,
+`print(Ok(42))` prints `Ok(42)`. There is no supported way to fake an enum
+value with a hand-made object: `match` and the `?` operator only recognize
+values built by a variant constructor.
 
-**Note:** The standard library automatically provides `Ok`, `Err`, `Some`, and
-`None` constructors, so you don't need to define them yourself. They are shown
-here to illustrate how enum values work internally. The built-in values also
-come with helper methods:
+The standard library provides `Ok`, `Err`, `Some`, and `None` constructors
+(from the `Result` and `Option` enums). Their values also come with helper
+methods:
 
 - **Option:** `is_some()`, `is_none()`, `unwrap()`, `unwrap_or(default)`,
   `map(fn)`, `and_then(fn)`, `or_else(fn)`, `filter(fn)`
@@ -162,8 +156,8 @@ print(r.is_ok());           // true
 print(r.unwrap_or(0));      // 10
 ```
 
-Declaring your own `enum` also auto-generates constructor functions for each
-variant, so you can write `Some(x)` or `Red` directly without defining them.
+The same applies to enums you declare yourself: constructors are generated
+for every variant, so `Some(x)` and `Red()` work without defining anything.
 
 ## Pattern Matching
 
@@ -261,19 +255,6 @@ let result = match value {
 Represent optional values:
 
 ```nari
-func Some(value) {
-    return {
-        __variant: "Some",
-        __data: value
-    };
-}
-
-func None() {
-    return {
-        __variant: "None"
-    };
-}
-
 func find(arr, predicate) {
     for (item in arr) {
         if (predicate(item)) {
@@ -299,14 +280,6 @@ match found {
 Represent operations that can fail:
 
 ```nari
-func Ok(value) {
-    return { __variant: "Ok", __data: value };
-}
-
-func Err(error) {
-    return { __variant: "Err", __data: error };
-}
-
 func safeDivide(a, b) {
     if (b == 0) {
         let err = Err("Division by zero");
@@ -505,23 +478,13 @@ match result {
 }
 ```
 
-### 4. Keep Constructors Simple
+### 4. Don't Redefine Variant Constructors
 
-Constructor functions should be simple object creators:
-
-```nari
-// Good
-func Ok(value) {
-    return { __variant: "Ok", __data: value };
-}
-
-// Avoid complex logic in constructors
-func Ok(value) {
-    validate(value);
-    log(value);
-    return { __variant: "Ok", __data: transformed(value) };
-}
-```
+Constructors are generated from the `enum` declaration, so there is nothing
+to write. If you define your own function with a variant's name (say, your
+own `Ok`), it shadows the generated constructor — downstream code that
+expects real enum values (libraries returning `Result`, `match`, `?`) will
+no longer recognize what it produces.
 
 ## Next Steps
 

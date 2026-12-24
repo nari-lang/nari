@@ -682,8 +682,7 @@ void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
         totals.cls_loop[c] += lc_loop[c];
     }
     fprintf(
-        stderr, "[GVN] %-24s#%-3u B=%zu | xred=%ld(loop=%ld) part=%ld |", (fn_name && *fn_name) ? fn_name : "<anon>", fn_idx, rpo.size(),
-        fx, fx_loop, part
+        stderr, "[GVN] %-24s#%-3u B=%zu | xred=%ld(loop=%ld) part=%ld |", (fn_name && *fn_name) ? fn_name : "<anon>", fn_idx, rpo.size(), fx, fx_loop, part
     );
     for (int c = 0; c < GC_N; c++) {
         if (lc[c]) {
@@ -886,8 +885,7 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
                 return true;
             };
 
-            if ((in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot) &&
-                in.imm_u32 == s) {
+            if ((in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot) && in.imm_u32 == s) {
                 return true;
             }
             if (in.op == Op::CallMethod && !in.operands.empty()) {
@@ -1116,9 +1114,7 @@ GlobalTypeMap analyze_const_globals(const nari::bytecode::Chunk &chunk) {
     std::unordered_map<uint32_t, GlobalStoreInfo> infos;
 
     // Bytecode shorts are big-endian
-    auto u16_at = [&](const ByteArray &code, size_t pc) -> uint16_t {
-        return uint16_t((uint16_t(code[pc]) << 8) | uint16_t(code[pc + 1]));
-    };
+    auto u16_at = [&](const ByteArray &code, size_t pc) -> uint16_t { return uint16_t((uint16_t(code[pc]) << 8) | uint16_t(code[pc + 1])); };
 
     for (const FunctionMeta &fn : chunk.functions) {
         const ByteArray &code = fn.code;
@@ -1292,9 +1288,8 @@ GlobalIntMap analyze_const_int_globals(const nari::bytecode::Chunk &chunk, const
             const OpCode op = OpCode(code[pc]);
             const uint32_t operand = pc + 2 < code.size() ? (uint32_t(code[pc + 1]) << 8) | code[pc + 2] : UINT32_MAX;
             if (op == OpCode::OP_LOAD_CONST) {
-                top = operand < fn.constants.size() && fn.constants[operand].type == Constant::Type::INT
-                          ? std::optional<int64_t>(fn.constants[operand].as_int)
-                          : std::nullopt;
+                top = operand < fn.constants.size() && fn.constants[operand].type == Constant::Type::INT ? std::optional<int64_t>(fn.constants[operand].as_int)
+                                                                                                         : std::nullopt;
             } else if (op == OpCode::OP_LOAD_ZERO || op == OpCode::OP_LOAD_ONE) {
                 top = op == OpCode::OP_LOAD_ONE ? 1 : 0;
             } else if (op == OpCode::OP_LOAD_VAR) {
@@ -1310,9 +1305,8 @@ GlobalIntMap analyze_const_int_globals(const nari::bytecode::Chunk &chunk, const
                 }
             } else if (op == OpCode::OP_DUP) {
                 // The top value is unchanged.
-            } else if (op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_FALSE || op == OpCode::OP_JUMP_IF_TRUE ||
-                       op == OpCode::OP_JUMP_IF_NONE || op == OpCode::OP_CALL || op == OpCode::OP_RETURN ||
-                       op == OpCode::OP_SELF_TAIL_CALL || op == OpCode::OP_THROW) {
+            } else if (op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_FALSE || op == OpCode::OP_JUMP_IF_TRUE || op == OpCode::OP_JUMP_IF_NONE ||
+                       op == OpCode::OP_CALL || op == OpCode::OP_RETURN || op == OpCode::OP_SELF_TAIL_CALL || op == OpCode::OP_THROW) {
                 top.reset();
                 std::fill(locals.begin(), locals.end(), std::nullopt);
             } else {
@@ -1355,8 +1349,8 @@ IntArraySlots int_array_candidates(const Func &f) {
     for (const Block &b : f.blocks) {
         for (ValueId v : b.insts) {
             const Inst &in = f.inst(v);
-            if (in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot ||
-                in.op == Op::CopySlot || in.op == Op::StrAppendSlot) {
+            if (in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                in.op == Op::StrAppendSlot) {
                 if (in.imm_u32 < f.num_slots) {
                     disqualified[in.imm_u32] = true;
                 }
@@ -2023,8 +2017,8 @@ bool fold_redundant_not(Func &f) {
                 const Inst &a = f.inst(v);
                 const Inst &c = f.inst(b.insts[i + 1]);
                 ValueId x = out_body.back();
-                if (a.op == Op::Not && c.op == Op::Not && !a.operands.empty() && a.operands[0] == x && !c.operands.empty() &&
-                    c.operands[0] == v && f.inst(x).type == Ty::Bool) {
+                if (a.op == Op::Not && c.op == Op::Not && !a.operands.empty() && a.operands[0] == x && !c.operands.empty() && c.operands[0] == v &&
+                    f.inst(x).type == Ty::Bool) {
                     // drop nots, redirect any user of either to X.
                     remap[v] = x;
                     remap[b.insts[i + 1]] = x;
@@ -2241,8 +2235,7 @@ bool fuse_concat_chains(Func &f) {
                 ValueId lhs = f.inst(cur).operands[0];
                 auto pit = pos_in_block.find(lhs);
                 auto uit = uses.find(lhs);
-                if (pit == pos_in_block.end() || f.inst(lhs).op != Op::StrConcat || f.inst(lhs).operands.size() != 2 || uit == uses.end() ||
-                    uit->second != 1) {
+                if (pit == pos_in_block.end() || f.inst(lhs).op != Op::StrConcat || f.inst(lhs).operands.size() != 2 || uit == uses.end() || uit->second != 1) {
                     break;
                 }
                 const size_t lhs_pos = pit->second;
@@ -2385,9 +2378,7 @@ uint32_t analyze_frozen_builtin(const nari::bytecode::Chunk &chunk, const char *
             return UINT32_MAX;
         }
     }
-    auto u16_at = [&](const ByteArray &code, size_t pc) -> uint16_t {
-        return uint16_t((uint16_t(code[pc]) << 8) | uint16_t(code[pc + 1]));
-    };
+    auto u16_at = [&](const ByteArray &code, size_t pc) -> uint16_t { return uint16_t((uint16_t(code[pc]) << 8) | uint16_t(code[pc + 1])); };
     for (const FunctionMeta &fn : chunk.functions) {
         const ByteArray &code = fn.code;
         size_t pc = 0;

@@ -290,8 +290,7 @@ void jit_str_concat(VM *vm) {
             static ShortConcatEntry cache[256];
             uint32_t prefix = 0;
             std::memcpy(&prefix, lhs.data(), lhs.size());
-            const uint64_t ckey =
-                (static_cast<uint64_t>(prefix) << 16) | (static_cast<uint64_t>(lhs.size()) << 8) | static_cast<uint64_t>(iv);
+            const uint64_t ckey = (static_cast<uint64_t>(prefix) << 16) | (static_cast<uint64_t>(lhs.size()) << 8) | static_cast<uint64_t>(iv);
             const size_t slot = ((ckey * 0x9E3779B97F4A7C15ULL) >> 56) & 255;
             ShortConcatEntry &e = cache[slot];
             if (NARI_LIKELY(e.val != 0 && e.key == ckey)) {
@@ -721,8 +720,7 @@ static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Val
     const uint16_t a_tag = a.tag_word();
 
     if (a._raw == b._raw) {
-        return a_tag == Value::TAG_HEAP || a_tag == Value::TAG_INT || a_tag == Value::TAG_BOOL || a_tag == Value::TAG_NONE ||
-               !std::isnan(a.as_number());
+        return a_tag == Value::TAG_HEAP || a_tag == Value::TAG_INT || a_tag == Value::TAG_BOOL || a_tag == Value::TAG_NONE || !std::isnan(a.as_number());
     }
 
     const uint16_t b_tag = b.tag_word();
@@ -1143,9 +1141,8 @@ static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_
             const int64_t index = index_value.get_int();
             if (index >= std::numeric_limits<int>::min() && index <= std::numeric_limits<int>::max()) {
                 const std::string &text = receiver.get_string();
-                const int64_t code = index >= 0 && index < static_cast<int64_t>(text.size())
-                                         ? static_cast<unsigned char>(text[static_cast<size_t>(index)])
-                                         : -1;
+                const int64_t code =
+                    index >= 0 && index < static_cast<int64_t>(text.size()) ? static_cast<unsigned char>(text[static_cast<size_t>(index)]) : -1;
                 vm->stack[slot_base].set_int(code);
                 vm->stack.resize(slot_base + 1);
                 return true;
@@ -1228,9 +1225,9 @@ jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t s
                                                      : "other";
     std::string actual_value = func_val.to_string();
     vm->stack.resize(slot_base);
-    vm->runtime_panic(Value::make_string(
-        "called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")"
-    ));
+    vm->runtime_panic(
+        Value::make_string("called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")")
+    );
     vm->jit_bail = true;
 }
 
@@ -1278,10 +1275,7 @@ struct DcCensus {
         }
         fprintf(stderr, "\n=== direct-call blocker census (total %llu) ===\n", static_cast<unsigned long long>(total));
         auto p = [&](const char *n, uint64_t v) {
-            fprintf(
-                stderr, "%12llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v),
-                100.0 * static_cast<double>(v) / static_cast<double>(total), n
-            );
+            fprintf(stderr, "%12llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(total), n);
         };
         p("native_kind (intrinsic)", native);
         p("no jit_meta / not user fn", no_meta);
@@ -1500,8 +1494,7 @@ void jit_call_value(VM *vm, uint32_t argc, uint32_t callee_label_idx) {
 
 uint64_t jit_string_char_code_at(void *string_obj, int64_t index) {
     const std::string &text = static_cast<StringObj *>(string_obj)->s;
-    const int64_t code =
-        index >= 0 && index < static_cast<int64_t>(text.size()) ? static_cast<unsigned char>(text[static_cast<size_t>(index)]) : -1;
+    const int64_t code = index >= 0 && index < static_cast<int64_t>(text.size()) ? static_cast<unsigned char>(text[static_cast<size_t>(index)]) : -1;
     return Value::make_int(code).raw_bits();
 }
 
@@ -1547,8 +1540,7 @@ void jit_call_js_to_number(VM *vm) {
     vm->jit_safepoint();
 }
 
-static NARI_ALWAYS_INLINE bool
-jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
+static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
     if (NARI_UNLIKELY(!d || !d->handler.is_object())) {
         return false;
     }
@@ -1576,9 +1568,7 @@ jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value 
     CallFrame *saved_frame_end = vm->frames.storage_end;
     Value *saved_stack_end = vm->stack.storage_end;
     const size_t locals_needed = fast_func->var_names.size();
-    if (NARI_UNLIKELY(
-            saved_frame_end >= vm->frames.storage_begin + MAX_CALL_DEPTH || saved_stack_end + locals_needed > vm->stack.storage_capacity
-        )) {
+    if (NARI_UNLIKELY(saved_frame_end >= vm->frames.storage_begin + MAX_CALL_DEPTH || saved_stack_end + locals_needed > vm->stack.storage_capacity)) {
         return false;
     }
     Value *dst = saved_stack_end;
@@ -1646,6 +1636,15 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
 
     auto &fdata = func.get_function();
     const std::string &fname = fdata.name;
+
+    // Enum variant ctor: build a variant value directly (no call overhead).
+    if (fdata.variant_id) {
+        Value *argv = (argc > 0) ? &vm->stack[args_base] : nullptr;
+        Value result = vm->runtime->make_variant_value(fdata.variant_id, argv, argc);
+        vm->stack.resize(args_base - 1); // pop args + func
+        vm->push(result);
+        return;
+    }
 
     // fast path: builtin's member-fn pointer is pre-resolved on FunctionData, skips a name-hash lookup
     if (fdata.jit_builtin_id) {
@@ -2038,9 +2037,8 @@ void jit_method_char_code_at(VM *vm) {
         if (NARI_LIKELY(recv.is_string() && arg.is_int())) {
             const std::string &str = recv.get_string();
             const int64_t idx = arg.get_int();
-            const int64_t code = (idx >= 0 && static_cast<size_t>(idx) < str.size())
-                                     ? static_cast<int64_t>(static_cast<unsigned char>(str[static_cast<size_t>(idx)]))
-                                     : -1;
+            const int64_t code =
+                (idx >= 0 && static_cast<size_t>(idx) < str.size()) ? static_cast<int64_t>(static_cast<unsigned char>(str[static_cast<size_t>(idx)])) : -1;
             vm->peek(1) = Value::make_int(code);
             vm->stack.pop_back();
             return;
@@ -2230,8 +2228,7 @@ void jit_method_starts_with(VM *vm) {
             const std::string &str = recv.get_string();
             const std::string &prefix = arg.get_string();
             const size_t plen = prefix.size();
-            bool r = plen == 0 || (str.size() >= plen && str[0] == prefix[0] &&
-                                   (plen == 1 || std::memcmp(str.data() + 1, prefix.data() + 1, plen - 1) == 0));
+            bool r = plen == 0 || (str.size() >= plen && str[0] == prefix[0] && (plen == 1 || std::memcmp(str.data() + 1, prefix.data() + 1, plen - 1) == 0));
             vm->peek(1) = Value::make_bool(r);
             vm->stack.pop_back();
             return;
@@ -2900,10 +2897,7 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
             vm->push(Value::none());
         } else {
             // a handle is not it's result
-            fprintf(
-                stderr, "RuntimeError: unknown handle member '%s' (valid: await, ready, failed, error, status_code, duration)\n",
-                name.c_str()
-            );
+            fprintf(stderr, "RuntimeError: unknown handle member '%s' (valid: await, ready, failed, error, status_code, duration)\n", name.c_str());
             vm->has_error = true;
             vm->push(Value::none());
         }

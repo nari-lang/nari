@@ -81,8 +81,7 @@ static size_t find_top_level_format_colon(const std::string &expr) {
                 }
                 break;
             case '?':
-                if (paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && i > 0 &&
-                    std::isspace(static_cast<unsigned char>(expr[i - 1])) &&
+                if (paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && i > 0 && std::isspace(static_cast<unsigned char>(expr[i - 1])) &&
                     (i + 1 == expr.size() || (expr[i + 1] != '?' && expr[i + 1] != '.'))) {
                     ++ternaries;
                 }
@@ -104,8 +103,7 @@ static size_t find_top_level_format_colon(const std::string &expr) {
     return std::string::npos;
 }
 
-std::vector<Token>
-tokenize(const std::string &src, const std::string &filename, std::vector<LexError> *errors, std::vector<Token> *comments) {
+std::vector<Token> tokenize(const std::string &src, const std::string &filename, std::vector<LexError> *errors, std::vector<Token> *comments) {
     std::vector<Token> tokens_out;
     bool separated = true;
     auto push_tok = [&](TokenKind k, std::string txt, int line, int col) {
@@ -431,14 +429,13 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                 "return", "typeof", "new", "delete", "yield", "void", "not", "case", "in",
             };
             bool prev_can_end_expr =
-                !tokens_out.empty() &&
-                (tokens_out.back().kind == TokenKind::TK_NUMBER || tokens_out.back().kind == TokenKind::TK_STRING ||
-                 tokens_out.back().kind == TokenKind::TK_RPAREN || tokens_out.back().kind == TokenKind::TK_RBRACKET ||
-                 tokens_out.back().kind == TokenKind::TK_RBRACE || tokens_out.back().kind == TokenKind::TK_PLUSPLUS ||
-                 tokens_out.back().kind == TokenKind::TK_MINUSMINUS || tokens_out.back().kind == TokenKind::TK_PROPAGATE ||
-                 // TK_REGEX itself can end an expression (/pattern/.test(x) / 2)
-                 tokens_out.back().kind == TokenKind::TK_REGEX ||
-                 (tokens_out.back().kind == TokenKind::TK_IDENT && !kPrefixKeywords.count(tokens_out.back().text)));
+                !tokens_out.empty() && (tokens_out.back().kind == TokenKind::TK_NUMBER || tokens_out.back().kind == TokenKind::TK_STRING ||
+                                        tokens_out.back().kind == TokenKind::TK_RPAREN || tokens_out.back().kind == TokenKind::TK_RBRACKET ||
+                                        tokens_out.back().kind == TokenKind::TK_RBRACE || tokens_out.back().kind == TokenKind::TK_PLUSPLUS ||
+                                        tokens_out.back().kind == TokenKind::TK_MINUSMINUS || tokens_out.back().kind == TokenKind::TK_PROPAGATE ||
+                                        // TK_REGEX itself can end an expression (/pattern/.test(x) / 2)
+                                        tokens_out.back().kind == TokenKind::TK_REGEX ||
+                                        (tokens_out.back().kind == TokenKind::TK_IDENT && !kPrefixKeywords.count(tokens_out.back().text)));
             if (prev_can_end_expr) {
                 push_tok(TokenKind::TK_SLASH, "/", line, col);
                 advance();
@@ -731,8 +728,7 @@ tokenize(const std::string &src, const std::string &filename, std::vector<LexErr
                     tok.line = start_line;
                     tok.col = start_col;
                     if (errors) {
-                        errors->push_back({ filename, start_line, start_col,
-                                            "Invalid hex literal: expected at least one hex digit after 0x" });
+                        errors->push_back({ filename, start_line, start_col, "Invalid hex literal: expected at least one hex digit after 0x" });
                         push_tok(TokenKind::TK_EOF, "", line, col);
                         return tokens_out;
                     }

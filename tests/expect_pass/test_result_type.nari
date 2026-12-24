@@ -82,18 +82,17 @@ func test_binding() {
     print(result);  // "The value is: 42"
 }
 
-// Result methods remain independent closures and retain their payload after
-// extraction from the Result object.
-func test_extracted_result_methods() {
+// Result methods are shared functions, called through the receiver like plain object methods.
+func test_shared_result_methods() {
     let first = Ok(41);
     let second = Ok(99);
-    let unwrap_first = first.unwrap;
-    let unwrap_second = second.unwrap;
+    assert(first.unwrap == second.unwrap, "Result methods are not shared between values");
+    assert(first.unwrap() == 41, "method read the wrong payload");
+    assert(second.unwrap() == 99, "method read the wrong payload");
     first = null;
     second = null;
     __gc_collect();
-    assert(unwrap_first() == 41, "extracted method lost first payload");
-    assert(unwrap_second() == 99, "Result methods shared the wrong payload");
+    assert(Ok(7).unwrap() == 7, "methods broke after other values were collected");
 }
 
 func test_overridden_result_constructors() {
@@ -119,11 +118,11 @@ func test_builtin_result_surface() {
     assert(ok.map_err(func(x) { return x; }).unwrap() == 7, "fast Ok map_err differs");
     assert(ok.and_then(func(x) { return Ok(x + 2); }).unwrap() == 9, "fast Ok and_then differs");
     assert(ok.or_else(func(x) { return Ok(0); }).unwrap() == 7, "fast Ok or_else differs");
-    assert(ok.unwrap != other.unwrap, "capturing methods must have fresh identity");
+    assert(ok.unwrap == other.unwrap, "Result methods must be shared between values");
     assert(ok.unwrap == ok.unwrap, "repeated method reads must preserve identity");
-    assert(keys(ok).length() == 13, "fast Ok keys differ");
+    assert(keys(ok).length() == 10, "Ok keys must list only the public methods");
     let reflected = other.values();
-    assert(typeof(reflected[6]) == "function", "values() must materialize lazy methods");
+    assert(typeof(reflected[6]) == "function", "values() must include the methods");
 
     let err = JSON.parse("{");
     assert(!err.is_ok() && err.is_err(), "fast Err predicates differ");
@@ -148,7 +147,7 @@ test_error_match();
 test_option();
 test_literal_patterns();
 test_binding();
-test_extracted_result_methods();
+test_shared_result_methods();
 test_overridden_result_constructors();
 test_builtin_result_surface();
 

@@ -59,7 +59,7 @@ bool NariLspServer::resolve_symbol_at(const std::string &uri, int line, int col,
     int cursor_line_1 = line + 1;
 
     if (word == "this") {
-        std::string this_class = resolve_receiver_class_name(doc.symbols, doc.classes, "this", doc_fs_path, cursor_line_1);
+        std::string this_class = resolve_receiver_class_name({ doc.symbols, doc.classes, doc_fs_path, cursor_line_1 }, "this");
         if (!this_class.empty()) {
             for (const auto &ci : doc.classes) {
                 if (ci.name != this_class) {
@@ -99,7 +99,7 @@ bool NariLspServer::resolve_symbol_at(const std::string &uri, int line, int col,
             }
         }
         if (!found) {
-            std::string receiver_class = resolve_receiver_class_name(doc.symbols, doc.classes, receiver, doc_fs_path, cursor_line_1);
+            std::string receiver_class = resolve_receiver_class_name({ doc.symbols, doc.classes, doc_fs_path, cursor_line_1 }, receiver);
             if (!receiver_class.empty()) {
                 bool static_only = (receiver == receiver_class);
                 if (const MemberInfo *member = find_class_member(doc.classes, receiver_class, word, static_only)) {

@@ -41,9 +41,7 @@ ASMJIT_NOINLINE double nari_fast_sin(double x) noexcept {
     int q = static_cast<int>((ki & 3));
     double x2 = x * x;
     // sin Horner: x * (1 + x^2 * (a3 + x^2 * (a5 + x^2 * (a7 + x^2 * a9))))
-    double s =
-        x *
-        (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
+    double s = x * (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
     // cos Horner: 1 + x^2 * (b2 + x^2 * (b4 + x^2 * (b6 + x^2 * b8)))
     double c = 1.0 + x2 * (-5.0e-1 + x2 * (4.1666666666666664e-2 + x2 * (-1.3888888888888889e-3 + x2 * 2.4801587301587302e-5)));
     if (q == 0) {
@@ -69,9 +67,7 @@ ASMJIT_NOINLINE double nari_fast_cos(double x) noexcept {
     int64_t ki = static_cast<int64_t>(k);
     int q = static_cast<int>((ki & 3));
     double x2 = x * x;
-    double s =
-        x *
-        (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
+    double s = x * (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
     double c = 1.0 + x2 * (-5.0e-1 + x2 * (4.1666666666666664e-2 + x2 * (-1.3888888888888889e-3 + x2 * 2.4801587301587302e-5)));
     if (q == 0) {
         return c;
@@ -179,17 +175,14 @@ struct AsmVEntry {
     bool has_imm_rhs = false;   // true when RHS is immediate (skip register load)
     int32_t imm_rhs_val = 0;    // immediate value for RHS comparison
 
-    AsmVEntry()
-        : gp(), aux_gp(), xmm(), type(TraceType::Unknown), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
+    AsmVEntry() : gp(), aux_gp(), xmm(), type(TraceType::Unknown), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
     }
-    AsmVEntry(arch::Gp r, TraceType t)
-        : gp(r), aux_gp(), xmm(), type(t), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
+    AsmVEntry(arch::Gp r, TraceType t) : gp(r), aux_gp(), xmm(), type(t), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
     }
     AsmVEntry(arch::Gp r, arch::Gp aux, TraceType t)
         : gp(r), aux_gp(aux), xmm(), type(t), has_aux_gp(true), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
     }
-    AsmVEntry(arch::Vec r, TraceType t)
-        : gp(), aux_gp(), xmm(r), type(t), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
+    AsmVEntry(arch::Vec r, TraceType t) : gp(), aux_gp(), xmm(r), type(t), has_aux_gp(false), is_lazy_cmp(false), is_float_cmp(false), is_const_one(false) {
     }
 
     // lazy integer comparison
@@ -619,9 +612,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     // loop start label
     cc.bind(lbl_loop);
 
-    auto obj_slot_cache_key = [&](uint16_t slot, uint32_t prop_slot_index) -> uint64_t {
-        return (uint64_t(slot) << 32) | uint64_t(prop_slot_index);
-    };
+    auto obj_slot_cache_key = [&](uint16_t slot, uint32_t prop_slot_index) -> uint64_t { return (uint64_t(slot) << 32) | uint64_t(prop_slot_index); };
 
     auto get_obj_slot_addr = [&](const AsmVEntry &obj_entry, uint16_t obj_slot, uint32_t prop_slot_index) -> arch::Gp {
         uint64_t key = obj_slot_cache_key(obj_slot, prop_slot_index);
@@ -858,8 +849,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                         const auto &s2 = opt_steps[step_idx + 2];
                         const auto &s3 = opt_steps[step_idx + 3];
                         const auto &s4 = opt_steps[step_idx + 4];
-                        if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar &&
-                            s3.slot == step.slot && s4.kind == Kind::Pop) {
+                        if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
+                            s4.kind == Kind::Pop) {
 #if NARI_JIT_ARM64
                             cc.add(it->second, it->second, asmjit::Imm(1));
 #else
@@ -869,8 +860,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                             break;
                         }
                         // LoadIntVar(s), LoadIntConst(N), IntAdd, StoreIntVar(s), Pop -> add imm
-                        if (s1.kind == Kind::LoadIntConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar &&
-                            s3.slot == step.slot && s4.kind == Kind::Pop) {
+                        if (s1.kind == Kind::LoadIntConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
+                            s4.kind == Kind::Pop) {
                             int32_t imm = static_cast<int32_t>(s1.int_val);
 #if NARI_JIT_ARM64
                             if (imm >= 0 && imm <= 4095) {
@@ -887,8 +878,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                             break;
                         }
                         // LoadIntVar(s), LoadOneConst, IntSub, StoreIntVar(s), Pop -> decrement
-                        if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntSub && s3.kind == Kind::StoreIntVar &&
-                            s3.slot == step.slot && s4.kind == Kind::Pop) {
+                        if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntSub && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
+                            s4.kind == Kind::Pop) {
 #if NARI_JIT_ARM64
                             cc.sub(it->second, it->second, asmjit::Imm(1));
 #else
@@ -1927,8 +1918,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 arch::Gp inline_kind = cc.new_gp64("cic_ik");
                 arch::load32_zx_mem(cc, inline_kind, arch::ptr(fn_ptr, static_cast<int>(FDInlineKindOff)));
                 arch::cmp_imm_jcc(
-                    cc, inline_kind,
-                    static_cast<int32_t>((step.kind == Kind::ClosureAddConst ? JitInlineKind::ClosureAddConst : JitInlineKind::ClosureInc)),
+                    cc, inline_kind, static_cast<int32_t>((step.kind == Kind::ClosureAddConst ? JitInlineKind::ClosureAddConst : JitInlineKind::ClosureInc)),
                     arch::CC::kNE, fallback
                 );
 
@@ -2058,9 +2048,7 @@ done:
     cc.bind(shutdown_requested);
     {
         InvokeNode *invoke;
-        arch::invoke_imm(
-            cc, &invoke, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_poll_shutdown)), FuncSignature::build<void, void *>()
-        );
+        arch::invoke_imm(cc, &invoke, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_poll_shutdown)), FuncSignature::build<void, void *>());
         invoke->set_arg(0, vm_ptr);
     }
     cc.ret();

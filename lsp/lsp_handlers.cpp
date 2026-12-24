@@ -485,7 +485,7 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 }
             }
 
-            std::string receiver_class = resolve_receiver_class_name(docs[uri].symbols, docs[uri].classes, receiver, doc_fs_path, cursor_line_1);
+            std::string receiver_class = resolve_receiver_class_name({ docs[uri].symbols, docs[uri].classes, doc_fs_path, cursor_line_1 }, receiver);
             if (!receiver_class.empty()) {
                 bool static_only = (receiver == receiver_class);
                 for (const auto &ci : docs[uri].classes) {
@@ -566,6 +566,16 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                                 }
                             }
                         }
+                        // Class instance method call: c.m().x
+                        std::string recv_class = resolve_receiver_class_name({ docs[uri].symbols, docs[uri].classes, doc_path_c, cursor_line_c }, obj);
+                        if (!recv_class.empty()) {
+                            if (const MemberInfo *mi = find_class_member(docs[uri].classes, recv_class, member)) {
+                                if (!mi->return_type.empty()) {
+                                    return mi->return_type;
+                                }
+                                return return_type_of(mi->detail);
+                            }
+                        }
                     }
                     return std::string();
                 }
@@ -582,7 +592,8 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                         return return_type_of(it->second.detail);
                     }
                 }
-                return std::string();
+                // Direct variant ctor call: Err(9).x -> Result members.
+                return variant_ctor_enum_name(callee);
             };
             std::function<std::string(std::string)> resolve_expr_return = [&](std::string expr) {
                 if (expr.size() >= 6 && expr.compare(expr.size() - 6, 6, ".await") == 0) {
@@ -660,6 +671,27 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                     { "and_then", "func and_then(f: function)" }, { "or_else", "func or_else(f: function)" },
                 };
                 for (const auto &[mname, mdetail] : result_members) {
+                    if (!starts_with(mname, prefix)) {
+                        continue;
+                    }
+                    json item;
+                    item["label"] = mname;
+                    item["detail"] = mdetail;
+                    item["kind"] = starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
+                    items.push_back(std::move(item));
+                }
+                send_items();
+                return;
+            }
+            if (starts_with(rtype, "Option")) {
+                static const std::pair<std::string, std::string> option_members[] = {
+                    { "is_some", "func is_some() -> bool" }, { "is_none", "func is_none() -> bool" },
+                    { "expect", "func expect(msg: string)" }, { "unwrap", "func unwrap()" },
+                    { "unwrap_or", "func unwrap_or(default)" }, { "map", "func map(f: function)" },
+                    { "and_then", "func and_then(f: function)" }, { "or_else", "func or_else(f: function)" },
+                    { "filter", "func filter(pred: function)" },
+                };
+                for (const auto &[mname, mdetail] : option_members) {
                     if (!starts_with(mname, prefix)) {
                         continue;
                     }
@@ -995,7 +1027,7 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
                 }
             }
             if (!found_sym) {
-                std::string receiver_class = resolve_receiver_class_name(docs[uri].symbols, docs[uri].classes, receiver, doc_fs_path_h, cursor_line_1h);
+                std::string receiver_class = resolve_receiver_class_name({ docs[uri].symbols, docs[uri].classes, doc_fs_path_h, cursor_line_1h }, receiver);
                 if (!receiver_class.empty()) {
                     bool static_only = (receiver == receiver_class);
                     if (const MemberInfo *member = find_class_member(docs[uri].classes, receiver_class, word, static_only)) {
@@ -1176,7 +1208,7 @@ void NariLspServer::handle_signature_help(const json &id, const json &params) {
             documentation = sym->doc_comment;
         }
     } else {
-        std::string receiver_type = resolve_receiver_class_name(doc.symbols, doc.classes, receiver, filename, line + 1);
+        std::string receiver_type = resolve_receiver_class_name({ doc.symbols, doc.classes, filename, line + 1 }, receiver);
         if (const MemberInfo *member = find_class_member(doc.classes, receiver_type, name)) {
             detail = member->detail;
             documentation = member->doc_comment;

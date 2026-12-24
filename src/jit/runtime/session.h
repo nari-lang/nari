@@ -30,8 +30,7 @@ class JitSession final {
     bool method_compiled(uint32_t idx) const {
         return method_entry(idx) != nullptr;
     }
-    MethodJITBase::CompiledFunc
-    compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr, bool captures_ok = false);
+    MethodJITBase::CompiledFunc compile_method(const bytecode::Chunk &chunk, uint32_t idx, bytecode::VM *vm = nullptr, bool captures_ok = false);
     bytecode::LeafMethodFn compile_leaf_method(const bytecode::Chunk &chunk, uint32_t idx, const ClassLayout *layout) {
         return this->method ? this->method->compile_leaf_method_for_layout(chunk, idx, layout) : nullptr;
     }

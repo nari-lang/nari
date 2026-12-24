@@ -335,8 +335,7 @@ size_t GarbageCollector::sweep() {
             case ValueTag::Array: {
                 auto *aobj = static_cast<ArrayObj *>(g);
                 if (NARI_LIKELY(
-                        memory_limit == 0 && recycled_arrays.size() < 16384 && !aobj->properties && aobj->v.capacity() > 0 &&
-                        aobj->v.capacity() <= 32
+                        memory_limit == 0 && recycled_arrays.size() < 16384 && !aobj->properties && aobj->v.capacity() > 0 && aobj->v.capacity() <= 32
                     )) {
                     aobj->v.clear();
                     aobj->gc_marked = false;
@@ -414,6 +413,5 @@ size_t GarbageCollector::force_collect(const std::vector<const Value *> &roots) 
 
 // TODO?: consolidate these variables into the Stats struct so that we can just directly return that instead of copying
 GarbageCollector::Stats GarbageCollector::get_stats() const {
-    return Stats{ tracked_count,   allocation_count, total_collections,    total_collected,
-                  total_allocated, peak_tracked,     collection_threshold, enabled };
+    return Stats{ tracked_count, allocation_count, total_collections, total_collected, total_allocated, peak_tracked, collection_threshold, enabled };
 }

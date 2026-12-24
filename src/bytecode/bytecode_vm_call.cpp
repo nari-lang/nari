@@ -36,6 +36,10 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     }
     const auto &fn = func_val.get_function();
 
+    if (fn.variant_id) {
+        return runtime->make_variant_value(fn.variant_id, args, argc);
+    }
+
     // Resolve the bytecode function index
     // this runs on every trap invocation so we cache the resolved index on the FunctionData to avoid re-hashing
     uint32_t func_idx;
@@ -65,8 +69,8 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
         }
     }
     if (NARI_LIKELY(
-            fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver &&
-            !gdb_nari_active && ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH
+            fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver && !gdb_nari_active &&
+            ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH
         )) {
         const size_t locals_needed = fast_func->var_names.size();
         if (NARI_LIKELY(saved_stack_end + locals_needed <= stack.storage_capacity)) {
@@ -139,8 +143,7 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
     FunctionMeta *fast_func = &chunk->functions[func_idx];
     auto fast_compiled = fast_func->jit_entry;
     if (NARI_LIKELY(
-            fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 &&
-            saved_frame_depth < MAX_CALL_DEPTH
+            fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 && saved_frame_depth < MAX_CALL_DEPTH
         )) {
         const size_t locals_needed = fast_func->var_names.size();
         if (NARI_LIKELY(saved_stack_size + locals_needed <= stack.capacity())) {
@@ -345,9 +348,7 @@ bool VM::dispatch_throw(Value error) {
         // catch_ip must be a valid offset inside the current function
         FunctionMeta *fn = current_function();
         if (!fn || handler.catch_ip >= fn->code.size()) {
-            fprintf(
-                stderr, "warning: try handler catch_ip=%zu out of range (code.size()=%zu)\n", handler.catch_ip, fn ? fn->code.size() : 0
-            );
+            fprintf(stderr, "warning: try handler catch_ip=%zu out of range (code.size()=%zu)\n", handler.catch_ip, fn ? fn->code.size() : 0);
             break;
         }
 
@@ -388,6 +389,9 @@ void VM::tick_event_loop() {
 }
 
 void VM::register_chunk_functions(size_t from) {
+    if (from == 0) {
+        runtime->build_variant_descriptors();
+    }
     for (size_t i = from; i < chunk->functions.size(); i++) {
         FunctionMeta &fmeta = chunk->functions[i];
         fmeta.self_idx = static_cast<uint32_t>(i);
@@ -395,6 +399,20 @@ void VM::register_chunk_functions(size_t from) {
         fmeta.jit_inline_kind = cls.kind;
         fmeta.jit_inline_imm = cls.imm;
         const std::string &name = fmeta.name;
+        if (name != "<main>" && !name.empty() && !fmeta.variant_name.empty()) {
+            // Enum ctor: register a native variant constructor instead of
+            // the generated AST function (which stays in the chunk, unused).
+            uint16_t desc_id =
+                runtime->find_or_create_variant_descriptor(fmeta.enum_name, fmeta.variant_name, fmeta.variant_payload_kind, fmeta.variant_struct_fields);
+            Value ctor = Value::make_function(fmeta.variant_name);
+            ctor.get_function().variant_id = desc_id;
+            globals[name] = ctor;
+            std::string local_alias = Parser::get_exported_function_local_name(name);
+            if (!local_alias.empty()) {
+                globals[local_alias] = ctor;
+            }
+            continue;
+        }
         if (name != "<main>" && !name.empty()) {
             func_indices[name] = i;
             // also register as global so OP_LOAD_GLOBAL can find them

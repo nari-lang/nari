@@ -22,9 +22,6 @@ bool close_file(FILE *&stream, std::error_code &error);
 // Files are opened in binary mode. Success includes closing the file without
 // error; an empty file is a successful read of an empty string.
 bool read_file(const std::string &path, std::string &output, std::error_code &error, const std::atomic<bool> *cancel = nullptr);
-bool write_file(
-    const std::string &path, const void *data, size_t size, std::error_code &error, bool append = false,
-    const std::atomic<bool> *cancel = nullptr
-);
+bool write_file(const std::string &path, const void *data, size_t size, std::error_code &error, bool append = false, const std::atomic<bool> *cancel = nullptr);
 
 } // namespace nari

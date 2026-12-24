@@ -357,8 +357,7 @@ Value ScriptRuntime::builtin_parse_int(Value *args, size_t argc, const CallExpr 
             if (p != std::string::npos && (text[p] == '+' || text[p] == '-')) {
                 p = text.find_first_not_of(" \t\n\r\f\v", p + 1);
             }
-            base =
-                (p != std::string::npos && p + 1 < text.size() && text[p] == '0' && (text[p + 1] == 'x' || text[p + 1] == 'X')) ? 16 : 10;
+            base = (p != std::string::npos && p + 1 < text.size() && text[p] == '0' && (text[p + 1] == 'x' || text[p + 1] == 'X')) ? 16 : 10;
         }
         char *end = nullptr;
         errno = 0;
@@ -377,17 +376,13 @@ Value ScriptRuntime::builtin_parse_int(Value *args, size_t argc, const CallExpr 
                 neg = prefix[p] == '-';
                 ++p;
             }
-            if (base == 16 && p != std::string::npos && p + 1 < prefix.size() && prefix[p] == '0' &&
-                (prefix[p + 1] == 'x' || prefix[p + 1] == 'X')) {
+            if (base == 16 && p != std::string::npos && p + 1 < prefix.size() && prefix[p] == '0' && (prefix[p + 1] == 'x' || prefix[p + 1] == 'X')) {
                 p += 2;
             }
             double d = 0.0;
             for (; p != std::string::npos && p < prefix.size(); ++p) {
                 char ch = prefix[p];
-                int digit = (ch >= '0' && ch <= '9')   ? ch - '0'
-                            : (ch >= 'a' && ch <= 'z') ? ch - 'a' + 10
-                            : (ch >= 'A' && ch <= 'Z') ? ch - 'A' + 10
-                                                       : -1;
+                int digit = (ch >= '0' && ch <= '9') ? ch - '0' : (ch >= 'a' && ch <= 'z') ? ch - 'a' + 10 : (ch >= 'A' && ch <= 'Z') ? ch - 'A' + 10 : -1;
                 if (digit < 0 || digit >= base) {
                     break;
                 }

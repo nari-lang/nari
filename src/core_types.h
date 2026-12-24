@@ -450,6 +450,8 @@ struct Value {
     std::string to_string(bool in_container_context = false) const;
     std::string to_string_impl(bool in_container_context, std::vector<const void *> &seen) const;
     static bool values_equal(const Value &a, const Value &b);
+    // Deep payload comparison for variant equality (struct/tuple payloads).
+    static bool variant_payload_equal(const Value &a, const Value &b);
     static bool values_strict_equal(const Value &a, const Value &b);
     static bool compare_ordered(const Value &a, const Value &b, int &cmp);
     static bool values_lt(const Value &a, const Value &b);
@@ -484,8 +486,7 @@ class OwnedArray {
         std::copy(other.begin(), other.end(), storage_begin);
         storage_end = storage_begin + other.size();
     }
-    OwnedArray(OwnedArray &&other) noexcept
-        : storage_begin(other.storage_begin), storage_end(other.storage_end), storage_capacity(other.storage_capacity) {
+    OwnedArray(OwnedArray &&other) noexcept : storage_begin(other.storage_begin), storage_end(other.storage_end), storage_capacity(other.storage_capacity) {
         other.reset_empty();
     }
     explicit OwnedArray(std::vector<T> elements) : OwnedArray() {
@@ -933,6 +934,10 @@ struct ObjectExtras : PooledHeapObject<ObjectExtras> {
     LazyFieldFactory lazy_field_factory = nullptr;
     LazyFieldInvoker lazy_field_invoker = nullptr;
     Value lazy_payload;
+    // Enum variant state: 1-based descriptor id, 0 = not a variant.
+    uint16_t variant_desc = 0;
+    std::string variant_display; // variant name
+    uint8_t variant_kind = 0;    // payload kind (0 unit, 1 single, 2 tuple, 3 struct)
     CapturesList lazy_captures;
 };
 
@@ -1080,6 +1085,8 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     bool jit_js_undefined_params = false;
     // 1-based index into ScriptRuntime::jit_builtin_table(); 0 == not a builtin.
     uint16_t jit_builtin_id = 0;
+    // Enum variant ctor: 1-based variant descriptor id, 0 = not a variant ctor.
+    uint16_t variant_id = 0;
     int64_t jit_inline_imm = 0;
 
     // cold

@@ -34,30 +34,22 @@ static inline int64_t value_as_int_safe(const Value &v) noexcept {
     return v.is_int() ? v.get_int() : safe_double_to_i64(v.as_number());
 }
 
-// Result/Option enum values are plain objects carrying __enum/__variant fields.
+// Variant tags live outside the field table; see OP_VARIANT_ENUM/TAG.
 // This is identical to the check the propagation operator itself performs.
-static bool is_err_result(const Value &v) {
-    if (!v.is_object()) {
-        return false;
-    }
-    const ObjectObj *obj = v.get_obj_ptr();
-    if (!obj) {
-        return false;
-    }
-    const Value *enum_name = obj->get_field("__enum");
-    const Value *variant = obj->get_field("__variant");
-    return enum_name && variant && enum_name->is_string() && variant->is_string() && enum_name->get_string() == "Result" &&
-           variant->get_string() == "Err";
+static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
+    const uint16_t desc_id = ScriptRuntime::variant_desc_of(v);
+    const auto *desc = runtime.variant_descriptor(desc_id);
+    return desc && desc->enum_name == "Result" && desc->variant_name == "Err";
 }
 
 // An Err that propagates out of the program entry point (top-level code or the auto-called start()) has no caller
 // Report it instead of silently discarding it
-static bool report_entry_error(const Value &v) {
-    if (!is_err_result(v)) {
+static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
+    if (!is_err_result(runtime, v)) {
         return false;
     }
-    const Value *payload = v.get_obj_ptr()->get_field("__data");
-    std::fprintf(stderr, "Error: %s\n", payload ? payload->to_string().c_str() : "<unknown error>");
+    const Value payload = ScriptRuntime::variant_payload_of(v);
+    std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
     return true;
 }
 
@@ -221,6 +213,23 @@ bool VM::execute_instruction() {
             case OpCode::OP_LOAD_BUILTIN: {
                 uint16_t id = read_short();
                 VM::push(get_internal_builtin(id));
+                break;
+            }
+            case OpCode::OP_VARIANT_TAG: {
+                Value receiver = pop();
+                const auto *desc = runtime->variant_descriptor(ScriptRuntime::variant_desc_of(receiver));
+                push(desc ? desc->variant_value : Value::none());
+                break;
+            }
+            case OpCode::OP_VARIANT_ENUM: {
+                Value receiver = pop();
+                const auto *desc = runtime->variant_descriptor(ScriptRuntime::variant_desc_of(receiver));
+                push(desc ? desc->enum_value : Value::none());
+                break;
+            }
+            case OpCode::OP_VARIANT_DATA: {
+                Value receiver = pop();
+                push(ScriptRuntime::variant_payload_of(receiver));
                 break;
             }
 
@@ -699,8 +708,7 @@ bool VM::execute_instruction() {
                                               : func_ref.is_object() ? "object"
                                                                      : "other";
                     runtime_panic(Value::make_string(
-                        "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " +
-                        func_ref.to_string() + ")"
+                        "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + func_ref.to_string() + ")"
                     ));
                     return false;
                 }
@@ -743,15 +751,17 @@ bool VM::execute_instruction() {
                     }
                     args_ptr = arg_buf;
                 } else {
-                    arg_vec.assign(
-                        std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc)
-                    );
+                    arg_vec.assign(std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc));
                     args_ptr = arg_vec.data();
                 }
                 // copy func out before trimming (func_ref is a reference into stack[args_base-1]).
                 Value func_copy = std::move(stack[args_base - 1]);
                 stack.resize(args_base - 1);
                 const auto &fn2 = func_copy.get_function();
+                if (fn2.variant_id) {
+                    VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
+                    break;
+                }
 
                 ScriptRuntime::BuiltinFn builtin_fn = nullptr;
                 if (fn2.jit_builtin_id) {
@@ -1071,9 +1081,7 @@ bool VM::execute_instruction() {
                         VM::push(std::move(result));
                         break;
                     }
-                    runtime_panic(
-                        Value::make_string("called a non-function value with spread arguments: '" + chunk->strings[callee_label_idx] + "'")
-                    );
+                    runtime_panic(Value::make_string("called a non-function value with spread arguments: '" + chunk->strings[callee_label_idx] + "'"));
                     return false;
                 }
                 const auto &fn = func_ref.get_function();
@@ -1104,14 +1112,16 @@ bool VM::execute_instruction() {
                     }
                     args_ptr = arg_buf;
                 } else {
-                    arg_vec.assign(
-                        std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc)
-                    );
+                    arg_vec.assign(std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc));
                     args_ptr = arg_vec.data();
                 }
                 Value func_copy = std::move(stack[args_base - 1]);
                 stack.resize(args_base - 1);
                 const auto &fn2 = func_copy.get_function();
+                if (fn2.variant_id) {
+                    VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
+                    break;
+                }
                 ScriptRuntime::BuiltinFn builtin_fn = nullptr;
                 if (fn2.jit_builtin_id) {
                     builtin_fn = ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id];
@@ -1434,9 +1444,7 @@ bool VM::execute_instruction() {
                             // compiler-internal speculative probes stay silent, as for objects below.
                             VM::push(Value::none());
                         } else {
-                            bytecode_runtime_fatal(
-                                "Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name
-                            );
+                            bytecode_runtime_fatal("Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name);
                             has_error = true;
                             return false;
                         }
@@ -1471,9 +1479,7 @@ bool VM::execute_instruction() {
                         if (starts_with(name, "__")) {
                             VM::push(Value::none());
                         } else {
-                            bytecode_runtime_fatal(
-                                "Cannot access property '" + name + "' on " + (obj.is_none() ? "null" : "non-object") + " value", name
-                            );
+                            bytecode_runtime_fatal("Cannot access property '" + name + "' on " + (obj.is_none() ? "null" : "non-object") + " value", name);
                             has_error = true;
                             return false;
                         }
@@ -1527,8 +1533,7 @@ bool VM::execute_instruction() {
                         }
                     }
 #endif
-                    if (!oobj->dict_mode && !oobj->frozen && ic.shape == oobj->shape && ic.name_idx == name_idx &&
-                        ic.slot < oobj->fields.size()) {
+                    if (!oobj->dict_mode && !oobj->frozen && ic.shape == oobj->shape && ic.name_idx == name_idx && ic.slot < oobj->fields.size()) {
                         oobj->clear_lazy_field(ic.slot);
                         oobj->fields[ic.slot] = val; // IC hit, direct write
                     } else {
@@ -1791,9 +1796,9 @@ bool VM::execute_instruction() {
                     ok = (val.get_class_instance()->class_name == expected);
                 }
                 // unknown annotation name, skip check (forward-compat)
-                if (!ok && (expected == "int" || expected == "float" || expected == "number" || expected == "string" ||
-                            expected == "bool" || expected == "null" || expected == "array" || expected == "object" ||
-                            expected == "function" || expected == "regex" || val.is_class_instance())) {
+                if (!ok &&
+                    (expected == "int" || expected == "float" || expected == "number" || expected == "string" || expected == "bool" || expected == "null" ||
+                     expected == "array" || expected == "object" || expected == "function" || expected == "regex" || val.is_class_instance())) {
                     std::string actual;
                     if (val.is_none()) {
                         actual = "null";
@@ -1834,8 +1839,7 @@ bool VM::execute_instruction() {
                     } else if (!fn_name.empty()) {
                         loc = " at '" + fn_name + "'";
                     }
-                    std::string msg =
-                        std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
+                    std::string msg = std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
                     Value err = Value::make_string(msg);
                     if (!dispatch_throw(err)) {
                         return false;
@@ -1979,12 +1983,11 @@ bool VM::execute_instruction() {
                             stack.resize(obj_idx);
                             const auto &fn = func.get_function();
                             // Internal builtin values have no `builtins` entry, their pre-resolved jit slot is the dispatch path.
-                            ScriptRuntime::BuiltinFn builtin_fn =
-                                fn.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn.jit_builtin_id] : nullptr;
+                            ScriptRuntime::BuiltinFn builtin_fn = fn.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn.jit_builtin_id] : nullptr;
                             auto bit = builtin_fn ? builtins.end() : builtins.find(fn.name);
                             if (builtin_fn || bit != builtins.end()) {
-                                Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size())
-                                                          : call_builtin(fn.name, args.data(), args.size());
+                                Value result =
+                                    builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fn.name, args.data(), args.size());
                                 if (!push_builtin_result(std::move(result))) {
                                     return false;
                                 }
@@ -2043,13 +2046,12 @@ bool VM::execute_instruction() {
                         const FunctionData &fd = func.get_function();
                         const std::string &fname = fd.name;
 
-                        ScriptRuntime::BuiltinFn builtin_fn =
-                            fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
+                        ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
 
                         auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
                         if (builtin_fn || bit != builtins.end()) {
-                            Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size())
-                                                      : call_builtin(fname, args.data(), args.size());
+                            Value result =
+                                builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fname, args.data(), args.size());
                             if (!push_builtin_result(std::move(result))) {
                                 return false;
                             }
@@ -2189,18 +2191,16 @@ bool VM::run(Chunk *compiled_chunk) {
     };
     // span form used by the hot delegate-trap path (no vector<Value> creation)
     runtime->fast_call_vm_ctx = this;
-    runtime->fast_call_function_value_span = [](void *ctx, const Value &func_val, const Value *args, size_t argc,
-                                                const Value *receiver) -> Value {
+    runtime->fast_call_function_value_span = [](void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
         return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
     };
-    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc, const Value *receiver
-                                                 ) -> Value { return call_function_value_span(func_val, args, argc, receiver); };
+    runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
+        return call_function_value_span(func_val, args, argc, receiver);
+    };
     runtime->external_catch_function_value = [&](const Value &func_val) -> Value { return call_function_value_catching(func_val); };
     runtime->external_global_lookup = [&](const std::string &name) -> Value { return get_global(name); };
 #ifndef NARI_BYTECODE_ONLY
-    runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value {
-        return eval_compile_run(funcs, entry_name);
-    };
+    runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value { return eval_compile_run(funcs, entry_name); };
 #endif
 
     // Property and method opcodes can run during __stdlib_init__, so their
@@ -2226,9 +2226,6 @@ bool VM::run(Chunk *compiled_chunk) {
             }
         }
     }
-
-    runtime->standard_ok_constructor = get_global("Ok");
-    runtime->standard_err_constructor = get_global("Err");
 
     // build indexed global cache now that all globals (builtins + user funcs + __stdlib_init__) are registered
     rebuild_global_cache();
@@ -2296,7 +2293,7 @@ bool VM::run(Chunk *compiled_chunk) {
     overflow_jmp = nullptr;
 
     // An Err propagated out of top-level code has no caller.
-    if (!has_error && entry_result_set && report_entry_error(entry_result)) {
+    if (!has_error && entry_result_set && report_entry_error(*runtime, entry_result)) {
         return false;
     }
 
@@ -2344,9 +2341,8 @@ bool VM::run(Chunk *compiled_chunk) {
             // An Err propagated (or returned) out of start() has no caller
             // either; report it the same way as a top-level propagation.
             if (!has_error) {
-                const Value start_result =
-                    entry_result_set ? entry_result : (stack.size() > stack_before_start ? stack.back() : Value::none());
-                if (report_entry_error(start_result)) {
+                const Value start_result = entry_result_set ? entry_result : (stack.size() > stack_before_start ? stack.back() : Value::none());
+                if (report_entry_error(*runtime, start_result)) {
                     return false;
                 }
             }

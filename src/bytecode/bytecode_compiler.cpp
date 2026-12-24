@@ -796,38 +796,36 @@ void Compiler::compile_expr(const Expr *expr) {
             // Evaluate once. Keep the original Result for the early return,
             // even when this is nested inside an expression with pending values.
             compile_expr(unary->operand.get());
-            auto matches_property = [&](const char *property, const char *expected) {
+            auto matches_property = [&](OpCode opcode, const char *expected) {
                 ctx->emit_op(OpCode::OP_DUP);
-                ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(chunk->add_string(property)));
+                ctx->emit_op(opcode);
                 uint16_t constant = ctx->add_constant(Constant::make_string(chunk->add_string(expected)));
                 ctx->emit_op_short(OpCode::OP_LOAD_CONST, constant);
                 ctx->emit_op(OpCode::OP_EQ);
             };
-            matches_property("__enum", "Result");
+            matches_property(OpCode::OP_VARIANT_ENUM, "Result");
             size_t invalid_enum = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-            matches_property("__variant", "Ok");
+            matches_property(OpCode::OP_VARIANT_TAG, "Ok");
             size_t success = ctx->emit_jump(OpCode::OP_JUMP_IF_TRUE);
-            matches_property("__variant", "Err");
+            matches_property(OpCode::OP_VARIANT_TAG, "Err");
             size_t invalid_variant = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
             emit_return();
 
             ctx->patch_jump(invalid_enum);
             ctx->patch_jump(invalid_variant);
-            uint16_t message =
-                ctx->add_constant(Constant::make_string(chunk->add_string("TypeError: postfix '?' requires a Result (Ok or Err)")));
+            uint16_t message = ctx->add_constant(Constant::make_string(chunk->add_string("TypeError: postfix '?' requires a Result (Ok or Err)")));
             ctx->emit_op_short(OpCode::OP_LOAD_CONST, message);
             ctx->emit_op(OpCode::OP_THROW);
 
             ctx->patch_jump(success);
-            ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(chunk->add_string("__data")));
+            ctx->emit_op(OpCode::OP_VARIANT_DATA);
             return;
         }
         // increment/decrement operators (++x, --x, x++, x--)
         if (unary->op == "++" || unary->op == "--" || unary->op == "post++" || unary->op == "post--") {
             auto *ident =
-                ((unary->operand.get()) != nullptr && (unary->operand.get())->kind == ExprKind::Ident
-                     ? static_cast<const IdentExpr *>(unary->operand.get())
-                     : nullptr);
+                ((unary->operand.get()) != nullptr && (unary->operand.get())->kind == ExprKind::Ident ? static_cast<const IdentExpr *>(unary->operand.get())
+                                                                                                      : nullptr);
             if (!ident) {
                 fprintf(stderr, "increment/decrement requires a variable\n");
                 return;
@@ -1013,12 +1011,9 @@ void Compiler::compile_expr(const Expr *expr) {
     if ((expr) != nullptr && (expr)->kind == ExprKind::Call) {
         const auto *call = static_cast<const CallExpr *>(expr);
         auto *callee =
-            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Ident
-                 ? static_cast<const IdentExpr *>(call->callee.get())
-                 : nullptr);
+            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Ident ? static_cast<const IdentExpr *>(call->callee.get()) : nullptr);
 #ifdef NARI_EXTENDED_JSRT
-        if (callee && !call->has_spread && !call->optional && !ctx->lexical_bindings.count(callee->name) &&
-            !ctx->capture_map.count(callee->name)) {
+        if (callee && !call->has_spread && !call->optional && !ctx->lexical_bindings.count(callee->name) && !ctx->capture_map.count(callee->name)) {
             auto helper = extended_jsrt_helpers.find(callee->name);
             if (helper != extended_jsrt_helpers.end()) {
                 if (helper->second == OpCode::OP_CALL_SPREAD && call->args.size() == 2) {
@@ -1068,8 +1063,7 @@ void Compiler::compile_expr(const Expr *expr) {
                 // only the bit and shift helpers lower to an operand-free opcode that consumes exactly its arguments.
                 const bool operand_free = helper->second == OpCode::OP_JS_BIT_AND || helper->second == OpCode::OP_JS_BIT_OR ||
                                           helper->second == OpCode::OP_JS_BIT_XOR || helper->second == OpCode::OP_JS_BIT_NOT ||
-                                          helper->second == OpCode::OP_JS_SHL || helper->second == OpCode::OP_JS_SHR ||
-                                          helper->second == OpCode::OP_JS_USHR;
+                                          helper->second == OpCode::OP_JS_SHL || helper->second == OpCode::OP_JS_SHR || helper->second == OpCode::OP_JS_USHR;
                 const size_t arity = helper->second == OpCode::OP_JS_BIT_NOT ? 1 : 2;
                 if (operand_free && call->args.size() == arity) {
                     for (const auto &arg : call->args) {
@@ -1116,9 +1110,8 @@ void Compiler::compile_expr(const Expr *expr) {
         bool is_js_or = callee && callee->name == "__js_or";
         if (!call->has_spread && !call->optional && (is_js_and || is_js_or) && call->args.size() == 2) {
             auto *right_thunk =
-                ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::Function
-                     ? static_cast<const FunctionExpr *>(call->args[1].get())
-                     : nullptr);
+                ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::Function ? static_cast<const FunctionExpr *>(call->args[1].get())
+                                                                                                       : nullptr);
             if (right_thunk && right_thunk->params.empty() && right_thunk->body && right_thunk->body->stmts.size() == 1) {
                 auto *ret =
                     ((right_thunk->body->stmts[0].get()) != nullptr && (right_thunk->body->stmts[0].get())->stmt_kind == StmtKind::Return
@@ -1171,9 +1164,7 @@ void Compiler::compile_expr(const Expr *expr) {
 
         // check for method call (obj.method(args))
         auto *member =
-            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Member
-                 ? static_cast<const MemberExpr *>(call->callee.get())
-                 : nullptr);
+            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Member ? static_cast<const MemberExpr *>(call->callee.get()) : nullptr);
         if (member) {
             const std::string &method = member->member;
 
@@ -1223,6 +1214,7 @@ void Compiler::compile_expr(const Expr *expr) {
         FunctionMeta meta;
         meta.name = "<lambda>";
         meta.trace_name = name_hint;
+        meta.origin_module = static_cast<uint8_t>(func_expr->origin_module);
         meta.source_file = func_expr->filename;
         meta.param_count = static_cast<uint8_t>(func_expr->params.size());
         meta.capture_count = 0;
@@ -1460,8 +1452,7 @@ void Compiler::compile_expr(const Expr *expr) {
                     std::vector<size_t> arm_fail_jumps;
                     // check if obj.__variant == variant_name
                     ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                    uint32_t variant_str = chunk->add_string("__variant");
-                    ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(variant_str));
+                    ctx->emit_op(OpCode::OP_VARIANT_TAG);
                     uint32_t name_str = chunk->add_string(var_pattern->variant_name);
                     uint16_t name_const = ctx->add_constant(Constant::make_string(name_str));
                     ctx->emit_op_short(OpCode::OP_LOAD_CONST, name_const);
@@ -1474,8 +1465,7 @@ void Compiler::compile_expr(const Expr *expr) {
                         // Struct variant: bind __data.fieldname for each named binding
                         for (const auto &field_name : var_pattern->named_bindings) {
                             ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                            uint32_t data_str = chunk->add_string("__data");
-                            ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(data_str));
+                            ctx->emit_op(OpCode::OP_VARIANT_DATA);
                             uint32_t field_str = chunk->add_string(field_name);
                             ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(field_str));
                             uint16_t var_idx = ctx->declare_local(field_name);
@@ -1489,16 +1479,14 @@ void Compiler::compile_expr(const Expr *expr) {
                             if (sub && sub->pattern_kind == PatternKind::Binding) {
                                 const auto *binding = static_cast<const BindingPattern *>(sub);
                                 ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                                uint32_t data_str = chunk->add_string("__data");
-                                ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(data_str));
+                                ctx->emit_op(OpCode::OP_VARIANT_DATA);
                                 uint16_t var_idx = ctx->declare_local(binding->name);
                                 ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
                                 ctx->emit_op(OpCode::OP_POP);
                             } else if (sub && sub->pattern_kind == PatternKind::Literal) {
                                 const auto *lp = static_cast<const LiteralPattern *>(sub);
                                 ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                                uint32_t data_str = chunk->add_string("__data");
-                                ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(data_str));
+                                ctx->emit_op(OpCode::OP_VARIANT_DATA);
                                 compile_expr(lp->value.get());
                                 ctx->emit_op(OpCode::OP_EQ);
                                 arm_fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
@@ -1510,8 +1498,7 @@ void Compiler::compile_expr(const Expr *expr) {
                                 if (sub && sub->pattern_kind == PatternKind::Binding) {
                                     const auto *binding = static_cast<const BindingPattern *>(sub);
                                     ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                                    uint32_t data_str = chunk->add_string("__data");
-                                    ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(data_str));
+                                    ctx->emit_op(OpCode::OP_VARIANT_DATA);
                                     uint16_t idx_const = ctx->add_constant(Constant::make_int(static_cast<int64_t>(i)));
                                     ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx_const);
                                     ctx->emit_op(OpCode::OP_GET_INDEX);
@@ -1521,8 +1508,7 @@ void Compiler::compile_expr(const Expr *expr) {
                                 } else if (sub && sub->pattern_kind == PatternKind::Literal) {
                                     const auto *lp = static_cast<const LiteralPattern *>(sub);
                                     ctx->emit_op(OpCode::OP_DUP); // dup scrutinee
-                                    uint32_t data_str = chunk->add_string("__data");
-                                    ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(data_str));
+                                    ctx->emit_op(OpCode::OP_VARIANT_DATA);
                                     uint16_t idx_const = ctx->add_constant(Constant::make_int(static_cast<int64_t>(i)));
                                     ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx_const);
                                     ctx->emit_op(OpCode::OP_GET_INDEX);
@@ -1551,8 +1537,7 @@ void Compiler::compile_expr(const Expr *expr) {
                     if (Parser::is_registered_unit_variant(bp->name)) {
                         // Unit enum variant (e.g. None, Red): match obj.__variant == bp->name
                         ctx->emit_op(OpCode::OP_DUP);
-                        uint32_t variant_str = chunk->add_string("__variant");
-                        ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(variant_str));
+                        ctx->emit_op(OpCode::OP_VARIANT_TAG);
                         uint32_t name_str = chunk->add_string(bp->name);
                         uint16_t name_const = ctx->add_constant(Constant::make_string(name_str));
                         ctx->emit_op_short(OpCode::OP_LOAD_CONST, name_const);
@@ -1651,6 +1636,7 @@ void Compiler::compile_expr(const Expr *expr) {
 
         CompilerContext spawn_ctx(&meta, chunk);
         spawn_ctx.origin_module = ctx ? ctx->origin_module : ModuleOrigin::None;
+        meta.origin_module = static_cast<uint8_t>(spawn_ctx.origin_module);
         CompilerContext *saved = ctx;
         CompilerContext *saved_parent = parent_ctx;
         parent_ctx = saved;
@@ -1751,9 +1737,7 @@ void Compiler::compile_expr(const Expr *expr) {
         return;
     }
 
-    fprintf(
-        stderr, "unhandled expression type! expr number: %d @ %s:%d\n", static_cast<int>(expr->kind), expr->filename.c_str(), expr->line
-    );
+    fprintf(stderr, "unhandled expression type! expr number: %d @ %s:%d\n", static_cast<int>(expr->kind), expr->filename.c_str(), expr->line);
     return;
 }
 
@@ -2012,11 +1996,9 @@ void Compiler::compile_stmt(const Stmt *stmt) {
             if (this->try_depth == 0 && ctx->function->rest_param_index < 0 && (strict_mode ? current_return_type_.empty() : true)) {
                 if ((ret->value.get()) != nullptr && (ret->value.get())->kind == ExprKind::Call) {
                     const auto *tcall = static_cast<const CallExpr *>(ret->value.get());
-                    if (!tcall->has_spread && !tcall->optional && (tcall->callee.get()) != nullptr &&
-                        (tcall->callee.get())->kind == ExprKind::Ident) {
+                    if (!tcall->has_spread && !tcall->optional && (tcall->callee.get()) != nullptr && (tcall->callee.get())->kind == ExprKind::Ident) {
                         const auto *ident = static_cast<const IdentExpr *>(tcall->callee.get());
-                        if (ident->name == ctx->function->name && !ctx->function->name.empty() &&
-                            ctx->function->name[0] != '<' && // not a lambda
+                        if (ident->name == ctx->function->name && !ctx->function->name.empty() && ctx->function->name[0] != '<' && // not a lambda
                             ctx->resolve_local(ident->name) == 0xFFFF && ctx->capture_map.find(ident->name) == ctx->capture_map.end() &&
                             tcall->args.size() <= 255) {
                             // evaluate all new arg values onto stack, then overwrite params.
@@ -2350,6 +2332,15 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     }
     meta.strict_mode = strict_mode;
     meta.source_file = func->filename;
+    meta.origin_module = static_cast<uint8_t>(func->origin_module);
+    if constexpr (is_plain_function) {
+        if (func->is_enum_ctor) {
+            meta.enum_name = func->enum_name;
+            meta.variant_name = func->name;
+            meta.variant_payload_kind = func->variant_payload_kind;
+            meta.variant_struct_fields = func->variant_struct_fields;
+        }
+    }
 
     // Seed the line map with the function's definition line
     // so that errors inside the parameter-check preamble point at the function header.
@@ -2372,16 +2363,15 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
                 }
                 if (!param.type) {
                     fprintf(
-                        stderr, "StrictModeError: parameter '%s' of function '%s' has no type annotation%s\n", param.name.c_str(),
-                        func->name.c_str(), func->loc_str().c_str()
+                        stderr, "StrictModeError: parameter '%s' of function '%s' has no type annotation%s\n", param.name.c_str(), func->name.c_str(),
+                        func->loc_str().c_str()
                     );
                     had_error = true;
                 }
             }
             if (!func->return_type) {
                 fprintf(
-                    stderr, "StrictModeError: function '%s' has no return type annotation (add '-> <type>')%s\n", func->name.c_str(),
-                    func->loc_str().c_str()
+                    stderr, "StrictModeError: function '%s' has no return type annotation (add '-> <type>')%s\n", func->name.c_str(), func->loc_str().c_str()
                 );
                 had_error = true;
             }
@@ -2518,6 +2508,7 @@ bool Compiler::compile_classes() {
             meta.capture_count = 0;
             meta.is_lambda = false;
             meta.source_file = cd->filename;
+            meta.origin_module = static_cast<uint8_t>(cd->origin_module);
 
             CompilerContext context(&meta, chunk);
             context.origin_module = cd->origin_module;
@@ -2585,6 +2576,7 @@ bool Compiler::compile_classes() {
             meta.capture_count = 0;
             meta.is_lambda = false;
             meta.source_file = cd->filename;
+            meta.origin_module = static_cast<uint8_t>(cd->origin_module);
 
             CompilerContext context(&meta, chunk);
             context.origin_module = cd->origin_module;
@@ -2706,8 +2698,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
         }
         for (const auto &stmt : func->body->stmts) {
             const auto *decl =
-                ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == StmtKind::VarDecl ? static_cast<const VarDeclStmt *>(stmt.get())
-                                                                                         : nullptr);
+                ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == StmtKind::VarDecl ? static_cast<const VarDeclStmt *>(stmt.get()) : nullptr);
             if (!decl || !decl->is_const) {
                 continue;
             }
@@ -2731,8 +2722,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
             }
             for (const auto &stmt : func->body->stmts) {
                 const auto *decl =
-                    ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == StmtKind::VarDecl ? static_cast<const VarDeclStmt *>(stmt.get())
-                                                                                             : nullptr);
+                    ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == StmtKind::VarDecl ? static_cast<const VarDeclStmt *>(stmt.get()) : nullptr);
                 if (decl && decl->is_global) {
                     global_names.insert(decl->name);
                 }
@@ -2854,8 +2844,7 @@ Chunk *Compiler::compile(const FuncList &functions) {
         }
         for (const auto &field : decl->fields) {
             typeInfo.fields.emplace_back(
-                field.name, field.type ? field.type->name : "number", field.type ? field.type->is_array : false,
-                field.type ? field.type->fixed_array_count : 0
+                field.name, field.type ? field.type->name : "number", field.type ? field.type->is_array : false, field.type ? field.type->fixed_array_count : 0
             );
         }
         chunk->types.push_back(std::move(typeInfo));
@@ -3003,6 +2992,9 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                 case OpCode::OP_BEGIN_CATCH:
                 case OpCode::OP_BEGIN_FINALLY:
                 case OpCode::OP_LOAD_THIS:
+                case OpCode::OP_VARIANT_TAG:
+                case OpCode::OP_VARIANT_ENUM:
+                case OpCode::OP_VARIANT_DATA:
                     break;
 
                 // 2-byte operands that don't need remapping

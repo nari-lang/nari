@@ -308,9 +308,7 @@ struct JsonDirectParser {
 
     NARI_ALWAYS_INLINE bool match_shape_key_clean(const std::string &expected) {
         const size_t size = expected.size();
-        if (NARI_UNLIKELY(
-                static_cast<size_t>(end - p) < size + 2 || *p != '"' || p[size + 1] != '"' || std::memcmp(p + 1, expected.data(), size) != 0
-            )) {
+        if (NARI_UNLIKELY(static_cast<size_t>(end - p) < size + 2 || *p != '"' || p[size + 1] != '"' || std::memcmp(p + 1, expected.data(), size) != 0)) {
             return false;
         }
         p += size + 2;

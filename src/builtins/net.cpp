@@ -165,8 +165,7 @@ Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari
     connect_op->callback = [this, handle, connect_op = connect_op.get(), host, port]() {
         handle->end_time = chrono::steady_clock::now();
         if (connect_op->success) {
-            handle->result =
-                ScriptRuntime::make_ok(build_conn_object(std::exchange(connect_op->socket_fd, NARI_INVALID_SOCKET), host, port));
+            handle->result = ScriptRuntime::make_ok(build_conn_object(std::exchange(connect_op->socket_fd, NARI_INVALID_SOCKET), host, port));
             handle->state = HandleData::Completed;
         } else {
             handle->result = ScriptRuntime::make_err(Value::make_string(connect_op->error_msg));
@@ -232,9 +231,9 @@ Value ScriptRuntime::builtin_net_accept(Value *argvals, size_t argc, const nari:
     accept_op->callback = [this, handle, accept_op = accept_op.get()]() {
         handle->end_time = chrono::steady_clock::now();
         if (accept_op->success) {
-            handle->result = ScriptRuntime::make_ok(
-                build_conn_object(std::exchange(accept_op->client_fd, NARI_INVALID_SOCKET), accept_op->client_ip, accept_op->client_port)
-            );
+            handle->result =
+                ScriptRuntime::make_ok(build_conn_object(std::exchange(accept_op->client_fd, NARI_INVALID_SOCKET), accept_op->client_ip, accept_op->client_port)
+                );
             handle->state = HandleData::Completed;
         } else {
             handle->result = ScriptRuntime::make_err(Value::make_string(accept_op->error_msg));
@@ -285,9 +284,7 @@ Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::C
     bind_op->callback = [this, handle, bind_op = bind_op.get()]() {
         handle->end_time = chrono::steady_clock::now();
         if (bind_op->success) {
-            handle->result =
-                ScriptRuntime::make_ok(build_udp_socket_object(std::exchange(bind_op->socket_fd, NARI_INVALID_SOCKET), bind_op->bound_port)
-                );
+            handle->result = ScriptRuntime::make_ok(build_udp_socket_object(std::exchange(bind_op->socket_fd, NARI_INVALID_SOCKET), bind_op->bound_port));
             handle->state = HandleData::Completed;
         } else {
             handle->result = ScriptRuntime::make_err(Value::make_string(bind_op->error_msg));

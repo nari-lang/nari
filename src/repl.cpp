@@ -192,8 +192,7 @@ static bool looks_like_assignment(const std::string &src) {
             continue;
         }
         // Compound assignment: +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=
-        if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^') && i + 1 < src.size() &&
-            src[i + 1] == '=') {
+        if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^') && i + 1 < src.size() && src[i + 1] == '=') {
             return true;
         }
         if ((c == '<' || c == '>') && i + 2 < src.size() && src[i + 1] == c && src[i + 2] == '=') {
@@ -238,8 +237,8 @@ static bool should_accumulate(const std::string &src) {
         return true;
     };
 
-    return sw("func ") || sw("func(") || sw("async func ") || sw("class ") || sw("type ") || sw("union ") || sw("enum ") || sw("let ") ||
-           sw("const ") || sw("global ") || sw("import ") || looks_like_assignment(src);
+    return sw("func ") || sw("func(") || sw("async func ") || sw("class ") || sw("type ") || sw("union ") || sw("enum ") || sw("let ") || sw("const ") ||
+           sw("global ") || sw("import ") || looks_like_assignment(src);
 }
 
 // trim trailing whitespace (without touching \n in the middle of the string).
@@ -370,9 +369,7 @@ struct ReplSession {
         if (!result.ok()) {
             for (const auto &err : result.errors) {
                 if (err.line > 0) {
-                    fprintf(
-                        stderr, use_color ? "\033[31merror\033[0m [line %d]: %s\n" : "error [line %d]: %s\n", err.line, err.message.c_str()
-                    );
+                    fprintf(stderr, use_color ? "\033[31merror\033[0m [line %d]: %s\n" : "error [line %d]: %s\n", err.line, err.message.c_str());
                 } else {
                     fprintf(stderr, use_color ? "\033[31merror\033[0m: %s\n" : "error: %s\n", err.message.c_str());
                 }
@@ -394,9 +391,8 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
 
     replxx::Replxx::colors_t byte_colors(ctx.size(), Color::DEFAULT);
 
-    static constexpr const char *KEYWORDS[] = { "func", "async", "let",    "global", "return",   "if",    "else",
-                                                "for",  "while", "in",     "break",  "continue", "class", "type",
-                                                "enum", "new",   "import", "export", "true",     "false", "not" };
+    static constexpr const char *KEYWORDS[] = { "func",     "async", "let",  "global", "return", "if",     "else",   "for",  "while", "in", "break",
+                                                "continue", "class", "type", "enum",   "new",    "import", "export", "true", "false", "not" };
 
     size_t i = 0;
     while (i < ctx.size()) {
@@ -469,12 +465,10 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
         }
 
         // numeric literals (integer / float / hex)
-        if (std::isdigit(static_cast<unsigned char>(c)) ||
-            (c == '.' && i + 1 < ctx.size() && std::isdigit(static_cast<unsigned char>(ctx[i + 1])))) {
+        if (std::isdigit(static_cast<unsigned char>(c)) || (c == '.' && i + 1 < ctx.size() && std::isdigit(static_cast<unsigned char>(ctx[i + 1])))) {
             while (i < ctx.size()) {
                 char d = ctx[i];
-                if (!std::isdigit(static_cast<unsigned char>(d)) && d != '.' && d != 'x' && d != 'X' &&
-                    !((d >= 'a' && d <= 'f') || (d >= 'A' && d <= 'F'))) {
+                if (!std::isdigit(static_cast<unsigned char>(d)) && d != '.' && d != 'x' && d != 'X' && !((d >= 'a' && d <= 'f') || (d >= 'A' && d <= 'F'))) {
                     break;
                 }
                 byte_colors[i++] = Color::BRIGHTGREEN;

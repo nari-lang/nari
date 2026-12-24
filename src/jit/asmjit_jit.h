@@ -133,9 +133,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     //
     // when `spec_fallback` is non-null, compile in SPECULATIVE mode:
     // seed all parameter slots as Int48 in type inference and attempt ONLY the register tier
-    CompiledFunc ir_compile(
-        const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, CompiledFunc spec_fallback = nullptr, bool *spec_candidate = nullptr
-    );
+    CompiledFunc ir_compile(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, CompiledFunc spec_fallback = nullptr, bool *spec_candidate = nullptr);
 
   private:
     // ir_compile lowering helpers (defined in src/jit/ir_emit_*.cpp).
@@ -157,12 +155,10 @@ class AsmJITMethodCompiler : public MethodJITBase {
     RegTierResult compile_reg_tier(IrEmitContext &ctx);
 
   public:
-    nari::bytecode::LeafMethodFn
-    compile_leaf_method_for_layout(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout);
+    nari::bytecode::LeafMethodFn compile_leaf_method_for_layout(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout);
 
   private:
-    void
-    emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint = -1, const DirectCallee *dc = nullptr);
+    void emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint = -1, const DirectCallee *dc = nullptr);
     void emit_direct_call_guarded(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, const DirectCallee &d);
     void emit_float_binop(IrEmitContext &ctx, ir::Op op);
     void emit_ir_load_slot(IrEmitContext &ctx, uint32_t slot);

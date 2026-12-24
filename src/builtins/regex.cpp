@@ -178,8 +178,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     // check up front so that we can easily return a RegexError
     srell::u8cregex re(pattern, srell_flags_from_string(flags));
     if (re.ecode() != 0) {
-        return make_err(Value::make_string("RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")")
-        );
+        return make_err(Value::make_string("RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")"));
     }
     return make_ok(Value::make_regex(std::move(pattern), std::move(flags)));
 }

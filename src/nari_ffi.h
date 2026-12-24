@@ -214,8 +214,7 @@ struct FFIStructDef {
 };
 
 inline bool FFIStructField::operator==(const FFIStructField &other) const {
-    if (name != other.name || type != other.type || count != other.count ||
-        (aggregate_def == nullptr) != (other.aggregate_def == nullptr)) {
+    if (name != other.name || type != other.type || count != other.count || (aggregate_def == nullptr) != (other.aggregate_def == nullptr)) {
         return false;
     }
     return !aggregate_def || *aggregate_def == *other.aggregate_def;

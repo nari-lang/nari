@@ -24,25 +24,25 @@ extern const std::string &nari_std_module_source(const std::string &name);
 // Unused-variable analysis
 
 // Forward declarations
-void collect_expr_reads(const nari::Expr *e, std::unordered_set<std::string> &reads) {
-    if (!e) {
+void collect_expr_reads(const nari::Expr *expr, std::unordered_set<std::string> &reads) {
+    if (!expr) {
         return;
     }
-    switch (e->kind) {
+    switch (expr->kind) {
         case nari::ExprKind::Ident:
-            reads.insert(static_cast<const nari::IdentExpr *>(e)->name);
+            reads.insert(static_cast<const nari::IdentExpr *>(expr)->name);
             break;
         case nari::ExprKind::Unary:
-            collect_expr_reads(static_cast<const nari::UnaryExpr *>(e)->operand.get(), reads);
+            collect_expr_reads(static_cast<const nari::UnaryExpr *>(expr)->operand.get(), reads);
             break;
         case nari::ExprKind::Binary: {
-            const auto *b = static_cast<const nari::BinaryExpr *>(e);
+            const auto *b = static_cast<const nari::BinaryExpr *>(expr);
             collect_expr_reads(b->left.get(), reads);
             collect_expr_reads(b->right.get(), reads);
             break;
         }
         case nari::ExprKind::Call: {
-            const auto *c = static_cast<const nari::CallExpr *>(e);
+            const auto *c = static_cast<const nari::CallExpr *>(expr);
             collect_expr_reads(c->callee.get(), reads);
             for (const auto &a : c->args) {
                 collect_expr_reads(a.get(), reads);
@@ -50,47 +50,47 @@ void collect_expr_reads(const nari::Expr *e, std::unordered_set<std::string> &re
             break;
         }
         case nari::ExprKind::Index: {
-            const auto *ie = static_cast<const nari::IndexExpr *>(e);
+            const auto *ie = static_cast<const nari::IndexExpr *>(expr);
             collect_expr_reads(ie->object.get(), reads);
             collect_expr_reads(ie->index.get(), reads);
             break;
         }
         case nari::ExprKind::Member:
-            collect_expr_reads(static_cast<const nari::MemberExpr *>(e)->object.get(), reads);
+            collect_expr_reads(static_cast<const nari::MemberExpr *>(expr)->object.get(), reads);
             break;
         case nari::ExprKind::Ternary: {
-            const auto *te = static_cast<const nari::TernaryExpr *>(e);
+            const auto *te = static_cast<const nari::TernaryExpr *>(expr);
             collect_expr_reads(te->condition.get(), reads);
             collect_expr_reads(te->true_expr.get(), reads);
             collect_expr_reads(te->false_expr.get(), reads);
             break;
         }
         case nari::ExprKind::ArrayLiteral:
-            for (const auto &el : static_cast<const nari::ArrayLiteralExpr *>(e)->elements) {
+            for (const auto &el : static_cast<const nari::ArrayLiteralExpr *>(expr)->elements) {
                 collect_expr_reads(el.get(), reads);
             }
             break;
         case nari::ExprKind::ObjectLiteral:
-            for (const auto &[k, v] : static_cast<const nari::ObjectLiteralExpr *>(e)->entries) {
+            for (const auto &[k, v] : static_cast<const nari::ObjectLiteralExpr *>(expr)->entries) {
                 collect_expr_reads(v.get(), reads);
             }
             break;
         case nari::ExprKind::Function: {
-            const auto *fe = static_cast<const nari::FunctionExpr *>(e);
+            const auto *fe = static_cast<const nari::FunctionExpr *>(expr);
             if (fe->body) {
                 collect_stmts_reads(fe->body->stmts, reads);
             }
             break;
         }
         case nari::ExprKind::Spawn: {
-            const auto *se = static_cast<const nari::SpawnExpr *>(e);
+            const auto *se = static_cast<const nari::SpawnExpr *>(expr);
             if (se->body) {
                 collect_stmts_reads(se->body->stmts, reads);
             }
             break;
         }
         case nari::ExprKind::Match: {
-            const auto *me = static_cast<const nari::MatchExpr *>(e);
+            const auto *me = static_cast<const nari::MatchExpr *>(expr);
             collect_expr_reads(me->scrutinee.get(), reads);
             for (const auto &arm : me->arms) {
                 collect_expr_reads(arm.body.get(), reads);
@@ -102,45 +102,45 @@ void collect_expr_reads(const nari::Expr *e, std::unordered_set<std::string> &re
     }
 }
 
-void collect_stmt_reads(const nari::Stmt *s, std::unordered_set<std::string> &reads) {
-    if (!s) {
+void collect_stmt_reads(const nari::Stmt *stmt, std::unordered_set<std::string> &reads) {
+    if (!stmt) {
         return;
     }
-    switch (s->stmt_kind) {
+    switch (stmt->stmt_kind) {
         case nari::StmtKind::Expr:
-            collect_expr_reads(static_cast<const nari::ExprStmt *>(s)->expr.get(), reads);
+            collect_expr_reads(static_cast<const nari::ExprStmt *>(stmt)->expr.get(), reads);
             break;
         case nari::StmtKind::VarDecl:
-            collect_expr_reads(static_cast<const nari::VarDeclStmt *>(s)->initializerExpr.get(), reads);
+            collect_expr_reads(static_cast<const nari::VarDeclStmt *>(stmt)->initializerExpr.get(), reads);
             break;
         case nari::StmtKind::Assign:
             // target (string) is the write destination, only value is a read
-            collect_expr_reads(static_cast<const nari::AssignStmt *>(s)->value.get(), reads);
+            collect_expr_reads(static_cast<const nari::AssignStmt *>(stmt)->value.get(), reads);
             break;
         case nari::StmtKind::IndexAssign: {
-            const auto *ia = static_cast<const nari::IndexAssignStmt *>(s);
+            const auto *ia = static_cast<const nari::IndexAssignStmt *>(stmt);
             collect_expr_reads(ia->target.get(), reads); // obj/arr itself is read
             collect_expr_reads(ia->value.get(), reads);
             break;
         }
         case nari::StmtKind::Block:
-            collect_stmts_reads(static_cast<const nari::BlockStmt *>(s)->stmts, reads);
+            collect_stmts_reads(static_cast<const nari::BlockStmt *>(stmt)->stmts, reads);
             break;
         case nari::StmtKind::If: {
-            const auto *is = static_cast<const nari::IfStmt *>(s);
+            const auto *is = static_cast<const nari::IfStmt *>(stmt);
             collect_expr_reads(is->cond.get(), reads);
             collect_stmt_reads(is->then_branch.get(), reads);
             collect_stmt_reads(is->else_branch.get(), reads);
             break;
         }
         case nari::StmtKind::While: {
-            const auto *ws = static_cast<const nari::WhileStmt *>(s);
+            const auto *ws = static_cast<const nari::WhileStmt *>(stmt);
             collect_expr_reads(ws->cond.get(), reads);
             collect_stmt_reads(ws->body.get(), reads);
             break;
         }
         case nari::StmtKind::For: {
-            const auto *fs = static_cast<const nari::ForStmt *>(s);
+            const auto *fs = static_cast<const nari::ForStmt *>(stmt);
             collect_stmt_reads(fs->init.get(), reads);
             collect_expr_reads(fs->cond.get(), reads);
             collect_stmt_reads(fs->post.get(), reads);
@@ -148,16 +148,16 @@ void collect_stmt_reads(const nari::Stmt *s, std::unordered_set<std::string> &re
             break;
         }
         case nari::StmtKind::ForEach: {
-            const auto *fe = static_cast<const nari::ForEachStmt *>(s);
+            const auto *fe = static_cast<const nari::ForEachStmt *>(stmt);
             collect_expr_reads(fe->iterable.get(), reads);
             collect_stmt_reads(fe->body.get(), reads);
             break;
         }
         case nari::StmtKind::Return:
-            collect_expr_reads(static_cast<const nari::ReturnStmt *>(s)->value.get(), reads);
+            collect_expr_reads(static_cast<const nari::ReturnStmt *>(stmt)->value.get(), reads);
             break;
         case nari::StmtKind::Switch: {
-            const auto *ss = static_cast<const nari::SwitchStmt *>(s);
+            const auto *ss = static_cast<const nari::SwitchStmt *>(stmt);
             collect_expr_reads(ss->value.get(), reads);
             for (const auto &c : ss->cases) {
                 collect_expr_reads(c.match.get(), reads);
@@ -187,63 +187,63 @@ void collect_local_decls_stmts(const std::vector<nari::StmtPtr> &stmts, std::vec
     }
 }
 
-void collect_local_decls_stmt(const nari::Stmt *s, std::vector<LocalDecl> &out) {
-    if (!s) {
+void collect_local_decls_stmt(const nari::Stmt *stmt, std::vector<LocalDecl> &out) {
+    if (!stmt) {
         return;
     }
-    switch (s->stmt_kind) {
+    switch (stmt->stmt_kind) {
         case nari::StmtKind::VarDecl: {
-            const auto *vd = static_cast<const nari::VarDeclStmt *>(s);
+            const auto *vd = static_cast<const nari::VarDeclStmt *>(stmt);
             if (vd->is_global != nari::VarDeclCtrl::LOCAL) {
                 break;
             }
             if (vd->destructure_kind == nari::DestructureKind::None) {
                 if (!vd->name.empty() && vd->name[0] != '_') {
-                    out.push_back({ vd->name, s->line, s->col });
+                    out.push_back({ vd->name, stmt->line, stmt->col });
                 }
             } else if (vd->destructure_kind == nari::DestructureKind::Array) {
                 for (const auto &nm : vd->array_names) {
                     if (!nm.empty() && nm[0] != '_') {
-                        out.push_back({ nm, s->line, s->col });
+                        out.push_back({ nm, stmt->line, stmt->col });
                     }
                 }
             } else {
                 for (const auto &[k, loc] : vd->object_bindings) {
                     if (!loc.empty() && loc[0] != '_') {
-                        out.push_back({ loc, s->line, s->col });
+                        out.push_back({ loc, stmt->line, stmt->col });
                     }
                 }
             }
             break;
         }
         case nari::StmtKind::ForEach: {
-            const auto *fe = static_cast<const nari::ForEachStmt *>(s);
+            const auto *fe = static_cast<const nari::ForEachStmt *>(stmt);
             if (!fe->var.empty() && fe->var[0] != '_') {
-                out.push_back({ fe->var, s->line, s->col });
+                out.push_back({ fe->var, stmt->line, stmt->col });
             }
             collect_local_decls_stmt(fe->body.get(), out);
             break;
         }
         case nari::StmtKind::For: {
-            const auto *fs = static_cast<const nari::ForStmt *>(s);
+            const auto *fs = static_cast<const nari::ForStmt *>(stmt);
             collect_local_decls_stmt(fs->init.get(), out);
             collect_local_decls_stmt(fs->body.get(), out);
             break;
         }
         case nari::StmtKind::Block:
-            collect_local_decls_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out);
+            collect_local_decls_stmts(static_cast<const nari::BlockStmt *>(stmt)->stmts, out);
             break;
         case nari::StmtKind::If: {
-            const auto *is = static_cast<const nari::IfStmt *>(s);
+            const auto *is = static_cast<const nari::IfStmt *>(stmt);
             collect_local_decls_stmt(is->then_branch.get(), out);
             collect_local_decls_stmt(is->else_branch.get(), out);
             break;
         }
         case nari::StmtKind::While:
-            collect_local_decls_stmt(static_cast<const nari::WhileStmt *>(s)->body.get(), out);
+            collect_local_decls_stmt(static_cast<const nari::WhileStmt *>(stmt)->body.get(), out);
             break;
         case nari::StmtKind::Switch: {
-            const auto *ss = static_cast<const nari::SwitchStmt *>(s);
+            const auto *ss = static_cast<const nari::SwitchStmt *>(stmt);
             for (const auto &c : ss->cases) {
                 if (c.body) {
                     collect_local_decls_stmts(c.body->stmts, out);
@@ -492,30 +492,30 @@ void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename
     }
 }
 
-std::string build_func_sig(const nari::Function &fn, const std::string &name_override) {
-    const std::string &fname = name_override.empty() ? fn.name : name_override;
-    std::string s = "func " + fname + "(";
-    for (size_t i = 0; i < fn.params.size(); ++i) {
+std::string build_func_sig(const nari::Function &func, const std::string &name_override) {
+    const std::string &fname = name_override.empty() ? func.name : name_override;
+    std::string sig = "func " + fname + "(";
+    for (size_t i = 0; i < func.params.size(); ++i) {
         if (i) {
-            s += ", ";
+            sig += ", ";
         }
-        const auto &p = fn.params[i];
+        const auto &p = func.params[i];
         if (p.is_rest) {
-            s += "...";
+            sig += "...";
         }
-        s += p.name;
+        sig += p.name;
         if (p.type) {
-            s += ": " + p.type->to_string();
+            sig += ": " + p.type->to_string();
         }
         if (p.default_value) {
-            s += p.default_value->kind == nari::ExprKind::Null ? " = null" : " = ...";
+            sig += p.default_value->kind == nari::ExprKind::Null ? " = null" : " = ...";
         }
     }
-    s += ")";
-    if (fn.return_type) {
-        s += " -> " + fn.return_type->to_string();
+    sig += ")";
+    if (func.return_type) {
+        sig += " -> " + func.return_type->to_string();
     }
-    return s;
+    return sig;
 }
 
 std::string build_method_sig(const nari::ClassMethod &method, const std::string &owner_class) {
@@ -597,6 +597,28 @@ std::string normalize_method_receiver_type(std::string type_name) {
     return type_name;
 }
 
+// The parser registry only holds the current document's enums (it is
+// cleared per parse), so the prelude enums also need a fallback entry.
+std::string variant_ctor_enum_name(const std::string &name) {
+    for (const auto &[enum_name, decl] : Parser::get_all_registered_enums()) {
+        if (!decl) {
+            continue;
+        }
+        for (const auto &variant : decl->variants) {
+            if (variant.name == name) {
+                return enum_name;
+            }
+        }
+    }
+    if (name == "Ok" || name == "Err") {
+        return "Result";
+    }
+    if (name == "Some" || name == "None") {
+        return "Option";
+    }
+    return "";
+}
+
 std::string infer_expr_type(const nari::Expr *e) {
     if (!e) {
         return "";
@@ -625,8 +647,15 @@ std::string infer_expr_type(const nari::Expr *e) {
         }
         // Regex method results
         case nari::ExprKind::Call: {
-            // /pattern/.test(...) -> bool;  /pattern/.exec(...) -> object|null
             const auto *ce = static_cast<const nari::CallExpr *>(e);
+            // Enum variant ctor call -> the enum type (Ok(x) -> Result).
+            if (ce->callee && ce->callee->kind == nari::ExprKind::Ident) {
+                std::string en = variant_ctor_enum_name(static_cast<const nari::IdentExpr *>(ce->callee.get())->name);
+                if (!en.empty()) {
+                    return en;
+                }
+            }
+            // /pattern/.test(...) -> bool;  /pattern/.exec(...) -> object|null
             if (ce->callee && ce->callee->kind == nari::ExprKind::Member) {
                 const auto *me = static_cast<const nari::MemberExpr *>(ce->callee.get());
                 if (me->object && me->object->kind == nari::ExprKind::Regex) {
@@ -647,6 +676,137 @@ std::string infer_expr_type(const nari::Expr *e) {
 
 bool is_scope_owner_kind(int kind) {
     return kind == CK_Function || kind == CK_Method;
+}
+
+// Collect the expressions of every `return` in a body, without going into nested functions/spawns.
+void collect_return_exprs_stmt(const nari::Stmt *stmt, std::vector<const nari::Expr *> &out);
+
+void collect_return_exprs_stmts(const std::vector<nari::StmtPtr> &stmts, std::vector<const nari::Expr *> &out) {
+    for (const auto &sp : stmts) {
+        collect_return_exprs_stmt(sp.get(), out);
+    }
+}
+
+void collect_return_exprs_stmt(const nari::Stmt *s, std::vector<const nari::Expr *> &out) {
+    if (!s) {
+        return;
+    }
+    switch (s->stmt_kind) {
+        case nari::StmtKind::Return:
+            if (const nari::Expr *v = static_cast<const nari::ReturnStmt *>(s)->value.get()) {
+                out.push_back(v);
+            }
+            break;
+        case nari::StmtKind::Block:
+            collect_return_exprs_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out);
+            break;
+        case nari::StmtKind::If: {
+            const auto *is = static_cast<const nari::IfStmt *>(s);
+            collect_return_exprs_stmt(is->then_branch.get(), out);
+            collect_return_exprs_stmt(is->else_branch.get(), out);
+            break;
+        }
+        case nari::StmtKind::While:
+            collect_return_exprs_stmt(static_cast<const nari::WhileStmt *>(s)->body.get(), out);
+            break;
+        case nari::StmtKind::For: {
+            const auto *fs = static_cast<const nari::ForStmt *>(s);
+            collect_return_exprs_stmt(fs->init.get(), out);
+            collect_return_exprs_stmt(fs->body.get(), out);
+            break;
+        }
+        case nari::StmtKind::ForEach:
+            collect_return_exprs_stmt(static_cast<const nari::ForEachStmt *>(s)->body.get(), out);
+            break;
+        case nari::StmtKind::Switch: {
+            const auto *ss = static_cast<const nari::SwitchStmt *>(s);
+            for (const auto &c : ss->cases) {
+                if (c.body) {
+                    collect_return_exprs_stmts(c.body->stmts, out);
+                }
+            }
+            if (ss->default_body) {
+                collect_return_exprs_stmts(ss->default_body->stmts, out);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// attempt to infer the type of one returned expression.
+std::string infer_return_expr_type(const nari::Expr *e, const std::vector<SymInfo> &known, int depth) {
+    if (!e || depth > 4) {
+        return "";
+    }
+    std::string simple = infer_expr_type(e);
+    if (!simple.empty()) {
+        return simple;
+    }
+    if (e->kind == nari::ExprKind::Call) {
+        const auto *call = static_cast<const nari::CallExpr *>(e);
+        if (call->callee && call->callee->kind == nari::ExprKind::Ident) {
+            const std::string &name = static_cast<const nari::IdentExpr *>(call->callee.get())->name;
+            for (const auto &sym : known) {
+                if (sym.name == name && !sym.call_return_type.empty()) {
+                    return sym.call_return_type;
+                }
+            }
+        }
+        return "";
+    }
+    if (e->kind == nari::ExprKind::Ident) {
+        const std::string &name = static_cast<const nari::IdentExpr *>(e)->name;
+        for (const auto &sym : known) {
+            if (sym.name == name && !sym.inferred_type.empty()) {
+                return sym.inferred_type;
+            }
+        }
+        return "";
+    }
+    if (e->kind == nari::ExprKind::Match) {
+        const auto *me = static_cast<const nari::MatchExpr *>(e);
+        std::string result;
+        for (const auto &arm : me->arms) {
+            std::string t = infer_return_expr_type(arm.body.get(), known, depth + 1);
+            if (t.empty()) {
+                return "";
+            }
+            if (result.empty()) {
+                result = t;
+            } else if (t != result) {
+                return "";
+            }
+        }
+        return result;
+    }
+    return "";
+}
+
+// infer a function's return type from its body
+std::string infer_body_return_type(const nari::BlockStmt *body, const std::vector<SymInfo> &known) {
+    if (!body) {
+        return "";
+    }
+    std::vector<const nari::Expr *> returns;
+    collect_return_exprs_stmts(body->stmts, returns);
+    if (returns.empty()) {
+        return "";
+    }
+    std::string result;
+    for (const nari::Expr *e : returns) {
+        std::string t = infer_return_expr_type(e, known, 0);
+        if (t.empty()) {
+            return "";
+        }
+        if (result.empty()) {
+            result = t;
+        } else if (t != result) {
+            return "";
+        }
+    }
+    return result;
 }
 
 int find_enclosing_scope_line(const std::vector<SymInfo> &symbols, const std::string &source_file, int cursor_line_1) {
@@ -790,8 +950,11 @@ bool load_package_declarations(const std::filesystem::path &path, const std::str
         }
         binding.kind = CK_Function;
         binding.inferred_type = "function";
-        binding.call_return_type = fn->return_type ? fn->return_type->to_string() : "";
+        binding.call_return_type = fn->return_type ? fn->return_type->to_string() : infer_body_return_type(fn->body.get(), {});
         binding.detail = build_func_sig(*fn, binding_name);
+        if (!binding.call_return_type.empty() && !fn->return_type && binding.detail.find(" -> ") == std::string::npos) {
+            binding.detail += " -> " + binding.call_return_type;
+        }
         binding.doc_comment = extract_doc_comment(source_lines, fn->line);
         break;
     }
@@ -829,7 +992,10 @@ bool load_package_declarations(const std::filesystem::path &path, const std::str
             member.col = method.col;
             member.is_method = true;
             member.is_static = method.is_static;
-            member.return_type = method.return_type ? method.return_type->to_string() : "";
+            member.return_type = method.return_type ? method.return_type->to_string() : infer_body_return_type(method.body.get(), {});
+            if (!member.return_type.empty() && !method.return_type && member.detail.find(" -> ") == std::string::npos) {
+                member.detail += " -> " + member.return_type;
+            }
             for (const auto &param : method.params) {
                 member.parameter_types.push_back(param.type ? param.type->to_string() : "");
             }
@@ -841,23 +1007,22 @@ bool load_package_declarations(const std::filesystem::path &path, const std::str
     return binding.kind == CK_Function;
 }
 
-std::string
-infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &source_file, int line) {
+std::string infer_expr_type(const nari::Expr *e, const ExprInferContext &ctx) {
     std::string simple = infer_expr_type(e);
     if (!simple.empty() || !e) {
         return simple;
     }
     if (e->kind == nari::ExprKind::Member) {
         const auto *member = static_cast<const nari::MemberExpr *>(e);
-        std::string receiver_type = infer_expr_type(member->object.get(), symbols, classes, source_file, line);
-        if (const MemberInfo *info = find_class_member(classes, receiver_type, member->member)) {
+        std::string receiver_type = infer_expr_type(member->object.get(), ctx);
+        if (const MemberInfo *info = find_class_member(ctx.classes, receiver_type, member->member)) {
             return info->return_type;
         }
     }
     if (e->kind != nari::ExprKind::Call) {
         if (e->kind == nari::ExprKind::Ident) {
             const auto *ident = static_cast<const nari::IdentExpr *>(e);
-            if (const SymInfo *sym = find_symbol_in_scope(symbols, ident->name, source_file, line)) {
+            if (const SymInfo *sym = find_symbol_in_scope(ctx.symbols, ident->name, ctx.source_file, ctx.line)) {
                 return sym->inferred_type;
             }
         }
@@ -866,38 +1031,36 @@ infer_expr_type(const nari::Expr *e, const std::vector<SymInfo> &symbols, const 
     const auto *call = static_cast<const nari::CallExpr *>(e);
     if (call->callee && call->callee->kind == nari::ExprKind::Ident) {
         const auto *ident = static_cast<const nari::IdentExpr *>(call->callee.get());
-        if (const SymInfo *sym = find_symbol_in_scope(symbols, ident->name, source_file, line)) {
+        if (const SymInfo *sym = find_symbol_in_scope(ctx.symbols, ident->name, ctx.source_file, ctx.line)) {
             return sym->call_return_type;
         }
     }
     if (call->callee && call->callee->kind == nari::ExprKind::Member) {
         const auto *member = static_cast<const nari::MemberExpr *>(call->callee.get());
-        std::string receiver_type = infer_expr_type(member->object.get(), symbols, classes, source_file, line);
-        if (const MemberInfo *info = find_class_member(classes, receiver_type, member->member)) {
+        std::string receiver_type = infer_expr_type(member->object.get(), ctx);
+        if (const MemberInfo *info = find_class_member(ctx.classes, receiver_type, member->member)) {
             return info->return_type;
         }
     }
     return "";
 }
 
-std::string resolve_receiver_class_name(
-    const std::vector<SymInfo> &symbols, const std::vector<ClassInfo> &classes, const std::string &receiver, const std::string &source_file, int cursor_line_1
-) {
+std::string resolve_receiver_class_name(const ExprInferContext &ctx, const std::string &receiver) {
     if (receiver == "this") {
-        int enclosing_scope_line = find_enclosing_scope_line(symbols, source_file, cursor_line_1);
-        for (const auto &sym : symbols) {
-            if (sym.kind == CK_Method && sym.source_file == source_file && sym.line == enclosing_scope_line && !sym.owner_class.empty()) {
+        int enclosing_scope_line = find_enclosing_scope_line(ctx.symbols, ctx.source_file, ctx.line);
+        for (const auto &sym : ctx.symbols) {
+            if (sym.kind == CK_Method && sym.source_file == ctx.source_file && sym.line == enclosing_scope_line && !sym.owner_class.empty()) {
                 return sym.owner_class;
             }
         }
         return "";
     }
 
-    if (find_class_info(classes, receiver)) {
+    if (find_class_info(ctx.classes, receiver)) {
         return receiver;
     }
 
-    const SymInfo *receiver_sym = find_symbol_in_scope(symbols, receiver, source_file, cursor_line_1);
+    const SymInfo *receiver_sym = find_symbol_in_scope(ctx.symbols, receiver, ctx.source_file, ctx.line);
     if (!receiver_sym) {
         return "";
     }
@@ -952,7 +1115,15 @@ std::vector<SymInfo> collect_object_literal_members(const nari::ObjectLiteralExp
 
         if (value && value->kind == nari::ExprKind::Function) {
             member.kind = CK_Method;
-            member.detail = build_function_expr_sig(key, static_cast<const nari::FunctionExpr *>(value.get()));
+            const auto *fe = static_cast<const nari::FunctionExpr *>(value.get());
+            member.detail = build_function_expr_sig(key, fe);
+            std::string rt = fe->return_type ? fe->return_type->to_string() : infer_body_return_type(fe->body.get(), {});
+            if (!rt.empty()) {
+                member.call_return_type = rt;
+                if (!fe->return_type && member.detail.find(" -> ") == std::string::npos) {
+                    member.detail += " -> " + rt;
+                }
+            }
         } else {
             member.kind = CK_Property;
             std::string value_type = infer_expr_type(value.get());
@@ -1020,7 +1191,7 @@ void walk_stmts(
                 const MemberInfo *called_member = nullptr;
                 if (call->callee && call->callee->kind == nari::ExprKind::Member) {
                     const auto *member = static_cast<const nari::MemberExpr *>(call->callee.get());
-                    std::string receiver_type = infer_expr_type(member->object.get(), out, *classes, source_file, s->line);
+                    std::string receiver_type = infer_expr_type(member->object.get(), ExprInferContext{ out, *classes, source_file, s->line });
                     called_member = find_class_member(*classes, receiver_type, member->member);
                 }
                 if (called_member && !called_member->parameter_types.empty()) {
@@ -1099,7 +1270,7 @@ void walk_stmts(
                     if (is_import) {
                         out.push_back({ vd->name, import_detail, CK_Module, s->line, decl_col, import_source_path });
                     } else {
-                        std::string itype = classes ? infer_expr_type(vd->initializerExpr.get(), out, *classes, source_file, s->line)
+                        std::string itype = classes ? infer_expr_type(vd->initializerExpr.get(), ExprInferContext{ out, *classes, source_file, s->line })
                                                     : infer_expr_type(vd->initializerExpr.get());
                         std::string det;
                         if (!itype.empty()) {
@@ -1329,8 +1500,18 @@ std::vector<SymInfo> collect_symbols(
 
         int fn_col = resolve_identifier_col(source_lines, display_name, fn->line, fn->col, (fn->col > 1) ? static_cast<size_t>(fn->col - 1) : 0u);
         out.push_back({ display_name, build_func_sig(*fn, display_name), CK_Function, fn->line, fn_col, fn->filename });
-        // Walk body for locals, always for non-mangled functions, and also for de-mangled (exported) functions defined in the current
-        // document.
+        // infer the return type from the body so call-site completion (x().<member>) knows the result type.
+        if (!fn->is_enum_ctor) {
+            std::string rt = fn->return_type ? fn->return_type->to_string() : infer_body_return_type(fn->body.get(), out);
+            if (!rt.empty()) {
+                out.back().call_return_type = rt;
+                if (!fn->return_type && out.back().detail.find(" -> ") == std::string::npos) {
+                    out.back().detail += " -> " + rt;
+                }
+            }
+        }
+        // Walk body for locals, always for non-mangled functions, 
+        // and also exported functions defined in the current document.
         const bool is_local_def = (display_name == fn->name) || (!doc_filename.empty() && fn->filename == doc_filename);
         if (is_local_def) {
             size_t fn_param_search_from = 0;
@@ -1447,6 +1628,15 @@ std::vector<SymInfo> collect_symbols(
                 method.filename.empty() ? cd->filename : method.filename
             };
             method_info.owner_class = cd->name;
+            {
+                std::string rt = method.return_type ? method.return_type->to_string() : infer_body_return_type(method.body.get(), out);
+                if (!rt.empty()) {
+                    method_info.call_return_type = rt;
+                    if (!method.return_type && method_info.detail.find(" -> ") == std::string::npos) {
+                        method_info.detail += " -> " + rt;
+                    }
+                }
+            }
             out.push_back(std::move(method_info));
 
             for (const auto &param : method.params) {
@@ -1582,6 +1772,10 @@ std::vector<ClassInfo> collect_classes() {
             m.is_method = true;
             m.is_public = (meth.visibility == nari::Visibility::Public);
             m.is_static = meth.is_static;
+            m.return_type = meth.return_type ? meth.return_type->to_string() : infer_body_return_type(meth.body.get(), {});
+            if (!m.return_type.empty() && !meth.return_type && m.detail.find(" -> ") == std::string::npos) {
+                m.detail += " -> " + m.return_type;
+            }
             ci.members.push_back(std::move(m));
         }
         result.push_back(std::move(ci));

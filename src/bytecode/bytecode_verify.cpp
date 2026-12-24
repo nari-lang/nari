@@ -98,6 +98,9 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
         case OpCode::OP_JS_BIT_NOT:
         case OpCode::OP_SPAWN:
         case OpCode::OP_GET_PROPERTY:
+        case OpCode::OP_VARIANT_TAG:
+        case OpCode::OP_VARIANT_ENUM:
+        case OpCode::OP_VARIANT_DATA:
         case OpCode::OP_JS_GET_PROP_STATIC:
         case OpCode::OP_ITER_ARRAY:
             return set_delta(1, 1);
@@ -202,9 +205,7 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
     return false;
 }
 
-bool BytecodeVerifier::verify_stack_flow(
-    const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size
-) {
+bool BytecodeVerifier::verify_stack_flow(const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size) {
     if (insns.empty()) {
         return true;
     }

@@ -115,8 +115,7 @@ bool Parser::looks_like_type_decl() {
 }
 
 bool Parser::looks_like_union_decl() {
-    return peek().kind == TokenKind::TK_IDENT && peek().text == "union" && peek(1).kind == TokenKind::TK_IDENT &&
-           peek(2).kind == TokenKind::TK_LBRACE;
+    return peek().kind == TokenKind::TK_IDENT && peek().text == "union" && peek(1).kind == TokenKind::TK_IDENT && peek(2).kind == TokenKind::TK_LBRACE;
 }
 
 bool Parser::looks_like_enum_decl() {
@@ -141,8 +140,7 @@ bool Parser::looks_like_class_decl() {
     if (peek(1).kind != TokenKind::TK_IDENT) {
         return false;
     }
-    if (peek(2).kind == TokenKind::TK_LBRACE || peek(2).kind == TokenKind::TK_LT ||
-        (peek(2).kind == TokenKind::TK_IDENT && peek(2).text == "extends")) {
+    if (peek(2).kind == TokenKind::TK_LBRACE || peek(2).kind == TokenKind::TK_LT || (peek(2).kind == TokenKind::TK_IDENT && peek(2).text == "extends")) {
         return true;
     }
     return false;

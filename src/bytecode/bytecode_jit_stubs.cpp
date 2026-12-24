@@ -87,8 +87,7 @@ void jit_js_postinc(VM *vm, uint32_t name_idx) {
             static const uint32_t proto_id = intern_field("__proto__");
             const uint32_t getter_id = vm->getter_field_id_for_name(static_cast<uint16_t>(name_idx));
             const uint32_t setter_id = vm->setter_field_id_for_name(static_cast<uint16_t>(name_idx));
-            const uint64_t guard_mask =
-                (uint64_t{ 1 } << (getter_id & 63)) | (uint64_t{ 1 } << (setter_id & 63)) | (uint64_t{ 1 } << (proto_id & 63));
+            const uint64_t guard_mask = (uint64_t{ 1 } << (getter_id & 63)) | (uint64_t{ 1 } << (setter_id & 63)) | (uint64_t{ 1 } << (proto_id & 63));
             if (NARI_LIKELY((object->shape->field_mask & guard_mask) == 0)) {
                 const uint32_t fid = vm->field_id_for_name(static_cast<uint16_t>(name_idx));
                 const PropStubEntry &e = g_prop_stub[prop_stub_hash(object->shape, fid)];

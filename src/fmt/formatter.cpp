@@ -20,9 +20,8 @@ namespace {
 // words that are never call/index targets: affects `(`, `[`, and unary-op spacing
 bool is_keyword(const std::string &s) {
     static const std::unordered_set<std::string> kws = {
-        "if",    "else", "while",  "for",     "foreach", "in",     "return", "switch", "case",     "default",
-        "match", "let",  "global", "const",   "func",    "import", "export", "from",   "as",       "type",
-        "union", "enum", "class",  "extends", "static",  "new",    "spawn",  "break",  "continue", "yield",
+        "if",     "else",   "while", "for", "foreach", "in",    "return", "switch", "case",    "default", "match", "let",   "global", "const",    "func",
+        "import", "export", "from",  "as",  "type",    "union", "enum",   "class",  "extends", "static",  "new",   "spawn", "break",  "continue", "yield",
     };
     return kws.count(s) > 0;
 }
@@ -220,8 +219,8 @@ struct Formatter {
             return false;
         }
         // member access
-        if (cur.kind == K::TK_DOT || cur.kind == K::TK_COLONCOLON || cur.kind == K::TK_QUESTIONDOT || prev.kind == K::TK_DOT ||
-            prev.kind == K::TK_COLONCOLON || prev.kind == K::TK_QUESTIONDOT) {
+        if (cur.kind == K::TK_DOT || cur.kind == K::TK_COLONCOLON || cur.kind == K::TK_QUESTIONDOT || prev.kind == K::TK_DOT || prev.kind == K::TK_COLONCOLON ||
+            prev.kind == K::TK_QUESTIONDOT) {
             return false;
         }
         // closers and separators hug the left side
@@ -465,8 +464,8 @@ bool format_source(const std::string &src, const std::string &filename, const Fm
     std::vector<Token> comments;
     std::vector<Token> tokens = Parser::tokenize(src, filename, &errors, &comments);
     if (!errors.empty()) {
-        error_out = errors.front().filename + ":" + std::to_string(errors.front().line) + ":" + std::to_string(errors.front().col) + ": " +
-                    errors.front().message;
+        error_out =
+            errors.front().filename + ":" + std::to_string(errors.front().line) + ":" + std::to_string(errors.front().col) + ": " + errors.front().message;
         return false;
     }
 

@@ -70,7 +70,8 @@ Class table (present when header flags bit 0 is set):
 
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
 // v17: per-function trace names added.
-static constexpr uint16_t FORMAT_VERSION = 17;
+// v18: per-function enum identity + origin added to metadata.
+static constexpr uint16_t FORMAT_VERSION = 18;
 
 class BytecodeSerializer {
   public:
@@ -114,6 +115,14 @@ class BytecodeSerializer {
             // name
             write_string(buf, func.name);
             write_string(buf, func.trace_name);
+            write_string(buf, func.enum_name);
+            write_string(buf, func.variant_name);
+            write_u8(buf, func.variant_payload_kind);
+            write_u8(buf, func.origin_module);
+            write_varuint(buf, func.variant_struct_fields.size());
+            for (const auto &sf : func.variant_struct_fields) {
+                write_string(buf, sf);
+            }
 
             // metadata
             write_u8(buf, func.param_count);
@@ -296,6 +305,19 @@ class BytecodeSerializer {
             // name
             func.name = d.str();
             func.trace_name = d.str();
+            func.enum_name = d.str();
+            func.variant_name = d.str();
+            func.variant_payload_kind = d.u8();
+            func.origin_module = d.u8();
+            {
+                uint32_t n_fields = d.varuint32();
+                if (!d.ok || n_fields > MAX_COUNT) {
+                    return malformed();
+                }
+                for (uint32_t fi2 = 0; fi2 < n_fields; fi2++) {
+                    func.variant_struct_fields.push_back(d.str());
+                }
+            }
             if (!d.ok) {
                 return malformed();
             }

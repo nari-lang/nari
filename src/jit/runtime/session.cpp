@@ -12,8 +12,7 @@
 namespace nari {
 namespace jit {
 
-JitSession::JitSession()
-    : method(std::make_unique<AsmJITMethodCompiler>()), trace_stats_enabled(std::getenv("NARI_TRACE_STATS") != nullptr) {
+JitSession::JitSession() : method(std::make_unique<AsmJITMethodCompiler>()), trace_stats_enabled(std::getenv("NARI_TRACE_STATS") != nullptr) {
     if (!std::getenv("NARI_DISABLE_TRACE_JIT")) {
         this->trace = std::make_unique<TraceJITCompilerAsmJit>();
     }
@@ -43,8 +42,7 @@ bool JitSession::has_profitable_trace(uint32_t func_idx) const {
     static constexpr uint64_t kMinAvgIters = 1000;
     static constexpr uint32_t kMinEntries = 4;
     for (const auto &kv : this->trace_iter_stats) {
-        if (static_cast<uint32_t>(kv.first >> 32) == func_idx && kv.second.second >= kMinEntries &&
-            kv.second.first / kv.second.second >= kMinAvgIters) {
+        if (static_cast<uint32_t>(kv.first >> 32) == func_idx && kv.second.second >= kMinEntries && kv.second.first / kv.second.second >= kMinAvgIters) {
             return true;
         }
     }

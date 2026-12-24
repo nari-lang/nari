@@ -124,6 +124,32 @@ Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::Ca
     return Value::make_string(ENDIAN_STRING);
 }
 
+// __register_variant_methods(enum_name, { method: func, ... })
+// Called once from the prelude; methods are shared by all values of the enum.
+Value ScriptRuntime::builtin_register_variant_methods(Value *argvals, size_t argc, const nari::CallExpr *call) {
+    const char *err = "__register_variant_methods expects (enum_name: string, methods: object)";
+    if (argc != 2 || !argvals[0].is_string() || !argvals[1].is_object()) {
+        return runtime_fatal(err, call);
+    }
+    const std::string enum_name = argvals[0].get_string();
+    const ObjectObj *table = argvals[1].get_obj_ptr();
+    if (!table) {
+        return runtime_fatal(err, call);
+    }
+    std::vector<std::pair<std::string, Value>> methods;
+    for (const auto &key : table->get_keys()) {
+        if (const Value *v = table->get_field(key)) {
+            methods.push_back({ key, *v });
+        }
+    }
+    for (auto &desc : variant_descriptors_) {
+        if (desc.enum_name == enum_name) {
+            desc.methods = methods;
+        }
+    }
+    return Value::none();
+}
+
 Value ScriptRuntime::builtin_stdlib_version(Value *, size_t, const nari::CallExpr *) {
     return Value::make_string(NARI_VERSION_STR);
 }

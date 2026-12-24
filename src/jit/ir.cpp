@@ -21,8 +21,7 @@ bool verify_checked_arithmetic(const Func &f) {
             if (in.op != Op::IAdd && in.op != Op::ISub && in.op != Op::IMul) {
                 continue;
             }
-            if ((in.type != Ty::Number && !(in.type == Ty::Int48 && in.proven_int48)) || in.operands.size() != 2 ||
-                in.bytecode_pc >= f.meta->code.size()) {
+            if ((in.type != Ty::Number && !(in.type == Ty::Int48 && in.proven_int48)) || in.operands.size() != 2 || in.bytecode_pc >= f.meta->code.size()) {
                 return false;
             }
             for (ValueId operand : in.operands) {
@@ -282,10 +281,10 @@ std::string dump(const Func &f) {
         } else if (in.op == Op::CopySlot) {
             snprintf(line, sizeof(line), " @%lld -> @%u", static_cast<long long>(in.imm_int), in.imm_u32);
             out += line;
-        } else if (in.op == Op::LoadSlot || in.op == Op::StoreSlot || in.op == Op::LoadGlobal || in.op == Op::StoreGlobal ||
-                   in.op == Op::LoadCapture || in.op == Op::StoreCapture || in.op == Op::LoadConst || in.op == Op::MakeArray ||
-                   in.op == Op::MakeObject || in.op == Op::MakeClosure || in.op == Op::StrAppendSlot || in.op == Op::FormatValue ||
-                   in.op == Op::LoadProperty || in.op == Op::JsGetPropStatic || in.op == Op::JsPostinc || in.op == Op::StoreProperty) {
+        } else if (in.op == Op::LoadSlot || in.op == Op::StoreSlot || in.op == Op::LoadGlobal || in.op == Op::StoreGlobal || in.op == Op::LoadCapture ||
+                   in.op == Op::StoreCapture || in.op == Op::LoadConst || in.op == Op::MakeArray || in.op == Op::MakeObject || in.op == Op::MakeClosure ||
+                   in.op == Op::StrAppendSlot || in.op == Op::FormatValue || in.op == Op::LoadProperty || in.op == Op::JsGetPropStatic ||
+                   in.op == Op::JsPostinc || in.op == Op::StoreProperty) {
             snprintf(line, sizeof(line), " @%u", in.imm_u32);
             out += line;
         } else if (in.op == Op::Call) {

@@ -103,8 +103,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             } else if (peek().is_function()) {
                 // deferred closure call, record the local slot, not the current capture cell
                 auto &fd = peek().get_function();
-                if ((fd.jit_inline_kind == JitInlineKind::ClosureInc || fd.jit_inline_kind == JitInlineKind::ClosureAddConst) &&
-                    fd.jit_capture0_raw) {
+                if ((fd.jit_inline_kind == JitInlineKind::ClosureInc || fd.jit_inline_kind == JitInlineKind::ClosureAddConst) && fd.jit_capture0_raw) {
                     rec.pending_closure_capture0 = fd.jit_capture0_raw;
                     rec.pending_closure_slot = slot;
                     rec.pending_closure_kind = fd.jit_inline_kind;
@@ -435,9 +434,8 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                     };
                     // Match: LOAD_VAR(0), LOAD_VAR(1), <op>, [CHECK_TYPE] RETURN  (7+ bytes
                     // from body offset)
-                    if (bo + 7 <= fc.size() && static_cast<OpCode>(fc[bo + 0]) == OpCode::OP_LOAD_VAR && fc[bo + 1] == 0 &&
-                        fc[bo + 2] == 0 && static_cast<OpCode>(fc[bo + 3]) == OpCode::OP_LOAD_VAR && fc[bo + 4] == 0 && fc[bo + 5] == 1 &&
-                        is_rt_end(bo + 7)) {
+                    if (bo + 7 <= fc.size() && static_cast<OpCode>(fc[bo + 0]) == OpCode::OP_LOAD_VAR && fc[bo + 1] == 0 && fc[bo + 2] == 0 &&
+                        static_cast<OpCode>(fc[bo + 3]) == OpCode::OP_LOAD_VAR && fc[bo + 4] == 0 && fc[bo + 5] == 1 && is_rt_end(bo + 7)) {
                         auto op2 = static_cast<OpCode>(fc[bo + 6]);
                         Kind kind;
                         TraceType result_type = TraceType::Int;

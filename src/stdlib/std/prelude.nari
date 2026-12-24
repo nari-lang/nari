@@ -20,156 +20,127 @@ enum Option<T> {
 func __stdlib_init__() {
     global stdlib_version = __stdlib_version();
 
-    // Result helpers
-    global Ok = func(value) {
-        return {
-            __variant: "Ok",
-            __enum: "Result",
-            __data: value,
-            is_ok: func() {
-                return true;
-            },
-            is_err: func() {
-                return false;
-            },
-            expect: func(msg) {
-                return value;
-            },
-            unwrap: func() {
-                return value;
-            },
-            unwrap_or: func(default_val) {
-                return value;
-            },
-            unwrap_err: func() {
-                panic("Called unwrap_err on Ok value");
-            },
-            map: func(f) {
-                return Ok(f(value));
-            },
-            map_err: func(f) {
-                return Ok(value);
-            },
-            and_then: func(f) {
-                return f(value);
-            },
-            or_else: func(f) {
-                return Ok(value);
-            }
-        };
-    };
+    // Result/Option methods are shared functions, registered once and
+    // attached to every variant value.
+    __register_variant_methods("Result", {
+        is_ok: func() {
+            return match (this) {
+                Ok(v) => true,
+                Err(e) => false
+            };
+        },
+        is_err: func() {
+            return match (this) {
+                Ok(v) => false,
+                Err(e) => true
+            };
+        },
+        expect: func(msg) {
+            return match (this) {
+                Ok(v) => v,
+                Err(e) => panic(msg)
+            };
+        },
+        unwrap: func() {
+            return match (this) {
+                Ok(v) => v,
+                Err(e) => panic(e)
+            };
+        },
+        unwrap_or: func(default_val) {
+            return match (this) {
+                Ok(v) => v,
+                Err(e) => default_val
+            };
+        },
+        unwrap_err: func() {
+            return match (this) {
+                Ok(v) => panic("Called unwrap_err on Ok value"),
+                Err(e) => e
+            };
+        },
+        map: func(f) {
+            return match (this) {
+                Ok(v) => Ok(f(v)),
+                Err(e) => this
+            };
+        },
+        map_err: func(f) {
+            return match (this) {
+                Ok(v) => this,
+                Err(e) => Err(f(e))
+            };
+        },
+        and_then: func(f) {
+            return match (this) {
+                Ok(v) => f(v),
+                Err(e) => this
+            };
+        },
+        or_else: func(f) {
+            return match (this) {
+                Ok(v) => this,
+                Err(e) => f(e)
+            };
+        }
+    });
 
-    global Err = func(error) {
-        return {
-            __variant: "Err",
-            __enum: "Result",
-            __data: error,
-            is_ok: func() {
-                return false;
-            },
-            is_err: func() {
-                return true;
-            },
-            expect: func(msg) {
-                panic(msg);
-            },
-            unwrap: func() {
-                panic(error);
-            },
-            unwrap_or: func(default_val) {
-                return default_val;
-            },
-            unwrap_err: func() {
-                return error;
-            },
-            map: func(f) {
-                return Err(error);
-            },
-            map_err: func(f) {
-                return Err(f(error));
-            },
-            and_then: func(f) {
-                return Err(error);
-            },
-            or_else: func(f) {
-                return f(error);
-            }
-        };
-    };
-
-    // Option helpers
-    global Some = func(value) {
-        return {
-            __variant: "Some",
-            __enum: "Option",
-            __data: value,
-            is_some: func() {
-                return true;
-            },
-            is_none: func() {
-                return false;
-            },
-            expect: func(msg) {
-                return value;
-            },
-            unwrap: func() {
-                return value;
-            },
-            unwrap_or: func(default_val) {
-                return value;
-            },
-            map: func(f) {
-                return Some(f(value));
-            },
-            and_then: func(f) {
-                return f(value);
-            },
-            or_else: func(f) {
-                return Some(value);
-            },
-            filter: func(pred) {
-                if (pred(value)) {
-                    return Some(value);
-                } else {
-                    return None();
-                }
-            }
-        };
-    };
-
-    global None = func() {
-        return {
-            __variant: "None",
-            __enum: "Option",
-            is_some: func() {
-                return false;
-            },
-            is_none: func() {
-                return true;
-            },
-            expect: func(msg) {
-                panic(msg);
-            },
-            unwrap: func() {
-                panic("Called unwrap on None value");
-            },
-            unwrap_or: func(default_val) {
-                return default_val;
-            },
-            map: func(f) {
-                return None();
-            },
-            and_then: func(f) {
-                return None();
-            },
-            or_else: func(f) {
-                return f();
-            },
-            filter: func(pred) {
-                return None();
-            }
-        };
-    };
+    __register_variant_methods("Option", {
+        is_some: func() {
+            return match (this) {
+                Some(v) => true,
+                None => false
+            };
+        },
+        is_none: func() {
+            return match (this) {
+                Some(v) => false,
+                None => true
+            };
+        },
+        expect: func(msg) {
+            return match (this) {
+                Some(v) => v,
+                None => panic(msg)
+            };
+        },
+        unwrap: func() {
+            return match (this) {
+                Some(v) => v,
+                None => panic("Called unwrap on None value")
+            };
+        },
+        unwrap_or: func(default_val) {
+            return match (this) {
+                Some(v) => v,
+                None => default_val
+            };
+        },
+        map: func(f) {
+            return match (this) {
+                Some(v) => Some(f(v)),
+                None => None()
+            };
+        },
+        and_then: func(f) {
+            return match (this) {
+                Some(v) => f(v),
+                None => None()
+            };
+        },
+        or_else: func(f) {
+            return match (this) {
+                Some(v) => Some(v),
+                None => f()
+            };
+        },
+        filter: func(pred) {
+            return match (this) {
+                Some(v) => pred(v) ? Some(v) : None(),
+                None => None()
+            };
+        }
+    });
 
     global yield = func() {
         __yield();

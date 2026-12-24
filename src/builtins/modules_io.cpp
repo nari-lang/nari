@@ -53,8 +53,8 @@ Value ScriptRuntime::builtin_module_import_namespace(Value *argvals, size_t argc
 
         if (!found) {
             return runtime_fatal(
-                "Module export '" + binding.export_name + "' was declared but no binding named '" + binding.local_name +
-                    "' exists in module '" + module_name + "'",
+                "Module export '" + binding.export_name + "' was declared but no binding named '" + binding.local_name + "' exists in module '" + module_name +
+                    "'",
                 callExpr
             );
         }

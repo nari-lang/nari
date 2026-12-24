@@ -31,101 +31,106 @@ class JitSession;
 namespace nari {
 namespace bytecode {
 
-#define OPCODE_LIST(X)                                                                                                                     \
-    X(LOAD_CONST, 2, false)                                                                                                                \
-    X(LOAD_VAR, 2, false)                                                                                                                  \
-    X(STORE_VAR, 2, false)                                                                                                                 \
-    X(LOAD_GLOBAL, 2, false)                                                                                                               \
-    X(STORE_GLOBAL, 2, false)                                                                                                              \
-    X(POP, 0, false)                                                                                                                       \
-    X(DUP, 0, false)                                                                                                                       \
-    X(LOAD_NONE, 0, false)                                                                                                                 \
-    X(LOAD_TRUE, 0, false)                                                                                                                 \
-    X(LOAD_FALSE, 0, false)                                                                                                                \
-    X(LOAD_ZERO, 0, false)                                                                                                                 \
-    X(LOAD_ONE, 0, false)                                                                                                                  \
-    X(ADD, 0, false)                                                                                                                       \
-    X(SUB, 0, false)                                                                                                                       \
-    X(MUL, 0, false)                                                                                                                       \
-    X(DIV, 0, false)                                                                                                                       \
-    X(MOD, 0, false)                                                                                                                       \
-    X(POW, 0, false)                                                                                                                       \
-    X(NEG, 0, false)                                                                                                                       \
-    X(STR_CONCAT, 0, false)                                                                                                                \
-    /* Retained for compatibility with existing bytecode files. */                                                                         \
-    X(STR_APPEND_VAR, 2, false)                                                                                                            \
-    X(STR_APPEND_GLOBAL, 2, false)                                                                                                         \
-    X(BIT_AND, 0, false)                                                                                                                   \
-    X(BIT_OR, 0, false)                                                                                                                    \
-    X(BIT_XOR, 0, false)                                                                                                                   \
-    X(BIT_NOT, 0, false)                                                                                                                   \
-    X(LSHIFT, 0, false)                                                                                                                    \
-    X(RSHIFT, 0, false)                                                                                                                    \
-    X(NOT, 0, false)                                                                                                                       \
-    X(EQ, 0, false)                                                                                                                        \
-    X(NE, 0, false)                                                                                                                        \
-    X(LT, 0, false)                                                                                                                        \
-    X(LE, 0, false)                                                                                                                        \
-    X(GT, 0, false)                                                                                                                        \
-    X(GE, 0, false)                                                                                                                        \
-    X(JUMP, 2, false)                                                                                                                      \
-    X(JUMP_IF_FALSE, 2, false)                                                                                                             \
-    X(JUMP_IF_TRUE, 2, false)                                                                                                              \
-    X(JUMP_IF_NONE, 2, false)                                                                                                              \
-    X(CALL, 3, false)                                                                                                                      \
-    X(SELF_TAIL_CALL, 1, false)                                                                                                            \
-    X(RETURN, 0, false)                                                                                                                    \
-    X(MAKE_CLOSURE, 4, true)                                                                                                               \
-    X(SPAWN, 0, false)                                                                                                                     \
-    X(MAKE_ARRAY, 2, false)                                                                                                                \
-    X(MAKE_OBJECT, 2, false)                                                                                                               \
-    X(ARRAY_PUSH, 0, false)                                                                                                                \
-    X(ARRAY_SPREAD, 0, false)                                                                                                              \
-    X(OBJECT_SPREAD, 0, false)                                                                                                             \
-    X(OBJECT_SET, 2, false)                                                                                                                \
-    X(CALL_SPREAD, 2, false)                                                                                                               \
-    X(MAKE_REGEX, 4, false)                                                                                                                \
-    X(GET_INDEX, 0, false)                                                                                                                 \
-    X(SET_INDEX, 0, false)                                                                                                                 \
-    X(GET_PROPERTY, 2, false)                                                                                                              \
-    X(JS_GET_PROP_STATIC, 2, false)                                                                                                        \
-    X(SET_PROPERTY, 2, false)                                                                                                              \
-    X(MAKE_ITERATOR, 0, false)                                                                                                             \
-    X(ITER_NEXT, 0, false)                                                                                                                 \
-    X(MAKE_ITERATOR_KV, 0, false)                                                                                                          \
-    X(ITER_NEXT_KV, 0, false)                                                                                                              \
-    X(LOAD_CAPTURE, 2, false)                                                                                                              \
-    X(STORE_CAPTURE, 2, false)                                                                                                             \
-    X(THROW, 0, false)                                                                                                                     \
-    X(SETUP_TRY, 4, false)                                                                                                                 \
-    X(POP_TRY, 0, false)                                                                                                                   \
-    X(BEGIN_CATCH, 0, false)                                                                                                               \
-    X(BEGIN_FINALLY, 0, false)                                                                                                             \
-    X(NEW_INSTANCE, 3, false)                                                                                                              \
-    X(LOAD_THIS, 0, false)                                                                                                                 \
-    X(CALL_METHOD, 3, false)                                                                                                               \
-    X(CHECK_TYPE, 3, false)                                                                                                                \
-    X(FORMAT_VALUE, 2, false)                                                                                                              \
-    X(ITER_ARRAY, 0, false)                                                                                                                \
-    X(JS_TRUTHY, 0, false)                                                                                                                 \
-    X(JS_BIT_AND, 0, false)                                                                                                                \
-    X(JS_BIT_OR, 0, false)                                                                                                                 \
-    X(JS_BIT_XOR, 0, false)                                                                                                                \
-    X(JS_BIT_NOT, 0, false)                                                                                                                \
-    X(JS_SHL, 0, false)                                                                                                                    \
-    X(JS_SHR, 0, false)                                                                                                                    \
-    X(JS_USHR, 0, false)                                                                                                                   \
-    X(STRICT_EQ, 0, false)                                                                                                                 \
-    X(STRICT_NE, 0, false)                                                                                                                 \
-    /* appended last on purpose: opcode numbers are serialized into .naric files, */                                                       \
-    /* so new opcodes go at the end or every existing compiled artifact breaks.   */                                                       \
-    X(JS_SET_PROP_STATIC, 2, false)                                                                                                        \
-    X(JS_POSTINC, 2, false)                                                                                                                \
-    X(CLOSE_UPVALUES, 2, false)                                                                                                            \
-    /* Marker for a source module whose statements are folded into <main>. */                                                              \
-    X(MODULE_ENTRY, 2, false)                                                                                                              \
-    /* LOAD_BUILTIN <InternalBuiltin id>: push a module-scoped internal builtin value. */                                                  \
-    X(LOAD_BUILTIN, 2, false)
+#define OPCODE_LIST(X)                                                                                                                                         \
+    X(LOAD_CONST, 2, false)                                                                                                                                    \
+    X(LOAD_VAR, 2, false)                                                                                                                                      \
+    X(STORE_VAR, 2, false)                                                                                                                                     \
+    X(LOAD_GLOBAL, 2, false)                                                                                                                                   \
+    X(STORE_GLOBAL, 2, false)                                                                                                                                  \
+    X(POP, 0, false)                                                                                                                                           \
+    X(DUP, 0, false)                                                                                                                                           \
+    X(LOAD_NONE, 0, false)                                                                                                                                     \
+    X(LOAD_TRUE, 0, false)                                                                                                                                     \
+    X(LOAD_FALSE, 0, false)                                                                                                                                    \
+    X(LOAD_ZERO, 0, false)                                                                                                                                     \
+    X(LOAD_ONE, 0, false)                                                                                                                                      \
+    X(ADD, 0, false)                                                                                                                                           \
+    X(SUB, 0, false)                                                                                                                                           \
+    X(MUL, 0, false)                                                                                                                                           \
+    X(DIV, 0, false)                                                                                                                                           \
+    X(MOD, 0, false)                                                                                                                                           \
+    X(POW, 0, false)                                                                                                                                           \
+    X(NEG, 0, false)                                                                                                                                           \
+    X(STR_CONCAT, 0, false)                                                                                                                                    \
+    /* Retained for compatibility with existing bytecode files. */                                                                                             \
+    X(STR_APPEND_VAR, 2, false)                                                                                                                                \
+    X(STR_APPEND_GLOBAL, 2, false)                                                                                                                             \
+    X(BIT_AND, 0, false)                                                                                                                                       \
+    X(BIT_OR, 0, false)                                                                                                                                        \
+    X(BIT_XOR, 0, false)                                                                                                                                       \
+    X(BIT_NOT, 0, false)                                                                                                                                       \
+    X(LSHIFT, 0, false)                                                                                                                                        \
+    X(RSHIFT, 0, false)                                                                                                                                        \
+    X(NOT, 0, false)                                                                                                                                           \
+    X(EQ, 0, false)                                                                                                                                            \
+    X(NE, 0, false)                                                                                                                                            \
+    X(LT, 0, false)                                                                                                                                            \
+    X(LE, 0, false)                                                                                                                                            \
+    X(GT, 0, false)                                                                                                                                            \
+    X(GE, 0, false)                                                                                                                                            \
+    X(JUMP, 2, false)                                                                                                                                          \
+    X(JUMP_IF_FALSE, 2, false)                                                                                                                                 \
+    X(JUMP_IF_TRUE, 2, false)                                                                                                                                  \
+    X(JUMP_IF_NONE, 2, false)                                                                                                                                  \
+    X(CALL, 3, false)                                                                                                                                          \
+    X(SELF_TAIL_CALL, 1, false)                                                                                                                                \
+    X(RETURN, 0, false)                                                                                                                                        \
+    X(MAKE_CLOSURE, 4, true)                                                                                                                                   \
+    X(SPAWN, 0, false)                                                                                                                                         \
+    X(MAKE_ARRAY, 2, false)                                                                                                                                    \
+    X(MAKE_OBJECT, 2, false)                                                                                                                                   \
+    X(ARRAY_PUSH, 0, false)                                                                                                                                    \
+    X(ARRAY_SPREAD, 0, false)                                                                                                                                  \
+    X(OBJECT_SPREAD, 0, false)                                                                                                                                 \
+    X(OBJECT_SET, 2, false)                                                                                                                                    \
+    X(CALL_SPREAD, 2, false)                                                                                                                                   \
+    X(MAKE_REGEX, 4, false)                                                                                                                                    \
+    X(GET_INDEX, 0, false)                                                                                                                                     \
+    X(SET_INDEX, 0, false)                                                                                                                                     \
+    X(GET_PROPERTY, 2, false)                                                                                                                                  \
+    X(JS_GET_PROP_STATIC, 2, false)                                                                                                                            \
+    X(SET_PROPERTY, 2, false)                                                                                                                                  \
+    X(MAKE_ITERATOR, 0, false)                                                                                                                                 \
+    X(ITER_NEXT, 0, false)                                                                                                                                     \
+    X(MAKE_ITERATOR_KV, 0, false)                                                                                                                              \
+    X(ITER_NEXT_KV, 0, false)                                                                                                                                  \
+    X(LOAD_CAPTURE, 2, false)                                                                                                                                  \
+    X(STORE_CAPTURE, 2, false)                                                                                                                                 \
+    X(THROW, 0, false)                                                                                                                                         \
+    X(SETUP_TRY, 4, false)                                                                                                                                     \
+    X(POP_TRY, 0, false)                                                                                                                                       \
+    X(BEGIN_CATCH, 0, false)                                                                                                                                   \
+    X(BEGIN_FINALLY, 0, false)                                                                                                                                 \
+    X(NEW_INSTANCE, 3, false)                                                                                                                                  \
+    X(LOAD_THIS, 0, false)                                                                                                                                     \
+    X(CALL_METHOD, 3, false)                                                                                                                                   \
+    X(CHECK_TYPE, 3, false)                                                                                                                                    \
+    X(FORMAT_VALUE, 2, false)                                                                                                                                  \
+    X(ITER_ARRAY, 0, false)                                                                                                                                    \
+    X(JS_TRUTHY, 0, false)                                                                                                                                     \
+    X(JS_BIT_AND, 0, false)                                                                                                                                    \
+    X(JS_BIT_OR, 0, false)                                                                                                                                     \
+    X(JS_BIT_XOR, 0, false)                                                                                                                                    \
+    X(JS_BIT_NOT, 0, false)                                                                                                                                    \
+    X(JS_SHL, 0, false)                                                                                                                                        \
+    X(JS_SHR, 0, false)                                                                                                                                        \
+    X(JS_USHR, 0, false)                                                                                                                                       \
+    X(STRICT_EQ, 0, false)                                                                                                                                     \
+    X(STRICT_NE, 0, false)                                                                                                                                     \
+    /* appended last on purpose: opcode numbers are serialized into .naric files, */                                                                           \
+    /* so new opcodes go at the end or every existing compiled artifact breaks.   */                                                                           \
+    X(JS_SET_PROP_STATIC, 2, false)                                                                                                                            \
+    X(JS_POSTINC, 2, false)                                                                                                                                    \
+    X(CLOSE_UPVALUES, 2, false)                                                                                                                                \
+    /* Marker for a source module whose statements are folded into <main>. */                                                                                  \
+    X(MODULE_ENTRY, 2, false)                                                                                                                                  \
+    /* LOAD_BUILTIN <InternalBuiltin id>: push a module-scoped internal builtin value. */                                                                      \
+    X(LOAD_BUILTIN, 2, false)                                                                                                                                  \
+    /* Variant accessors: replace receiver on stack top with its enum name, */                                                                                 \
+    /* variant name, or payload (none when the receiver is not a variant).  */                                                                                 \
+    X(VARIANT_TAG, 0, false)                                                                                                                                   \
+    X(VARIANT_ENUM, 0, false)                                                                                                                                  \
+    X(VARIANT_DATA, 0, false)
 
 enum class OpCode : uint8_t {
 #define X(name, operands, variable) OP_##name,
@@ -275,7 +280,12 @@ struct FunctionMeta {
     // pointer arithmetic off functions.data(), which a deque cannot provide.
     uint32_t self_idx = 0;
     std::string name;
-    std::string trace_name;             // shown in traces when set (lambdas from vars)
+    std::string trace_name;   // shown in traces when set (lambdas from vars)
+    std::string enum_name;    // owning enum for enum ctor functions, else empty
+    std::string variant_name; // variant name for enum ctor functions, else empty
+    std::vector<std::string> variant_struct_fields;
+    uint8_t variant_payload_kind = 0;   // 0 none, 1 single, 2 tuple, 3 struct (enum ctors)
+    uint8_t origin_module = 0;          // ModuleOrigin of the defining code (serializer-trusted gates)
     std::string source_file;            // original source filename (for error messages)
     ByteArray code;                     // bytecode instructions
     std::vector<Constant> constants;    // constant pool
@@ -294,9 +304,7 @@ struct FunctionMeta {
     mutable void (*jit_entry)(VM *) = nullptr;
     mutable LeafMethodFn leaf_method = nullptr;
 
-    FunctionMeta()
-        : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), strict_mode(false),
-          return_vt(0) {
+    FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), strict_mode(false), return_vt(0) {
     }
 
     // Module ranges inside merged <main>, built lazily by source_file_for_pc.
@@ -436,8 +444,8 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
 
     // 2-arg body: LOAD_VAR(0) LOAD_VAR(1) op [CHECK_TYPE] RETURN
     if (base + 7 <= func_code.size() && static_cast<OpCode>(func_code[base + 0]) == OpCode::OP_LOAD_VAR && func_code[base + 1] == 0 &&
-        func_code[base + 2] == 0 && static_cast<OpCode>(func_code[base + 3]) == OpCode::OP_LOAD_VAR && func_code[base + 4] == 0 &&
-        func_code[base + 5] == 1 && is_return_end(base + 7)) {
+        func_code[base + 2] == 0 && static_cast<OpCode>(func_code[base + 3]) == OpCode::OP_LOAD_VAR && func_code[base + 4] == 0 && func_code[base + 5] == 1 &&
+        is_return_end(base + 7)) {
         switch (static_cast<OpCode>(func_code[base + 6])) {
             case OpCode::OP_ADD:
                 return { JitInlineKind::IntAdd, 0 };
@@ -481,8 +489,7 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     }
     // 1-arg const (commutative): LOAD_CONST(k) LOAD_VAR(0) op [CHECK_TYPE] RETURN
     if (base + 7 <= func_code.size() && static_cast<OpCode>(func_code[base + 0]) == OpCode::OP_LOAD_CONST &&
-        static_cast<OpCode>(func_code[base + 3]) == OpCode::OP_LOAD_VAR && func_code[base + 4] == 0 && func_code[base + 5] == 0 &&
-        is_return_end(base + 7)) {
+        static_cast<OpCode>(func_code[base + 3]) == OpCode::OP_LOAD_VAR && func_code[base + 4] == 0 && func_code[base + 5] == 0 && is_return_end(base + 7)) {
         uint16_t cidx = (uint16_t(func_code[base + 1]) << 8) | func_code[base + 2];
         if (cidx < func_meta.constants.size() && func_meta.constants[cidx].type == Constant::Type::INT) {
             int64_t imm = func_meta.constants[cidx].as_int;
@@ -504,8 +511,8 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     if (func_code.size() >= 13 && static_cast<OpCode>(func_code[0]) == OpCode::OP_LOAD_CAPTURE && func_code[1] == 0 && func_code[2] == 0 &&
         static_cast<OpCode>(func_code[3]) == OpCode::OP_LOAD_ONE && static_cast<OpCode>(func_code[4]) == OpCode::OP_ADD &&
         static_cast<OpCode>(func_code[5]) == OpCode::OP_STORE_CAPTURE && func_code[6] == 0 && func_code[7] == 0 &&
-        static_cast<OpCode>(func_code[8]) == OpCode::OP_POP && static_cast<OpCode>(func_code[9]) == OpCode::OP_LOAD_CAPTURE &&
-        func_code[10] == 0 && func_code[11] == 0 && is_return_end(12)) {
+        static_cast<OpCode>(func_code[8]) == OpCode::OP_POP && static_cast<OpCode>(func_code[9]) == OpCode::OP_LOAD_CAPTURE && func_code[10] == 0 &&
+        func_code[11] == 0 && is_return_end(12)) {
         return { JitInlineKind::ClosureInc, 1 };
     }
     // 0-arg closure that adds a constant to capture[0] and returns it.
@@ -514,8 +521,8 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     if (func_code.size() >= 15 && static_cast<OpCode>(func_code[0]) == OpCode::OP_LOAD_CAPTURE && func_code[1] == 0 && func_code[2] == 0 &&
         static_cast<OpCode>(func_code[3]) == OpCode::OP_LOAD_CONST && static_cast<OpCode>(func_code[6]) == OpCode::OP_ADD &&
         static_cast<OpCode>(func_code[7]) == OpCode::OP_STORE_CAPTURE && func_code[8] == 0 && func_code[9] == 0 &&
-        static_cast<OpCode>(func_code[10]) == OpCode::OP_POP && static_cast<OpCode>(func_code[11]) == OpCode::OP_LOAD_CAPTURE &&
-        func_code[12] == 0 && func_code[13] == 0 && is_return_end(14)) {
+        static_cast<OpCode>(func_code[10]) == OpCode::OP_POP && static_cast<OpCode>(func_code[11]) == OpCode::OP_LOAD_CAPTURE && func_code[12] == 0 &&
+        func_code[13] == 0 && is_return_end(14)) {
         uint16_t cidx = (uint16_t(func_code[4]) << 8) | func_code[5];
         if (cidx < func_meta.constants.size() && func_meta.constants[cidx].type == Constant::Type::INT) {
             return { JitInlineKind::ClosureAddConst, func_meta.constants[cidx].as_int };
@@ -636,9 +643,7 @@ struct CallFrame {
     Value closure_root;
     Value receiver;
 
-    CallFrame()
-        : function(nullptr), ip(nullptr), slot_base(0), closure_root(Value::none()), receiver(Value::none()),
-          inline_upvalue_idx(UINT16_MAX) {
+    CallFrame() : function(nullptr), ip(nullptr), slot_base(0), closure_root(Value::none()), receiver(Value::none()), inline_upvalue_idx(UINT16_MAX) {
     }
 
     // get or create upvalue cell for a local variable
@@ -1035,8 +1040,7 @@ class VM {
     bool dispatch_throw(Value error);
     // Capture a pending script panic at the innermost __nari_catch boundary.
     bool capture_native_throw(Value error);
-    Value
-    call_function_value_catching(const Value &func_val, const Value *args = nullptr, size_t argc = 0, const Value *receiver = nullptr);
+    Value call_function_value_catching(const Value &func_val, const Value *args = nullptr, size_t argc = 0, const Value *receiver = nullptr);
     // report an uncatchable runtime panic and terminate execution.
     void runtime_panic(Value error);
     // poll pending I/O completions (usable from JIT helpers)
@@ -1079,18 +1083,14 @@ class VM {
     // ScriptRuntime throw_flag into a bytecode-VM throw via dispatch_throw, false when the throw is uncaught.
     bool push_builtin_result(Value result);
     void call_user_function(
-        uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures = nullptr,
-        const CapturesList &cell_captures = {}, const Value *receiver = nullptr
+        uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures = nullptr, const CapturesList &cell_captures = {},
+        const Value *receiver = nullptr
     );
     // allocation-free variant: reads argc args from the top of the VM stack WITHOUT popping them.
     // The caller is responsible for popping args + func after this returns!!
-    void call_user_function_stack(
-        uint32_t func_idx, size_t args_base, size_t argc, const CapturesList &cell_captures = {}, const Value *receiver = nullptr
-    );
+    void call_user_function_stack(uint32_t func_idx, size_t args_base, size_t argc, const CapturesList &cell_captures = {}, const Value *receiver = nullptr);
     // span variant for runtime re-entry (delegate traps, FFI callbacks)
-    void call_user_function_span(
-        uint32_t func_idx, const Value *args, size_t argc, const CapturesList &cell_captures = {}, const Value *receiver = nullptr
-    );
+    void call_user_function_span(uint32_t func_idx, const Value *args, size_t argc, const CapturesList &cell_captures = {}, const Value *receiver = nullptr);
 
   public:
     VM(int argc = 0, char **argv = nullptr, bool enable_jit = true);
@@ -1150,9 +1150,7 @@ struct AppendedCode {
 };
 
 // Merge a deserialized .naric module chunk into `dest`, remapping strings and function indices
-bool merge_naric_into_chunk(
-    Chunk *dest, Chunk *src, const std::string &module_main_name, const std::vector<std::pair<std::string, std::string>> &renames = {}
-);
+bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_main_name, const std::vector<std::pair<std::string, std::string>> &renames = {});
 
 // Compile extra functions into an already-running chunk, for eval().
 // Safe because calls resolve by name at runtime (OP_CALL carries a name label)

@@ -82,9 +82,7 @@ struct IOThreadPool::Impl {
             workers.emplace_back([this] {
 #ifdef _WIN32
                 HANDLE thread_handle = nullptr;
-                if (DuplicateHandle(
-                        GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread_handle, 0, FALSE, DUPLICATE_SAME_ACCESS
-                    )) {
+                if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
                     std::lock_guard<std::mutex> lock(handle_mutex);
                     worker_handles.push_back(thread_handle);
                 }

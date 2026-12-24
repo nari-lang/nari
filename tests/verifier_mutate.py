@@ -81,6 +81,12 @@ def first_code_offset(buf):
     # first function metadata
     pos = skip_string(buf, pos)  # name
     pos = skip_string(buf, pos)  # trace name
+    pos = skip_string(buf, pos)  # enum name (v18)
+    pos = skip_string(buf, pos)  # variant name (v18)
+    pos += 2  # variant_payload_kind(u8), origin_module(u8) (v18)
+    n_vfields, pos = read_varuint(buf, pos)  # variant struct fields (v18)
+    for _ in range(n_vfields):
+        pos = skip_string(buf, pos)
     # param_count(u8), capture_count(u16), rest_param_idx(i8), is_lambda(u8),
     # js_undefined_params(u8), strict_mode(u8) -- keep in sync with
     # BytecodeSerializer::serialize in src/bytecode/bytecode_serializer.h

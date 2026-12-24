@@ -49,14 +49,13 @@ class BytecodeVerifier {
     static int64_t jump_target_after_operand(size_t operand_pc, size_t operand_size, int16_t rel);
 
     static bool add_successor(
-        const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size,
-        std::queue<size_t> &work, std::vector<int> &height_at, size_t target_pc, int out_height, size_t from_pc
+        const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size, std::queue<size_t> &work,
+        std::vector<int> &height_at, size_t target_pc, int out_height, size_t from_pc
     );
 
     static bool stack_effect(const InsnInfo &insn, int in_height, int &out_height, const std::string &where);
 
-    static bool
-    verify_stack_flow(const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size);
+    static bool verify_stack_flow(const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size);
 
     static bool verify_function(const Chunk &chunk, const FunctionMeta &fn, size_t n_strs, size_t n_funcs, size_t fn_idx);
 };

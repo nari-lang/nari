@@ -17,8 +17,7 @@ ExprPtr Parser::clone_literal(const nari::Expr *src, const nari::Expr *loc) {
     if (src) {
         if (src->kind == nari::ExprKind::Number) {
             const auto *number_expr = static_cast<const nari::NumberExpr *>(src);
-            out = number_expr->is_float ? std::make_unique<nari::NumberExpr>(number_expr->f)
-                                        : std::make_unique<nari::NumberExpr>(number_expr->i);
+            out = number_expr->is_float ? std::make_unique<nari::NumberExpr>(number_expr->f) : std::make_unique<nari::NumberExpr>(number_expr->i);
         } else if (src->kind == nari::ExprKind::Bool) {
             const auto *be = static_cast<const nari::BoolExpr *>(src);
             out = std::make_unique<nari::BoolExpr>(be->value);
@@ -498,8 +497,8 @@ void Parser::propagate_consts(nari::BlockStmt *blk) {
                     duplicate = true;
                 }
             }
-            if (!duplicate && vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global &&
-                vd->initializerExpr && literal_any(vd->initializerExpr.get())) {
+            if (!duplicate && vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global && vd->initializerExpr &&
+                literal_any(vd->initializerExpr.get())) {
                 candidates.insert(vd->name);
             }
         }
@@ -569,9 +568,7 @@ bool Parser::get_loop_cond(nari::Expr *cond, const std::string &var, int64_t &en
     if (be->op != "<" && be->op != "<=") {
         return false;
     }
-    auto *id =
-        ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get())
-                                                                                        : nullptr);
+    auto *id = ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr);
     if (!id || id->name != var) {
         return false;
     }
@@ -594,15 +591,11 @@ bool Parser::get_loop_step(nari::Stmt *post, const std::string &var, int64_t &st
             return false;
         }
         auto *be =
-            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary
-                 ? static_cast<nari::BinaryExpr *>(as->value.get())
-                 : nullptr);
+            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary ? static_cast<nari::BinaryExpr *>(as->value.get()) : nullptr);
         if (!be || !be->left || !be->right) {
             return false;
         }
-        auto *id =
-            ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get())
-                                                                                            : nullptr);
+        auto *id = ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr);
         if (!id || id->name != var) {
             return false;
         }
@@ -622,16 +615,13 @@ bool Parser::get_loop_step(nari::Stmt *post, const std::string &var, int64_t &st
     }
     if ((post) != nullptr && (post)->stmt_kind == nari::StmtKind::Expr) {
         auto *es = static_cast<nari::ExprStmt *>(post);
-        auto *ue =
-            ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get())
-                                                                                            : nullptr);
+        auto *ue = ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get()) : nullptr);
         if (!ue) {
             return false;
         }
         auto *id =
-            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident
-                 ? static_cast<nari::IdentExpr *>(ue->operand.get())
-                 : nullptr);
+            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(ue->operand.get()) : nullptr
+            );
         if (!id || id->name != var) {
             return false;
         }
@@ -656,15 +646,11 @@ bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &
     if ((blk->stmts[0].get()) != nullptr && (blk->stmts[0].get())->stmt_kind == nari::StmtKind::Assign) {
         auto *as = static_cast<nari::AssignStmt *>(blk->stmts[0].get());
         auto *be =
-            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary
-                 ? static_cast<nari::BinaryExpr *>(as->value.get())
-                 : nullptr);
+            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary ? static_cast<nari::BinaryExpr *>(as->value.get()) : nullptr);
         if (!be || !be->left || !be->right) {
             return false;
         }
-        auto *id =
-            ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get())
-                                                                                            : nullptr);
+        auto *id = ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr);
         if (!id || id->name != as->target) {
             return false;
         }
@@ -687,16 +673,13 @@ bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &
 
     if ((blk->stmts[0].get()) != nullptr && (blk->stmts[0].get())->stmt_kind == nari::StmtKind::Expr) {
         auto *es = static_cast<nari::ExprStmt *>(blk->stmts[0].get());
-        auto *ue =
-            ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get())
-                                                                                            : nullptr);
+        auto *ue = ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get()) : nullptr);
         if (!ue) {
             return false;
         }
         auto *id =
-            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident
-                 ? static_cast<nari::IdentExpr *>(ue->operand.get())
-                 : nullptr);
+            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(ue->operand.get()) : nullptr
+            );
         if (!id) {
             return false;
         }
@@ -749,9 +732,7 @@ std::unique_ptr<nari::Stmt> Parser::try_optimize_for(nari::ForStmt *fs, nari::St
 
     // check if body is empty - optimize to just setting the loop variable to the end value
     auto *blk =
-        ((fs->body.get()) != nullptr && (fs->body.get())->stmt_kind == nari::StmtKind::Block
-             ? static_cast<nari::BlockStmt *>(fs->body.get())
-             : nullptr);
+        ((fs->body.get()) != nullptr && (fs->body.get())->stmt_kind == nari::StmtKind::Block ? static_cast<nari::BlockStmt *>(fs->body.get()) : nullptr);
     if (blk && blk->stmts.empty()) {
         int64_t final_value = inclusive ? (start <= end ? end + 1 : start) : (start < end ? end : start);
         auto val_expr = std::make_unique<nari::NumberExpr>(final_value);
@@ -1104,12 +1085,8 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
         }
 
         if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-            double l =
-                lfloat ? lf
-                       : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-            double r = rfloat ? rf
-                              : (rint ? static_cast<double>(ri)
-                                      : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+            double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
+            double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
             if (op == "+") {
                 auto result = std::make_unique<nari::NumberExpr>(l + r);
                 copy_loc(result.get(), binaryExpr);
@@ -1152,12 +1129,8 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
             if (lint && rint) {
                 eq = (li == ri);
             } else if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-                double l = lfloat ? lf
-                                  : (lint ? static_cast<double>(li)
-                                          : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-                double r = rfloat ? rf
-                                  : (rint ? static_cast<double>(ri)
-                                          : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+                double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
+                double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
                 eq = std::fabs(l - r) < 1e-12;
             } else if (lbool && rbool) {
                 eq = (lb == rb);
@@ -1195,12 +1168,8 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
         }
 
         if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-            double l =
-                lfloat ? lf
-                       : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-            double r = rfloat ? rf
-                              : (rint ? static_cast<double>(ri)
-                                      : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+            double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
+            double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
             // Same 1e-12 tolerance as Value::compare_ordered(), so a folded
             // float comparison agrees with the same comparison at run time.
             const bool feq = std::fabs(l - r) < 1e-12;

@@ -92,8 +92,7 @@ static bool matches_binary_helper(const Function *func, const char *op) {
         return false;
     }
     const auto *binary = static_cast<const BinaryExpr *>(e);
-    return binary->op == op && is_conversion(binary->left.get(), "__js_to_int32", "a") &&
-           is_conversion(binary->right.get(), "__js_to_int32", "b");
+    return binary->op == op && is_conversion(binary->left.get(), "__js_to_int32", "a") && is_conversion(binary->right.get(), "__js_to_int32", "b");
 }
 
 static bool matches_shift_count(const Expr *expr, const char *param) {
@@ -105,15 +104,14 @@ static bool matches_shift_count(const Expr *expr, const char *param) {
 }
 
 static bool matches_apply_array_helper(const Function *func) {
-    if (func->params.size() != 2 || func->params[0].name != "f" || func->params[1].name != "args" || !func->body ||
-        func->body->stmts.size() != 15) {
+    if (func->params.size() != 2 || func->params[0].name != "f" || func->params[1].name != "args" || !func->body || func->body->stmts.size() != 15) {
         return false;
     }
     const auto *length = as_var_decl(func->body->stmts[0].get());
     const auto *length_call = length ? as_call(length->initializerExpr.get()) : nullptr;
     const auto *length_member = length_call ? as_member(length_call->callee.get()) : nullptr;
-    if (!length || length->name != "n" || !length_call || length_call->has_spread || length_call->optional || !length_call->args.empty() ||
-        !length_member || length_member->member != "length" || !is_ident(length_member->object.get(), "args")) {
+    if (!length || length->name != "n" || !length_call || length_call->has_spread || length_call->optional || !length_call->args.empty() || !length_member ||
+        length_member->member != "length" || !is_ident(length_member->object.get(), "args")) {
         return false;
     }
     for (int64_t arity = 0; arity <= 12; ++arity) {
@@ -122,9 +120,8 @@ static bool matches_apply_array_helper(const Function *func) {
         const auto *body = branch ? as_block(branch->then_branch.get()) : nullptr;
         const auto *ret = body && body->stmts.size() == 1 ? as_return(body->stmts[0].get()) : nullptr;
         const auto *call = ret ? as_call(ret->value.get()) : nullptr;
-        if (!condition || condition->op != "==" || !is_ident(condition->left.get(), "n") || !is_int(condition->right.get(), arity) ||
-            branch->else_branch || !call || call->has_spread || call->optional || !is_ident(call->callee.get(), "f") ||
-            call->args.size() != static_cast<size_t>(arity)) {
+        if (!condition || condition->op != "==" || !is_ident(condition->left.get(), "n") || !is_int(condition->right.get(), arity) || branch->else_branch ||
+            !call || call->has_spread || call->optional || !is_ident(call->callee.get(), "f") || call->args.size() != static_cast<size_t>(arity)) {
             return false;
         }
         for (int64_t i = 0; i < arity; ++i) {
@@ -145,8 +142,7 @@ bool matches_extended_jsrt_helper(const Function *func, OpCode op) {
     }
     if (op == OpCode::OP_JS_GET_PROP_STATIC) {
         const bool legacy = func->params.size() == 2 && func->body && func->body->stmts.size() == 10;
-        const bool own_miss_aware =
-            func->params.size() == 3 && func->params[2].name == "ownMiss" && func->body && func->body->stmts.size() == 8;
+        const bool own_miss_aware = func->params.size() == 3 && func->params[2].name == "ownMiss" && func->body && func->body->stmts.size() == 8;
         if ((!legacy && !own_miss_aware) || func->params[0].name != "obj" || func->params[1].name != "key") {
             return false;
         }
@@ -159,8 +155,8 @@ bool matches_extended_jsrt_helper(const Function *func, OpCode op) {
     if (op == OpCode::OP_JS_SET_PROP_STATIC) {
         // confirm jsrt's helper still starts by deriving "__js_setter__" + key,
         // so editing jsrt silently disables the opcode instead of silently changing semantics.
-        if (func->params.size() != 3 || func->params[0].name != "obj" || func->params[1].name != "key" || func->params[2].name != "value" ||
-            !func->body || func->body->stmts.size() < 2) {
+        if (func->params.size() != 3 || func->params[0].name != "obj" || func->params[1].name != "key" || func->params[2].name != "value" || !func->body ||
+            func->body->stmts.size() < 2) {
             return false;
         }
         const auto *setter_key = as_var_decl(func->body->stmts[1].get());
@@ -173,8 +169,7 @@ bool matches_extended_jsrt_helper(const Function *func, OpCode op) {
         // Gate on jsrt's exact body, same contract as the get/set gates: editing
         // jsrt silently disables the opcode rather than silently changing meaning.
         //   func __js_postinc(o, k) { let old = __js_to_number(o[k]); o[k] = old + 1; return old; }
-        if (func->params.size() != 2 || func->params[0].name != "o" || func->params[1].name != "k" || !func->body ||
-            func->body->stmts.size() != 3) {
+        if (func->params.size() != 2 || func->params[0].name != "o" || func->params[1].name != "k" || !func->body || func->body->stmts.size() != 3) {
             return false;
         }
         const auto *old_decl = as_var_decl(func->body->stmts[0].get());
@@ -234,8 +229,8 @@ bool matches_extended_jsrt_helper(const Function *func, OpCode op) {
     const auto *value = as_var_decl(func->body->stmts[0].get());
     const auto *shift = as_var_decl(func->body->stmts[1].get());
     const auto *ret = as_return(func->body->stmts[2].get());
-    if (!value || value->name != "value" || !is_conversion(value->initializerExpr.get(), "__js_to_uint32", "a") || !shift ||
-        shift->name != "shift" || !matches_shift_count(shift->initializerExpr.get(), "b") || !ret) {
+    if (!value || value->name != "value" || !is_conversion(value->initializerExpr.get(), "__js_to_uint32", "a") || !shift || shift->name != "shift" ||
+        !matches_shift_count(shift->initializerExpr.get(), "b") || !ret) {
         return false;
     }
     const auto *floor = as_call(ret->value.get());

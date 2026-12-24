@@ -33,8 +33,8 @@ bool Parser::looks_like_arrow_function() {
     }
     if (i < toks.size() && toks[i].kind == TokenKind::TK_ARROW) {
         ++i;
-        while (i < toks.size() && toks[i].kind != TokenKind::TK_FATARROW && toks[i].kind != TokenKind::TK_SEMICOLON &&
-               toks[i].kind != TokenKind::TK_LBRACE && toks[i].kind != TokenKind::TK_EOF) {
+        while (i < toks.size() && toks[i].kind != TokenKind::TK_FATARROW && toks[i].kind != TokenKind::TK_SEMICOLON && toks[i].kind != TokenKind::TK_LBRACE &&
+               toks[i].kind != TokenKind::TK_EOF) {
             ++i;
         }
         if (i < toks.size() && toks[i].kind == TokenKind::TK_FATARROW) {
@@ -904,8 +904,7 @@ ExprPtr Parser::parse_primary() {
         // exponent markers. e.g. 0xDEAD must NOT be treated as float even though
         // it contains 'E'.
         bool is_hex_prefix = s.size() > 2 && (starts_with(s, "0x") || starts_with(s, "0X"));
-        bool is_float = !is_hex_prefix &&
-                        ((s.find('.') != std::string::npos) || (s.find('e') != std::string::npos) || (s.find('E') != std::string::npos));
+        bool is_float = !is_hex_prefix && ((s.find('.') != std::string::npos) || (s.find('e') != std::string::npos) || (s.find('E') != std::string::npos));
         std::unique_ptr<nari::NumberExpr> num_expr;
         if (is_float) {
             double v = 0.0;

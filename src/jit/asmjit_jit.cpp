@@ -196,9 +196,8 @@ void AsmJITMethodCompiler::bind_chunk(const nari::bytecode::Chunk &chunk) {
     }
 }
 
-AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_with_context(
-    const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, nari::bytecode::VM *vm, bool captures_ok
-) {
+AsmJITMethodCompiler::CompiledFunc
+AsmJITMethodCompiler::compile_with_context(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, nari::bytecode::VM *vm, bool captures_ok) {
     auto *previous_vm = compile_vm_;
     const bool previous_captures_ok = compile_captures_ok_;
     compile_vm_ = vm;
@@ -283,14 +282,10 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
                     "    of which callee code <= 160B:   %llu (%.1f%%)\n"
                     "    self-recursive (refuse):        %llu\n",
                     static_cast<unsigned long long>(sites), static_cast<unsigned long long>(cap_callee),
-                    sites ? 100.0 * static_cast<double>(cap_callee) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(resolved),
-                    sites ? 100.0 * static_cast<double>(resolved) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(small12),
-                    sites ? 100.0 * static_cast<double>(small12) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(small30),
-                    sites ? 100.0 * static_cast<double>(small30) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(self_rec)
+                    sites ? 100.0 * static_cast<double>(cap_callee) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(resolved),
+                    sites ? 100.0 * static_cast<double>(resolved) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(small12),
+                    sites ? 100.0 * static_cast<double>(small12) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(small30),
+                    sites ? 100.0 * static_cast<double>(small30) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(self_rec)
                 );
             }
         };
@@ -347,13 +342,11 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irFuncs);
     ir::mark_fixed_array_bounded_reads(irFuncs, int_arr_slots, length_method_name_idx_);
     ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_);
-    ir::IntArraySlots readonly_int_arr_slots =
-        ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
+    ir::IntArraySlots readonly_int_arr_slots = ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
     ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
     for (int it = 0; it < 8; it++) {
         ir::IntArraySlots next = ir::analyze_int_array_slots(irFuncs, push_method_name_idx_, length_method_name_idx_);
-        ir::IntArraySlots next_ro =
-            ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
+        ir::IntArraySlots next_ro = ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
         if (next == int_arr_slots && next_ro == readonly_int_arr_slots) {
             break;
         }
@@ -433,14 +426,13 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
                     const ir::Inst &src = irFuncs.inst(vid);
                     return src.op == ir::Op::LoadSlot && src.imm_u32 < irFuncs.num_params;
                 };
-                if ((in.op == ir::Op::LoadIndex || in.op == ir::Op::StoreIndex || in.op == ir::Op::CallMethod ||
-                     in.op == ir::Op::LoadProperty || in.op == ir::Op::StoreProperty || in.op == ir::Op::IterArray) &&
+                if ((in.op == ir::Op::LoadIndex || in.op == ir::Op::StoreIndex || in.op == ir::Op::CallMethod || in.op == ir::Op::LoadProperty ||
+                     in.op == ir::Op::StoreProperty || in.op == ir::Op::IterArray) &&
                     is_param_load(in.operands[0])) {
                     *spec_candidate = false;
                     break;
                 }
-                if ((in.op == ir::Op::DynCmpEq || in.op == ir::Op::DynCmpNe || in.op == ir::Op::DynStrictCmpEq ||
-                     in.op == ir::Op::DynStrictCmpNe) &&
+                if ((in.op == ir::Op::DynCmpEq || in.op == ir::Op::DynCmpNe || in.op == ir::Op::DynStrictCmpEq || in.op == ir::Op::DynStrictCmpNe) &&
                     in.operands.size() == 2) {
                     const auto &fmeta = chunk.functions[chunk_idx];
                     auto is_str_const = [&](ir::ValueId vid) -> bool {
@@ -451,8 +443,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
                         return src.op == ir::Op::LoadConst && src.imm_u32 < fmeta.constants.size() &&
                                fmeta.constants[src.imm_u32].type == nari::bytecode::Constant::Type::STRING;
                     };
-                    if ((is_param_load(in.operands[0]) && is_str_const(in.operands[1])) ||
-                        (is_param_load(in.operands[1]) && is_str_const(in.operands[0]))) {
+                    if ((is_param_load(in.operands[0]) && is_str_const(in.operands[1])) || (is_param_load(in.operands[1]) && is_str_const(in.operands[0]))) {
                         *spec_candidate = false;
                         break;
                     }
@@ -704,9 +695,7 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     {
         InvokeNode *invoke;
         (void)vm_arg0(ctx);
-        arch::invoke_imm(
-            cc, &invoke, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_poll_shutdown)), FuncSignature::build<void, void *>()
-        );
+        arch::invoke_imm(cc, &invoke, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_poll_shutdown)), FuncSignature::build<void, void *>());
         invoke->set_arg(0, vm_arg_scratch);
     }
     cc.ret();

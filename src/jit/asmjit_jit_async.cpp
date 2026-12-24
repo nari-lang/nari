@@ -133,8 +133,8 @@ void enqueue_compile_job(std::unique_ptr<CompileJob> job) {
 
 bool async_jit_enabled() {
     // asm dumping attaches a stack-local StringLogger to the CodeHolder, which would dangle once the frame goes away
-    static const bool on = getenv("NARI_DISABLE_ASYNC_JIT") == nullptr && !jit_dump_asm_enabled() &&
-                           getenv("NARI_JIT_VALIDATE") == nullptr && getenv("NARI_JIT_DUMP_NODES") == nullptr;
+    static const bool on = getenv("NARI_DISABLE_ASYNC_JIT") == nullptr && !jit_dump_asm_enabled() && getenv("NARI_JIT_VALIDATE") == nullptr &&
+                           getenv("NARI_JIT_DUMP_NODES") == nullptr;
     return on;
 }
 

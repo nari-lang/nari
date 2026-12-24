@@ -238,17 +238,13 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             fc.invalidate();
             InvokeNode *check;
             (void)vm_arg0(ctx);
-            arch::invoke_imm(
-                cc, &check, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_check_none)), FuncSignature::build<int64_t, void *>()
-            );
+            arch::invoke_imm(cc, &check, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_check_none)), FuncSignature::build<int64_t, void *>());
             check->set_arg(0, vm_arg_scratch);
             arch::Gp result = cc.new_gp64("ir_is_none");
             check->set_ret(0, result);
             InvokeNode *push;
             (void)vm_arg0(ctx);
-            arch::invoke_imm(
-                cc, &push, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_push_bool)), FuncSignature::build<void, void *, int64_t>()
-            );
+            arch::invoke_imm(cc, &push, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_push_bool)), FuncSignature::build<void, void *, int64_t>());
             push->set_arg(0, vm_arg_scratch);
             push->set_arg(1, result);
             check_error_bail(ctx);
@@ -324,10 +320,7 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             break;
         case ir::Op::MakeObject: {
             const uint8_t *site = chunk.functions[chunk_idx].code.data() + in.bytecode_pc + 1;
-            call_u32_u64(
-                ctx, reinterpret_cast<const void *>(jit_make_object_site), in.imm_u32,
-                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site))
-            );
+            call_u32_u64(ctx, reinterpret_cast<const void *>(jit_make_object_site), in.imm_u32, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site)));
             break;
         }
         case ir::Op::MakeClosure: {
@@ -508,22 +501,18 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
     fc.invalidate();
     switch (t.op) {
         case ir::Op::Jump:
-            if (irFuncs.blocks[t.target0].start_pc <= irFuncs.blocks[lowering_block].start_pc &&
-                !irFuncs.blocks[t.target0].short_bounded_loop) {
+            if (irFuncs.blocks[t.target0].start_pc <= irFuncs.blocks[lowering_block].start_pc && !irFuncs.blocks[t.target0].short_bounded_loop) {
                 poll_shutdown(ctx);
             }
             arch::jmp(cc, blabels[t.target0]);
             break;
         case ir::Op::Branch: {
-            if ((irFuncs.blocks[t.target0].start_pc <= irFuncs.blocks[lowering_block].start_pc &&
-                 !irFuncs.blocks[t.target0].short_bounded_loop) ||
-                (irFuncs.blocks[t.target1].start_pc <= irFuncs.blocks[lowering_block].start_pc &&
-                 !irFuncs.blocks[t.target1].short_bounded_loop)) {
+            if ((irFuncs.blocks[t.target0].start_pc <= irFuncs.blocks[lowering_block].start_pc && !irFuncs.blocks[t.target0].short_bounded_loop) ||
+                (irFuncs.blocks[t.target1].start_pc <= irFuncs.blocks[lowering_block].start_pc && !irFuncs.blocks[t.target1].short_bounded_loop)) {
                 poll_shutdown(ctx);
             }
             // fast path: condition is statically Bool
-            bool cond_is_bool =
-                !t.operands.empty() && t.operands[0] != ir::InvalidValue && irFuncs.inst(t.operands[0]).type == ir::Ty::Bool;
+            bool cond_is_bool = !t.operands.empty() && t.operands[0] != ir::InvalidValue && irFuncs.inst(t.operands[0]).type == ir::Ty::Bool;
             if (cond_is_bool) {
                 arch::Gp endp = fc.get();
                 arch::Gp truth = cc.new_gp64("ir_br_truth");
@@ -557,9 +546,7 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
             fc.invalidate();
             InvokeNode *inv;
             (void)vm_arg0(ctx);
-            arch::invoke_imm(
-                cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_check_truthy)), FuncSignature::build<int64_t, void *>()
-            );
+            arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_check_truthy)), FuncSignature::build<int64_t, void *>());
             inv->set_arg(0, vm_arg_scratch);
             inv->set_ret(0, truth);
             check_error_bail(ctx);
@@ -579,9 +566,8 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
                 arch::load(cc, arg, arch::ptr(endp, offset));
                 arch::store(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), arg);
             }
-            const uint64_t omitted_bits = (irFuncs.meta && irFuncs.meta->js_undefined_params && compile_vm_)
-                                              ? compile_vm_->js_undefined_value.raw_bits()
-                                              : Value::none().raw_bits();
+            const uint64_t omitted_bits =
+                (irFuncs.meta && irFuncs.meta->js_undefined_params && compile_vm_) ? compile_vm_->js_undefined_value.raw_bits() : Value::none().raw_bits();
             for (uint32_t i = argc; i < irFuncs.num_params; i++) {
                 arch::store_imm(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), Imm(static_cast<int64_t>(omitted_bits)));
             }
@@ -631,10 +617,8 @@ void AsmJITMethodCompiler::lower_fused_float_cmp_branch(IrEmitContext &ctx, cons
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &irFuncs = ctx.irFuncs;
-    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
-         !irFuncs.blocks[term.target0].short_bounded_loop) ||
-        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
-         !irFuncs.blocks[term.target1].short_bounded_loop)) {
+    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc && !irFuncs.blocks[term.target0].short_bounded_loop) ||
+        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc && !irFuncs.blocks[term.target1].short_bounded_loop)) {
         poll_shutdown(ctx);
     }
     // terminator branches out of this block.
@@ -662,10 +646,8 @@ void AsmJITMethodCompiler::lower_fused_int_cmp_branch(IrEmitContext &ctx, const 
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &irFuncs = ctx.irFuncs;
-    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
-         !irFuncs.blocks[term.target0].short_bounded_loop) ||
-        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc &&
-         !irFuncs.blocks[term.target1].short_bounded_loop)) {
+    if ((irFuncs.blocks[term.target0].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc && !irFuncs.blocks[term.target0].short_bounded_loop) ||
+        (irFuncs.blocks[term.target1].start_pc <= irFuncs.blocks[ctx.lowering_block].start_pc && !irFuncs.blocks[term.target1].short_bounded_loop)) {
         poll_shutdown(ctx);
     }
     // Operands whose IR type is already Int48 carry tagInt by construction, so

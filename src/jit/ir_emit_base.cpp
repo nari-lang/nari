@@ -30,9 +30,7 @@ namespace jit {
 void AsmJITMethodCompiler::report(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const char *what) {
     static const bool kJitReport = getenv("NARI_JIT_REPORT") != nullptr;
     if (kJitReport) {
-        fprintf(
-            stderr, "[JIT] %-30s %s\n", chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(), what
-        );
+        fprintf(stderr, "[JIT] %-30s %s\n", chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(), what);
     }
 }
 
@@ -84,8 +82,7 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
         cvp = (*caps)[callee_in.imm_u32].get();
     } else if (callee_in.op == ir::Op::LoadGlobal) {
         const uint32_t ni = callee_in.imm_u32;
-        if (ni >= compile_vm_->global_cache_valid.size() || !compile_vm_->global_cache_valid[ni] ||
-            ni >= compile_vm_->global_cache.size()) {
+        if (ni >= compile_vm_->global_cache_valid.size() || !compile_vm_->global_cache_valid[ni] || ni >= compile_vm_->global_cache.size()) {
             if (kDcsCensus) {
                 dcs.cap_oob++;
             }
@@ -316,9 +313,7 @@ void AsmJITMethodCompiler::call_u32_u32(IrEmitContext &ctx, const void *helper, 
     fc.invalidate();
     InvokeNode *inv;
     (void)vm_arg0(ctx);
-    arch::invoke_imm(
-        cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint32_t>()
-    );
+    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint32_t>());
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
     inv->set_arg(2, Imm(b));
@@ -346,9 +341,7 @@ void AsmJITMethodCompiler::call_u32_u64(IrEmitContext &ctx, const void *helper, 
     fc.invalidate();
     InvokeNode *inv;
     (void)vm_arg0(ctx);
-    arch::invoke_imm(
-        cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint64_t>()
-    );
+    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint64_t>());
     inv->set_arg(0, vm_arg_scratch);
     inv->set_arg(1, Imm(a));
     inv->set_arg(2, Imm(b));
@@ -374,8 +367,8 @@ bool AsmJITMethodCompiler::rhs_int(IrEmitContext &ctx, const ir::Inst &in) {
 
 bool is_cmp_op(ir::Op op) {
     return op == ir::Op::DynCmpLt || op == ir::Op::DynCmpLe || op == ir::Op::DynCmpGt || op == ir::Op::DynCmpGe || op == ir::Op::DynCmpEq ||
-           op == ir::Op::DynCmpNe || op == ir::Op::DynStrictCmpEq || op == ir::Op::DynStrictCmpNe || op == ir::Op::ICmpLt ||
-           op == ir::Op::ICmpLe || op == ir::Op::ICmpGt || op == ir::Op::ICmpGe || op == ir::Op::ICmpEq || op == ir::Op::ICmpNe;
+           op == ir::Op::DynCmpNe || op == ir::Op::DynStrictCmpEq || op == ir::Op::DynStrictCmpNe || op == ir::Op::ICmpLt || op == ir::Op::ICmpLe ||
+           op == ir::Op::ICmpGt || op == ir::Op::ICmpGe || op == ir::Op::ICmpEq || op == ir::Op::ICmpNe;
 }
 
 // Writes a one-time legend mapping struct offsets to field names so a reader
@@ -403,11 +396,10 @@ void jit_write_layout_legend(FILE *f) {
         ";   CallFrame.open_upvalues +%lld\n"
         "; ============================================================\n",
         static_cast<long long>(VMStackStartOff), static_cast<long long>(VMStackFinishOff), static_cast<long long>(VMStackCapacityOff),
-        static_cast<long long>(VMCapturesRawOff), static_cast<long long>(VMGlobalCacheStartOff),
-        static_cast<long long>(VMGlobalCacheValidStartOff), static_cast<long long>(FramesStartOff), static_cast<long long>(FramesFinishOff),
-        static_cast<long long>(VMFramesCapacityOff), static_cast<long long>(ValSize), static_cast<long long>(FrameSize),
-        static_cast<long long>(FrameFunctionOff), static_cast<long long>(FrameIpOff), static_cast<long long>(SlotBaseOff),
-        static_cast<long long>(FrameCapturesOff), static_cast<long long>(FrameOpenUpvalOff)
+        static_cast<long long>(VMCapturesRawOff), static_cast<long long>(VMGlobalCacheStartOff), static_cast<long long>(VMGlobalCacheValidStartOff),
+        static_cast<long long>(FramesStartOff), static_cast<long long>(FramesFinishOff), static_cast<long long>(VMFramesCapacityOff),
+        static_cast<long long>(ValSize), static_cast<long long>(FrameSize), static_cast<long long>(FrameFunctionOff), static_cast<long long>(FrameIpOff),
+        static_cast<long long>(SlotBaseOff), static_cast<long long>(FrameCapturesOff), static_cast<long long>(FrameOpenUpvalOff)
     );
 }
 

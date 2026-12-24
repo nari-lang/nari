@@ -460,8 +460,7 @@ std::string resolve_package_import_path(const std::string &inc, const std::strin
     }
 
     if (package_root.empty()) {
-        error_out = "Package import '" + inc + "' matched dependency '" + matched_package +
-                    "' but no installed package or local path could be resolved";
+        error_out = "Package import '" + inc + "' matched dependency '" + matched_package + "' but no installed package or local path could be resolved";
         if (!derived_dir.empty()) {
             error_out += " (looked for " + derived_dir.string() + ")";
         }
@@ -470,8 +469,7 @@ std::string resolve_package_import_path(const std::string &inc, const std::strin
 
     fs::Path package_manifest = package_root / "nari.toml";
     if (!fs::exists(package_manifest)) {
-        error_out =
-            "Package import '" + inc + "' resolved to '" + package_root.lexically_normal().string() + "' but no nari.toml was found there";
+        error_out = "Package import '" + inc + "' resolved to '" + package_root.lexically_normal().string() + "' but no nari.toml was found there";
         if (!derived_dir.empty() && derived_dir != package_root) {
             error_out += " (also looked for " + derived_dir.string() + ")";
         }
@@ -481,8 +479,8 @@ std::string resolve_package_import_path(const std::string &inc, const std::strin
     StringMap exports = parse_package_exports(package_manifest);
     auto export_it = exports.find(export_key);
     if (export_it == exports.end()) {
-        error_out = "Package import '" + inc + "' could not be resolved because dependency '" + matched_package +
-                    "' does not export subpath '" + export_key + "'";
+        error_out =
+            "Package import '" + inc + "' could not be resolved because dependency '" + matched_package + "' does not export subpath '" + export_key + "'";
         return "";
     }
 

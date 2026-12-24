@@ -160,9 +160,8 @@ void Parser::optimize_block(nari::BlockStmt *blk) {
 
     for (size_t i = 0; i < blk->stmts.size(); ++i) {
         auto *fs =
-            ((blk->stmts[i].get()) != nullptr && (blk->stmts[i].get())->stmt_kind == nari::StmtKind::For
-                 ? static_cast<nari::ForStmt *>(blk->stmts[i].get())
-                 : nullptr);
+            ((blk->stmts[i].get()) != nullptr && (blk->stmts[i].get())->stmt_kind == nari::StmtKind::For ? static_cast<nari::ForStmt *>(blk->stmts[i].get())
+                                                                                                         : nullptr);
         if (!fs) {
             continue;
         }
@@ -181,8 +180,7 @@ void Parser::optimize_block(nari::BlockStmt *blk) {
                 const size_t count = spliced.size();
                 blk->stmts.erase(blk->stmts.begin() + static_cast<std::ptrdiff_t>(i));
                 blk->stmts.insert(
-                    blk->stmts.begin() + static_cast<std::ptrdiff_t>(i), std::make_move_iterator(spliced.begin()),
-                    std::make_move_iterator(spliced.end())
+                    blk->stmts.begin() + static_cast<std::ptrdiff_t>(i), std::make_move_iterator(spliced.begin()), std::make_move_iterator(spliced.end())
                 );
                 if (count > 0) {
                     i += count - 1;

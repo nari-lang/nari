@@ -75,8 +75,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
             return false;
 
         // ELF magic
-        if (hdr.e_ident[EI_MAG0] != ELFMAG0 || hdr.e_ident[EI_MAG1] != ELFMAG1 || hdr.e_ident[EI_MAG2] != ELFMAG2 ||
-            hdr.e_ident[EI_MAG3] != ELFMAG3)
+        if (hdr.e_ident[EI_MAG0] != ELFMAG0 || hdr.e_ident[EI_MAG1] != ELFMAG1 || hdr.e_ident[EI_MAG2] != ELFMAG2 || hdr.e_ident[EI_MAG3] != ELFMAG3)
             return false;
 
         return hdr.e_type == ET_DYN;
@@ -119,8 +118,8 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         }
     };
 
-    auto append_named_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name,
-                                           const std::string &export_name, const Token &src_tok) {
+    auto append_named_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name,
+                                           const Token &src_tok) {
         auto member_expr = std::make_unique<nari::MemberExpr>(std::make_unique<nari::IdentExpr>(namespace_global_name), export_name);
         member_expr->line = src_tok.line;
         member_expr->col = src_tok.col;
@@ -132,8 +131,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         top_block->stmts.push_back(std::move(var_decl));
     };
 
-    auto append_namespace_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name,
-                                               const Token &src_tok) {
+    auto append_namespace_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const Token &src_tok) {
         auto ident_expr = std::make_unique<nari::IdentExpr>(namespace_global_name);
         ident_expr->line = src_tok.line;
         ident_expr->col = src_tok.col;
@@ -180,9 +178,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 if (!nari::bytecode::BytecodeSerializer::read_module_export_lut(
                         reinterpret_cast<const uint8_t *>(module_src.data()), module_src.size(), stored_namespace, stored_exports
                     )) {
-                    error_and_exit(
-                        "Failed to read module exports from naric module '" + inc_path + "' (malformed file or unsupported format version)"
-                    );
+                    error_and_exit("Failed to read module exports from naric module '" + inc_path + "' (malformed file or unsupported format version)");
                     return {};
                 }
 
@@ -196,8 +192,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                     for (const auto &binding : stored_exports) {
                         module_export_registry[inc_path].push_back(binding);
                         if (binding.is_function && !binding.internal_name.empty()) {
-                            std::string fresh_internal =
-                                "__module_export_" + std::to_string(g_module_export_counter++) + "__" + binding.local_name;
+                            std::string fresh_internal = "__module_export_" + std::to_string(g_module_export_counter++) + "__" + binding.local_name;
                             module_function_alias_registry[inc_path][binding.local_name] = fresh_internal;
                             import.renames.push_back({ binding.internal_name, fresh_internal });
                         }
@@ -215,8 +210,8 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         if (g_visited_files.find(inc_path) == g_visited_files.end()) {
             g_visited_files.insert(inc_path);
 
-            std::string context = (current_filename.empty() ? std::string("<input>") : current_filename) + ":" + std::to_string(itok.line) +
-                                  ":" + std::to_string(itok.col);
+            std::string context =
+                (current_filename.empty() ? std::string("<input>") : current_filename) + ":" + std::to_string(itok.line) + ":" + std::to_string(itok.col);
             push_error_context(context);
 
             bool handled_native = false;
@@ -302,8 +297,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         }
 
         // aggregate declaration: type Name<T> { ... } or union Name { ... }
-        if (tok.kind == TokenKind::TK_IDENT &&
-            ((tok.text == "type" && looks_like_type_decl()) || (tok.text == "union" && looks_like_union_decl()))) {
+        if (tok.kind == TokenKind::TK_IDENT && ((tok.text == "type" && looks_like_type_decl()) || (tok.text == "union" && looks_like_union_decl()))) {
             auto type_decl = parse_type_decl();
             if (recover_failed_) {
                 return false;
@@ -405,9 +399,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                     return false;
                 }
                 auto *var_decl =
-                    ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == nari::StmtKind::VarDecl
-                         ? static_cast<nari::VarDeclStmt *>(stmt.get())
-                         : nullptr);
+                    ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == nari::StmtKind::VarDecl ? static_cast<nari::VarDeclStmt *>(stmt.get()) : nullptr);
                 if (!var_decl) {
                     error_and_exit("Expected variable declaration after 'export'");
                     return false;
@@ -734,9 +726,8 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
 // advance past tokens until a likely statement boundary so that the
 // top-level loop can attempt to parse the next construct cleanly.
 void Parser::synchronize() {
-    static const std::unordered_set<std::string> boundaryKeywords = { "func",    "let",    "const",    "if",    "while",  "for",
-                                                                      "foreach", "return", "continue", "break", "import", "export",
-                                                                      "type",    "enum",   "class",    "match" };
+    static const std::unordered_set<std::string> boundaryKeywords = { "func",     "let",   "const",  "if",     "while", "for",  "foreach", "return",
+                                                                      "continue", "break", "import", "export", "type",  "enum", "class",   "match" };
     while (!is_eof()) {
         TokenKind kind = peek().kind;
 

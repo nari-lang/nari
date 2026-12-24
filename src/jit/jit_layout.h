@@ -9,10 +9,10 @@
 #include <type_traits>
 
 // Only use this for standard-layout types!
-#define NARI_JIT_OFF(T, member)                                                                                                            \
-    ([]() constexpr -> int64_t {                                                                                                           \
-        static_assert(std::is_standard_layout<T>::value, "JIT offsetof requires a standard-layout type");                                  \
-        return static_cast<int64_t>(__builtin_offsetof(T, member));                                                                        \
+#define NARI_JIT_OFF(T, member)                                                                                                                                \
+    ([]() constexpr -> int64_t {                                                                                                                               \
+        static_assert(std::is_standard_layout<T>::value, "JIT offsetof requires a standard-layout type");                                                      \
+        return static_cast<int64_t>(__builtin_offsetof(T, member));                                                                                            \
     }())
 
 #endif // !DISABLE_JIT

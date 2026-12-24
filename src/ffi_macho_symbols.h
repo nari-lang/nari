@@ -22,8 +22,7 @@ inline uint32_t read_u32be(const uint8_t *data, size_t len, uint64_t offset) {
     uint32_t value = 0;
     if (offset + 4 <= len) {
         const uint8_t *p = data + offset;
-        value = (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) |
-                static_cast<uint32_t>(p[3]);
+        value = (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
     }
     return value;
 }

@@ -97,8 +97,7 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                 uint16_t val = (func.code[ip] << 8) | func.code[ip + 1];
                 ip += 2;
                 // for jumps, show signed offset
-                if (op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_FALSE || op == OpCode::OP_JUMP_IF_TRUE ||
-                    op == OpCode::OP_JUMP_IF_NONE) {
+                if (op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_FALSE || op == OpCode::OP_JUMP_IF_TRUE || op == OpCode::OP_JUMP_IF_NONE) {
                     int16_t sval = static_cast<int16_t>(val);
                     printf("%-16s %+d (-> %04zu)\n", opcode_name(op), sval, ip + sval);
                 } else if (op == OpCode::OP_LOAD_BUILTIN) {

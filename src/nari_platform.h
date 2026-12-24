@@ -30,7 +30,7 @@
 // Generic bare-metal MCU: replace NARI_SLEEP_MILLIS / NARI_SLEEP_MICROS
 // in your platform glue layer before including this header, or accept a
 // no-op (async I/O paths are never reached in bytecode-only builds).
-#warning                                                                                                                                   \
+#warning                                                                                                                                                       \
     "No sleep implementation defined for this MCU platform. Timers will not work! Define NARI_SLEEP_MILLIS and NARI_SLEEP_MICROS to appropriate functions for your platform."
 #ifndef NARI_SLEEP_MILLIS
 #define NARI_SLEEP_MILLIS(ms) ((void)(ms))
@@ -43,21 +43,21 @@
 // use POSIX nanosleep for emscripten or other NO_THREADS desktop builds
 #include <time.h>
 #ifndef NARI_SLEEP_MILLIS
-#define NARI_SLEEP_MILLIS(ms)                                                                                                              \
-    do {                                                                                                                                   \
-        struct timespec _ts {                                                                                                              \
-            0, static_cast<long>((ms)) * 1000000L                                                                                          \
-        };                                                                                                                                 \
-        nanosleep(&_ts, nullptr);                                                                                                          \
+#define NARI_SLEEP_MILLIS(ms)                                                                                                                                  \
+    do {                                                                                                                                                       \
+        struct timespec _ts {                                                                                                                                  \
+            0, static_cast<long>((ms)) * 1000000L                                                                                                              \
+        };                                                                                                                                                     \
+        nanosleep(&_ts, nullptr);                                                                                                                              \
     } while (0)
 #endif
 #ifndef NARI_SLEEP_MICROS
-#define NARI_SLEEP_MICROS(us)                                                                                                              \
-    do {                                                                                                                                   \
-        struct timespec _ts {                                                                                                              \
-            0, static_cast<long>((us)) * 1000L                                                                                             \
-        };                                                                                                                                 \
-        nanosleep(&_ts, nullptr);                                                                                                          \
+#define NARI_SLEEP_MICROS(us)                                                                                                                                  \
+    do {                                                                                                                                                       \
+        struct timespec _ts {                                                                                                                                  \
+            0, static_cast<long>((us)) * 1000L                                                                                                                 \
+        };                                                                                                                                                     \
+        nanosleep(&_ts, nullptr);                                                                                                                              \
     } while (0)
 #endif
 #endif

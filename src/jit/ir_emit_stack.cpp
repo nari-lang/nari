@@ -451,9 +451,7 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
         cc.bind(class_check);
         if (name_idx < ctx.chunk.strings.size() && ctx.chunk.strings[name_idx] == "length") {
             Label not_arr = cc.new_label();
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Array))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Array)));
             arch::jcc(cc, arch::CC::kNE, not_arr);
             arch::Gp alen = cc.new_gp64("ir_jsgp_alen");
             arch::Gp astart = cc.new_gp64("ir_jsgp_ast");
@@ -467,9 +465,7 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
             arch::jmp(cc, done);
             cc.bind(not_arr);
         }
-        arch::cmp_mem8_imm(
-            cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
-        );
+        arch::cmp_mem8_imm(cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance)));
         arch::jcc(cc, arch::CC::kNE, slow);
         arch::Gp cic = cc.new_gp64("ir_cget_ic");
         arch::load(cc, cic, arch::ptr(vm_reg, static_cast<int>(VMClassPropICDataOff)));
@@ -529,9 +525,7 @@ void AsmJITMethodCompiler::emit_ir_store_property(IrEmitContext &ctx, uint32_t n
     arch::jcc(cc, arch::CC::kNE, slow);
 
     arch::zero_extend_48(cc, obj);
-    arch::cmp_mem8_imm(
-        cc, arch::ptr8(obj, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
-    );
+    arch::cmp_mem8_imm(cc, arch::ptr8(obj, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance)));
     arch::jcc(cc, arch::CC::kNE, slow);
 
     arch::Gp cic = cc.new_gp64("ir_sp_ic");
@@ -737,54 +731,6 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         call_u32_u32(ctx, reinterpret_cast<const void *>(jit_call_method), method_idx, argc);
         fc.merge_slow_path();
         cc.bind(done);
-    } else if (argc == 0 && method_idx < ctx.chunk.strings.size() && ctx.chunk.strings[method_idx] == "unwrap") {
-        // Inline Result Ok.unwrap() fast path: replace receiver on stack with lazy_payload.
-        Label slow = cc.new_label();
-        Label done = cc.new_label();
-        arch::Gp endp = fc.get();
-        arch::Gp recv = cc.new_gp64("ir_unw_recv");
-        arch::load(cc, recv, arch::ptr(endp, static_cast<int>(-ValSize)));
-        arch::Gp utag = cc.new_gp64("ir_unw_tag");
-        arch::mov_reg(cc, utag, recv);
-        arch::shr(cc, utag, 48);
-        arch::cmp_imm(cc, utag.r32(), Imm(static_cast<int>(tag._heap)));
-        arch::jcc(cc, arch::CC::kNE, slow);
-        arch::Gp ptr = cc.new_gp64("ir_unw_ptr");
-        arch::mov_reg(cc, ptr, recv);
-        arch::zero_extend_48(cc, ptr);
-        arch::cmp_mem8_imm(
-            cc, arch::ptr8(ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Object))
-        );
-        arch::jcc(cc, arch::CC::kNE, slow);
-        arch::cmp_mem8_imm(cc, arch::ptr8(ptr, static_cast<int>(ObjDictModeOff)), Imm(0));
-        arch::jcc(cc, arch::CC::kNE, slow);
-        arch::Gp ex = cc.new_gp64("ir_unw_ex");
-        arch::load(cc, ex, arch::ptr(ptr, static_cast<int>(ObjExtrasOff)));
-        arch::test_zero(cc, ex);
-        arch::jcc(cc, arch::CC::kEQ, slow);
-        arch::Gp inv = cc.new_gp64("ir_unw_inv");
-        arch::load(cc, inv, arch::ptr(ex, static_cast<int>(ObjExtrasLazyInvOff)));
-        arch::Gp exp_inv = cc.new_gp64("ir_unw_einv");
-        cc.mov(exp_inv, Imm(reinterpret_cast<int64_t>(ScriptRuntime::jit_result_method_invoker())));
-        cc.cmp(inv, exp_inv);
-        arch::jcc(cc, arch::CC::kNE, slow);
-        arch::Gp ctx_p = cc.new_gp64("ir_unw_ctx");
-        arch::load(cc, ctx_p, arch::ptr(ex, static_cast<int>(ObjExtrasLazyCtxOff)));
-        arch::Gp umask = cc.new_gp64("ir_unw_um");
-        arch::load(cc, umask, arch::ptr(ctx_p, 0));
-        arch::Gp lmask = cc.new_gp64("ir_unw_lm");
-        arch::load(cc, lmask, arch::ptr(ptr, static_cast<int>(ObjLazyMaskOff)));
-        arch::test(cc, lmask, umask);
-        arch::jcc(cc, arch::CC::kEQ, slow);
-        arch::Gp val = cc.new_gp64("ir_unw_val");
-        arch::load(cc, val, arch::ptr(ex, static_cast<int>(ObjExtrasLazyPayloadOff)));
-        arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), val);
-        arch::jmp(cc, done);
-
-        cc.bind(slow);
-        call_u32_u32(ctx, reinterpret_cast<const void *>(jit_call_method), method_idx, argc);
-        fc.merge_slow_path();
-        cc.bind(done);
     } else if (argc <= 4) {
         // Inline 2-way ClassMethodIC direct native call for ClassInstance receivers.
         auto &vm_reg = ctx.vm_reg;
@@ -804,9 +750,7 @@ void AsmJITMethodCompiler::emit_ir_call_method(IrEmitContext &ctx, const ir::Ins
         arch::Gp inst = cc.new_gp64("ir_cm_inst");
         arch::mov_reg(cc, inst, obj);
         arch::zero_extend_48(cc, inst);
-        arch::cmp_mem8_imm(
-            cc, arch::ptr8(inst, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance))
-        );
+        arch::cmp_mem8_imm(cc, arch::ptr8(inst, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::ClassInstance)));
         arch::jcc(cc, arch::CC::kNE, slow);
 
         arch::Gp ic = cc.new_gp64("ir_cm_ic");
@@ -1123,10 +1067,7 @@ void AsmJITMethodCompiler::emit_int_binop(IrEmitContext &ctx, ir::Op op, bool sk
     fc.set(endp);
     arch::jmp(cc, done);
     cc.bind(slow);
-    call0(
-        ctx,
-        (op == ir::Op::DynAdd || op == ir::Op::IAdd) ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub)
-    );
+    call0(ctx, (op == ir::Op::DynAdd || op == ir::Op::IAdd) ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub));
     fc.merge_slow_path();
     cc.bind(done);
 }
@@ -1354,16 +1295,12 @@ void AsmJITMethodCompiler::emit_int_cmp(IrEmitContext &ctx, ir::Op op, bool skip
             arch::cmp_mem(cc, cmp_scratch, arch::ptr(e, static_cast<int>((-ValSize))));
             arch::jcc(cc, arch::CC::kEQ, equal); // same heap pointer
             arch::zero_extend_48(cc, cmp_scratch);
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(cmp_scratch, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(cmp_scratch, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
             arch::jcc(cc, arch::CC::kNE, unequal);
             // lhs is a String, so the rhs pointer is worth loading now
             arch::load(cc, const_scratch, arch::ptr(e, static_cast<int>((-ValSize))));
             arch::zero_extend_48(cc, const_scratch);
-            arch::cmp_mem8_imm(
-                cc, arch::ptr8(const_scratch, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string))
-            );
+            arch::cmp_mem8_imm(cc, arch::ptr8(const_scratch, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
             arch::jcc(cc, arch::CC::kNE, unequal);
             arch::jmp(cc, streq_helper); // String === String: compare contents
 

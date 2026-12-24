@@ -176,8 +176,7 @@ void nari::FFILibrary::enumerate_symbols() {
         return;
     }
     std::vector<char> section_names(shstrtab.sh_size);
-    if (fseek(file, static_cast<long>(shstrtab.sh_offset), SEEK_SET) != 0 ||
-        fread(section_names.data(), 1, shstrtab.sh_size, file) != shstrtab.sh_size) {
+    if (fseek(file, static_cast<long>(shstrtab.sh_offset), SEEK_SET) != 0 || fread(section_names.data(), 1, shstrtab.sh_size, file) != shstrtab.sh_size) {
         fclose(file);
         return;
     }
@@ -215,8 +214,7 @@ void nari::FFILibrary::enumerate_symbols() {
     // .dynsym
     size_t num_symbols = dynsym_section->sh_size / sizeof(Elf64_Sym);
     std::vector<Elf64_Sym> dynsym(num_symbols);
-    if (fseek(file, static_cast<long>(dynsym_section->sh_offset), SEEK_SET) != 0 ||
-        fread(dynsym.data(), sizeof(Elf64_Sym), num_symbols, file) != num_symbols) {
+    if (fseek(file, static_cast<long>(dynsym_section->sh_offset), SEEK_SET) != 0 || fread(dynsym.data(), sizeof(Elf64_Sym), num_symbols, file) != num_symbols) {
         fclose(file);
         return;
     }
@@ -500,9 +498,7 @@ static const char *ffi_scalar_type_name(nari::FFIType type) {
 
 static bool write_ffi_scalar(char *ptr, nari::FFIType type, const Value &value, std::deque<std::string> *strings = nullptr) {
     const auto range_error = [&]() -> bool {
-        runtime_fatal(
-            "RangeError: float value " + std::to_string(value.get_float()) + " cannot be represented as " + ffi_scalar_type_name(type)
-        );
+        runtime_fatal("RangeError: float value " + std::to_string(value.get_float()) + " cannot be represented as " + ffi_scalar_type_name(type));
         return false;
     };
 
@@ -834,9 +830,8 @@ std::shared_ptr<nari::FFICaller::CIFCache> nari::FFICaller::get_or_create_cif_va
     }
 
     ffi_type *return_type = get_ffi_type(sig.return_type);
-    ffi_status status = ffi_prep_cif_var(
-        &cache->cif, FFI_DEFAULT_ABI, sig.fixed_param_count, cache->param_types.size(), return_type, cache->param_types.data()
-    );
+    ffi_status status =
+        ffi_prep_cif_var(&cache->cif, FFI_DEFAULT_ABI, sig.fixed_param_count, cache->param_types.size(), return_type, cache->param_types.data());
 
     if (status != FFI_OK) {
         static auto error_cache = std::make_shared<CIFCache>();
@@ -862,8 +857,7 @@ static intptr_t value_to_gp(const Value &v, nari::FFIType t) {
     }
     if (t == nari::FFIType::Pointer) {
         Value v_copy = v;
-        return v_copy.is_int() ? (intptr_t)v_copy.get_ptr_bits()
-                               : reinterpret_cast<intptr_t>(managed_struct_pointer(v_copy)); // strings handled by caller
+        return v_copy.is_int() ? (intptr_t)v_copy.get_ptr_bits() : reinterpret_cast<intptr_t>(managed_struct_pointer(v_copy)); // strings handled by caller
     }
     int64_t raw = v.is_int() ? v.get_int() : static_cast<int64_t>(v.get_float());
     switch (t) {
@@ -915,8 +909,7 @@ static Value dc_call(void *fp, nari::FFIType rt, const int *ak, const intptr_t *
                 return Value::make_int_checked(reinterpret_cast<int64_t (*)(Acc...)>(fp)(a...));
             case nari::FFIType::UInt64: {
                 uint64_t u = reinterpret_cast<uint64_t (*)(Acc...)>(fp)(a...);
-                return u <= static_cast<uint64_t>(Value::INT48_MAX) ? Value::make_int(static_cast<int64_t>(u))
-                                                                    : Value::make_float(static_cast<double>(u));
+                return u <= static_cast<uint64_t>(Value::INT48_MAX) ? Value::make_int(static_cast<int64_t>(u)) : Value::make_float(static_cast<double>(u));
             }
             case nari::FFIType::Pointer:
                 return Value::make_int(static_cast<int64_t>(reinterpret_cast<intptr_t>(reinterpret_cast<void *(*)(Acc...)>(fp)(a...))));
@@ -1014,9 +1007,7 @@ static bool contains_union(const std::shared_ptr<FFIStructDef> &def) {
     if (def->is_union) {
         return true;
     }
-    return std::any_of(def->fields.begin(), def->fields.end(), [](const FFIStructField &field) {
-        return contains_union(field.aggregate_def);
-    });
+    return std::any_of(def->fields.begin(), def->fields.end(), [](const FFIStructField &field) { return contains_union(field.aggregate_def); });
 }
 
 template <typename T>
@@ -1298,8 +1289,7 @@ Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISig
         );
         return Value::none();
     }
-    if (sig.return_type == nari::FFIType::Struct ||
-        std::find(sig.param_types.begin(), sig.param_types.end(), nari::FFIType::Struct) != sig.param_types.end()) {
+    if (sig.return_type == nari::FFIType::Struct || std::find(sig.param_types.begin(), sig.param_types.end(), nari::FFIType::Struct) != sig.param_types.end()) {
         fprintf(stderr, "ERROR: Struct parameters and returns are not supported in variadic FFI calls\n");
         return Value::none();
     }
@@ -1516,8 +1506,7 @@ std::string nari::FFIRegistry::find_library(const std::string &name) {
 // helper functions for struct marshalling
 std::shared_ptr<FFIStructDef> create_struct_def_from_type(const std::string &type_name) {
     std::vector<std::string> resolving;
-    std::function<std::shared_ptr<FFIStructDef>(const std::string &)> create = [&](const std::string &requested_name
-                                                                               ) -> std::shared_ptr<FFIStructDef> {
+    std::function<std::shared_ptr<FFIStructDef>(const std::string &)> create = [&](const std::string &requested_name) -> std::shared_ptr<FFIStructDef> {
         const nari::TypeDecl *type_decl = Parser::get_registered_type(requested_name);
 
         if (!type_decl) {
@@ -1559,9 +1548,7 @@ std::shared_ptr<FFIStructDef> create_struct_def_from_type(const std::string &typ
         }
         resolving.push_back(resolved_decl->name);
 
-        auto map_type_to_ffi = [](const std::string &nari_type) -> nari::FFIType {
-            return nari::ffi_type_from_name(nari_type, nari::FFIType::Int32);
-        };
+        auto map_type_to_ffi = [](const std::string &nari_type) -> nari::FFIType { return nari::ffi_type_from_name(nari_type, nari::FFIType::Int32); };
 
         std::vector<FFIStructField> fields;
         for (const auto &field : resolved_decl->fields) {
@@ -1896,9 +1883,8 @@ void *FFICallbackManager::create_callback(const nari::FFISignature &sig, const V
     }
 
     ffi_type *return_type = get_ffi_type_ptr(sig.return_type);
-    ffi_status status = ffi_prep_cif(
-        &callback->cif, FFI_DEFAULT_ABI, static_cast<unsigned int>(sig.param_types.size()), return_type, callback->param_types.data()
-    );
+    ffi_status status =
+        ffi_prep_cif(&callback->cif, FFI_DEFAULT_ABI, static_cast<unsigned int>(sig.param_types.size()), return_type, callback->param_types.data());
 
     if (status != FFI_OK) {
         fprintf(stderr, "ERROR: ffi_prep_cif failed with status %d\n", status);
