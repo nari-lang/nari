@@ -367,6 +367,7 @@ endif
 
 if not disable_jit
     nari_runtime_sources += [
+        'src/aot/aot_builtin_thunks.cpp',
         'src/jit/jit_helpers.cpp',
         'src/jit/runtime/session.cpp',
         'src/jit/jit_tls.cpp',
@@ -747,7 +748,21 @@ nari_runtime = static_library(
 
 aot_supported = is_linux and host_machine.cpu_family() == 'x86_64' and not disable_jit and not is_wasm
 if aot_supported
-    # Self-contained static AOT runtime libraries
+    # self-contained static AOT runtime libraries
+    aot_no_libcxx_args = []
+    if is_linux
+        aot_no_libcxx_args = [
+            '-DNARI_AOT_NO_LIBCXX',
+            '-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE',
+            '-fno-stack-protector',
+            '-fno-ident',
+            '-fmerge-all-constants',
+            '-fno-math-errno',
+            '-fno-c++-static-destructors',
+            '-include',
+            meson.current_source_dir() / 'src/aot/aot_no_libcxx_extern.h',
+        ]
+    endif
     nari_aot_min_cpp_args = [
         '-DNARI_AOT_NO_INTERPRETER',
         '-DDISABLE_HTTP',
@@ -755,32 +770,30 @@ if aot_supported
         '-fdata-sections',
         '-fno-asynchronous-unwind-tables',
         '-fno-unwind-tables',
-    ]
-    nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args + ['-Os']
+        '-Oz',
+        '-fno-pic',
+        '-fno-pie',
+    ] + aot_no_libcxx_args
+    nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args + ['-Oz']
     nari_aot_opt_cpp_args = [
         '-DNARI_AOT_NO_INTERPRETER',
         '-ffunction-sections',
         '-fdata-sections',
         '-fno-asynchronous-unwind-tables',
         '-fno-unwind-tables',
-    ]
-    nari_aot_opt_cold_cpp_args = nari_aot_opt_cpp_args + ['-Os']
+        '-Os',
+        '-fno-pic',
+        '-fno-pie',
+    ] + aot_no_libcxx_args
+    nari_aot_opt_cold_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
+    nari_aot_opt_tiny_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
+    # Pure AOT runtime never parses source, so only the type/module registries
+    # and JSON DOM helpers are needed from the frontend/common layer.
     nari_common_min_cold_sources = [
         'src/nari_fs.cpp',
         'src/file_io.cpp',
-        'src/parser.cpp',
         'src/parser/type_registry.cpp',
         'src/parser/module_registry.cpp',
-        'src/parser/module_resolver.cpp',
-        'src/parser/lexer.cpp',
-        'src/parser/parse_core.cpp',
-        'src/parser/parse_types.cpp',
-        'src/parser/parse_function.cpp',
-        'src/parser/parse_opt.cpp',
-        'src/parser/parse_expr.cpp',
-        'src/parser/parse_stmt.cpp',
-        'src/parser/parse_interp.cpp',
-        'src/parser/parse_util.cpp',
         'src/json_dom.cpp',
     ]
     nari_common_min_hot_sources = [
@@ -788,24 +801,29 @@ if aot_supported
         'src/gc.cpp',
     ]
     nari_runtime_min_cold_sources = [
-        'src/aot/aot_runtime.cpp',
-        'src/aot/aot_weak_stubs.cpp',
-        'src/aot/aot_builtin_thunks.cpp',
         'src/runtime.cpp',
         'src/builtins/core.cpp',
-        'src/builtins/net.cpp',
-        'src/builtins/collections.cpp',
-        'src/builtins/bytes.cpp',
-        'src/builtins/modules_io.cpp',
-        'src/builtins/platform_gc.cpp',
         'src/bytecode/bytecode.cpp',
         'src/bytecode/bytecode_vm_exec.cpp',
         'src/bytecode/bytecode_vm_helpers.cpp',
         'src/bytecode/bytecode_vm_call.cpp',
+    ]
+    nari_runtime_min_tiny_sources = [
+        'src/aot/aot_runtime.cpp',
+        'src/aot/aot_weak_stubs.cpp',
+        'src/aot/aot_builtin_thunks.cpp',
+        'src/builtins/net.cpp',
+        'src/builtins/bytes.cpp',
+        'src/builtins/modules_io.cpp',
+        'src/builtins/platform_gc.cpp',
         'src/jit/runtime/session.cpp',
         'src/jit/jit_tls.cpp',
     ]
+    if is_linux
+        nari_runtime_min_tiny_sources += ['src/aot/aot_cxx_shim.cpp']
+    endif
     nari_runtime_min_hot_sources = [
+        'src/builtins/collections.cpp',
         'src/builtins/arrays.cpp',
         'src/builtins/json.cpp',
         'src/builtins/strings.cpp',
@@ -840,10 +858,21 @@ if aot_supported
         cpp_pch: 'src/nari_pch.h',
         cpp_args: nari_aot_opt_cold_cpp_args,
     )
+    nari_runtime_min_tiny = static_library(
+        'nari_runtime_min_tiny',
+        nari_runtime_min_tiny_sources,
+        include_directories: nari_aot_inc,
+        dependencies: all_deps,
+        cpp_pch: 'src/nari_pch.h',
+        cpp_args: nari_aot_opt_tiny_cpp_args,
+    )
     nari_runtime_min = static_library(
         'nari_runtime_min',
         nari_runtime_min_hot_sources,
-        objects: nari_runtime_min_cold.extract_all_objects(recursive: false),
+        objects: [
+            nari_runtime_min_cold.extract_all_objects(recursive: false),
+            nari_runtime_min_tiny.extract_all_objects(recursive: false),
+        ],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
         cpp_pch: 'src/nari_pch.h',
