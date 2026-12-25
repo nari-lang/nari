@@ -30,11 +30,27 @@ bool nari_aot_io_is_stopped(IOThreadPool *p);
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+
+#ifdef NARI_AOT_NO_INTERPRETER
+// Lightweight function-pointer + context wrapper replacing std::function in
+// pure-native AOT builds (avoids libc++ std::function template code/allocs).
+template <typename Sig>
+struct AotFn;
+template <typename R, typename... A>
+struct AotFn<R(A...)> {
+    R (*fn)(void *, A...) = nullptr;
+    void *ctx = nullptr;
+    explicit operator bool() const noexcept { return fn != nullptr; }
+    R operator()(A... args) const { return fn(ctx, static_cast<A>(args)...); }
+};
+#endif
 
 // Only the nari names this header uses unqualified. Do not add a blanket
 // using-directive here: it leaks into every translation unit including this
@@ -64,7 +80,7 @@ inline void reset_shutdown_flag() {
     g_shutdown_requested.store(false);
 }
 // global flag to signal runtime error occurred and execution should halt
-inline std::atomic<bool> g_runtime_error_occurred{false};
+inline std::atomic<bool> g_runtime_error_occurred{ false };
 // reset the runtime error flag (useful for running multiple scripts or REPL scenarios)
 inline void reset_runtime_error_flag() {
     g_runtime_error_occurred.store(false);
@@ -83,7 +99,11 @@ class ScriptRuntime {
 
   public:
     // external GC roots provider (set by bytecode VM to include its state)
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFn<void(std::vector<const Value *> &)> external_gc_roots_provider;
+#else
     std::function<void(std::vector<const Value *> &)> external_gc_roots_provider;
+#endif
 
     // temporary GC roots for C++ locals in builtins that hold heap Values across a nested callback
     std::vector<const Value *> gc_extra_value_roots;
@@ -113,6 +133,27 @@ class ScriptRuntime {
 
     // Async callback roots: a pending I/O op captures Values (callbacks) in a
     // lambda that lives in the io_pool's queues, out of reach of the normal root scan.
+#ifdef NARI_AOT_NO_INTERPRETER
+    std::vector<std::pair<const void *, std::vector<Value>>> gc_async_roots;
+    void async_root_set(const void *key, std::vector<Value> vals) {
+        for (auto &entry : gc_async_roots) {
+            if (entry.first == key) {
+                entry.second = std::move(vals);
+                return;
+            }
+        }
+        gc_async_roots.emplace_back(key, std::move(vals));
+    }
+    void async_root_clear(const void *key) {
+        for (size_t i = 0; i < gc_async_roots.size(); ++i) {
+            if (gc_async_roots[i].first == key) {
+                gc_async_roots[i] = std::move(gc_async_roots.back());
+                gc_async_roots.pop_back();
+                return;
+            }
+        }
+    }
+#else
     std::unordered_map<const void *, std::vector<Value>> gc_async_roots;
     void async_root_set(const void *key, std::vector<Value> vals) {
         gc_async_roots[key] = std::move(vals);
@@ -120,12 +161,13 @@ class ScriptRuntime {
     void async_root_clear(const void *key) {
         gc_async_roots.erase(key);
     }
+#endif
 
     void submit_handle_io(const IOOperationPtr &op, HandlePtr handle) {
         if (io_pool) {
             // HandlePtr is a GC-managed raw pointer. Capturing it in a C++
             // callback does not keep the handle or its result alive.
-            async_root_set(op.get(), {Value::make_handle(handle)});
+            async_root_set(op.get(), { Value::make_handle(handle) });
             io_pool->submit(op);
         }
     }
@@ -183,17 +225,38 @@ class ScriptRuntime {
         }
     }
     // callback for dispatching function calls to the bytecode VM (for FFI callbacks)
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFn<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
+    AotFn<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
+#else
     std::function<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
     std::function<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
+#endif
     Value (*fast_call_function_value_span)(void *, const Value &, const Value *, size_t, const Value *) = nullptr;
     void *fast_call_vm_ctx = nullptr;
     // resolve a global by name from the active execution tier
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFn<Value(const std::string &)> external_global_lookup;
+    // compile+run parsed source in the active execution tier (backs eval())
+    AotFn<Value(const FuncList &, const std::string &)> external_eval_source;
+#else
     std::function<Value(const std::string &)> external_global_lookup;
     // compile+run parsed source in the active execution tier (backs eval())
     std::function<Value(const FuncList &, const std::string &)> external_eval_source;
+#endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    // Optional class-field GC root source, wired only when the AOT module has classes.
+    const void *(*aot_static_fields)() = nullptr;
+#endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFn<void()> external_before_exit;
+    // optional stdout sink used by the DAP server
+    AotFn<void(const std::string &)> stdout_writer;
+#else
     std::function<void()> external_before_exit;
     // optional stdout sink used by the DAP server
     std::function<void(const std::string &)> stdout_writer;
+#endif
     // optional statement hook used by the bytecode debugger
 
     // Panic from a builtin.
@@ -215,7 +278,7 @@ class ScriptRuntime {
     }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
-        static constexpr const char *type_names[] = {"null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes"};
+        static constexpr const char *type_names[] = { "null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes" };
         static_assert(sizeof(type_names) / sizeof(type_names[0]) == TY_COUNT, "type_names must match TypeofIdx");
         for (size_t i = 0; i < typeof_values.size(); ++i) {
             typeof_values[i] = Value::make_const_string(type_names[i]);
@@ -299,7 +362,7 @@ class ScriptRuntime {
             if (ctor.is_function() && ctor.get_function().variant_id != 0) {
                 ok_variant_desc_ = ctor.get_function().variant_id;
             } else {
-                return construct_variant("Ok", "Result", {value}, true);
+                return construct_variant("Ok", "Result", { value }, true);
             }
         }
         return make_variant_value(ok_variant_desc_, &value, 1);
@@ -310,7 +373,7 @@ class ScriptRuntime {
             if (ctor.is_function() && ctor.get_function().variant_id != 0) {
                 err_variant_desc_ = ctor.get_function().variant_id;
             } else {
-                return construct_variant("Err", "Result", {error}, true);
+                return construct_variant("Err", "Result", { error }, true);
             }
         }
         return make_variant_value(err_variant_desc_, &error, 1);
@@ -321,7 +384,7 @@ class ScriptRuntime {
         return make_variant_value(desc, args.empty() ? nullptr : args.data(), args.size());
     }
     Value make_error_result(const char *kind, const std::string &message) {
-        Value error = make_enum_variant("Error", kind ? kind : "OtherError", {Value::make_string(message)});
+        Value error = make_enum_variant("Error", kind ? kind : "OtherError", { Value::make_string(message) });
         return make_err(error);
     }
     // Enum variant descriptors, built from Parser enum decls at VM start.
@@ -395,7 +458,18 @@ class ScriptRuntime {
     // BEFORE constructing the VM, the name becomes a regular Nari builtin.
     using ExtBuiltinFn = Value (*)(const Value *, size_t);
     static void register_extension(const std::string &name, ExtBuiltinFn fn) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        auto &tbl = get_extension_table();
+        for (auto &entry : tbl) {
+            if (entry.first == name) {
+                entry.second = fn;
+                return;
+            }
+        }
+        tbl.emplace_back(name, fn);
+#else
         get_extension_table()[name] = fn;
+#endif
     }
 
     // Pointer to a builtin function. Public so the VM can cache resolved builtins per call site.
@@ -407,8 +481,29 @@ class ScriptRuntime {
     using BuiltinFn = Value (ScriptRuntime::*)(Value *, size_t, const CallExpr *);
 #endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    static BuiltinFn find_named_builtin(const NariAotNamedBuiltin *tbl, uint64_t count, const char *name) {
+        for (uint64_t i = 0; i < count; ++i) {
+            if (std::strcmp(tbl[i].name, name) == 0) return tbl[i].fn;
+        }
+        return nullptr;
+    }
+    static BuiltinFn find_internal_builtin_named(const char *name) {
+        for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
+            if (std::strcmp(nari_aot_internal_builtins[i].name, name) == 0) return nari_aot_internal_builtins[i].fn;
+        }
+        return nullptr;
+    }
+#endif
     // Resolve a builtin name to its member-function pointer
     BuiltinFn lookup_builtin_member(const std::string &name) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        BuiltinFn fn = find_named_builtin(nari_aot_global_builtins, nari_aot_global_builtin_count, name.c_str());
+        if (fn) return fn;
+        fn = find_named_builtin(nari_aot_method_builtins, nari_aot_method_builtin_count, name.c_str());
+        if (fn) return fn;
+        return find_internal_builtin_named(name.c_str());
+#else
         const auto &gt = get_global_builtin_table();
         auto it = gt.find(name);
         if (it != gt.end()) {
@@ -425,10 +520,16 @@ class ScriptRuntime {
             return it3->second;
         }
         return nullptr;
+#endif
     }
 
     // Public + method tables only, no internal.
     BuiltinFn lookup_method_builtin(const std::string &name) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        BuiltinFn fn = find_named_builtin(nari_aot_global_builtins, nari_aot_global_builtin_count, name.c_str());
+        if (fn) return fn;
+        return find_named_builtin(nari_aot_method_builtins, nari_aot_method_builtin_count, name.c_str());
+#else
         const auto &gt = get_global_builtin_table();
         auto it = gt.find(name);
         if (it != gt.end()) {
@@ -437,6 +538,7 @@ class ScriptRuntime {
         const auto &mt = get_method_builtin_table();
         auto it2 = mt.find(name);
         return (it2 != mt.end()) ? it2->second : nullptr;
+#endif
     }
 
     // invoke a previously-resolved builtin member pointer directly.
@@ -474,16 +576,36 @@ class ScriptRuntime {
     }
 
     static BuiltinFn internal_builtin_fn(uint16_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
+            if (nari_aot_internal_builtins[i].id == id) return nari_aot_internal_builtins[i].fn;
+        }
+        return nullptr;
+#else
         const auto &by_id = get_internal_builtin_by_id();
         return (id < by_id.size()) ? by_id[id] : nullptr;
+#endif
     }
 
     static const char *internal_builtin_name(uint16_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
+            if (nari_aot_internal_builtins[i].id == id) {
+                return nari_aot_internal_builtins[i].name;
+            }
+        }
+        return nullptr;
+#else
         return (id < static_cast<uint16_t>(InternalBuiltin::Count)) ? get_internal_builtin_names()[id] : nullptr;
+#endif
     }
 
     // jit_builtin_table slot for an internal builtin, interned once
     static uint16_t internal_jit_builtin_id(uint16_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        (void)id;
+        return 0;
+#else
         static const std::vector<uint16_t> jit_ids = [] {
             std::vector<uint16_t> ids(static_cast<size_t>(InternalBuiltin::Count), 0);
             const auto &by_id = get_internal_builtin_by_id();
@@ -495,21 +617,46 @@ class ScriptRuntime {
             return ids;
         }();
         return (id < jit_ids.size()) ? jit_ids[id] : 0;
+#endif
     }
 
     // A callable builtin value for `id`.
     static Value make_internal_function(uint16_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
+            if (nari_aot_internal_builtins[i].id == id) {
+                Value v = Value::make_function(nari_aot_internal_builtins[i].name);
+                v.get_function().jit_builtin_id = intern_jit_builtin(nari_aot_internal_builtins[i].fn);
+                return v;
+            }
+        }
+        return Value::none();
+#else
         if (!internal_builtin_fn(id)) {
             return Value::none();
         }
         Value v = Value::make_function(internal_builtin_name(id));
         v.get_function().jit_builtin_id = internal_jit_builtin_id(id);
         return v;
+#endif
     }
 
   private:
-#define BUILTIN_NARI_ENTRY(bname, method) {bname, &ScriptRuntime::method},
+#define BUILTIN_NARI_ENTRY(bname, method) { bname, &ScriptRuntime::method },
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    using ExtBuiltinFnList = std::vector<std::pair<std::string, ExtBuiltinFn>>;
+    static ExtBuiltinFnList &get_extension_table() {
+        static ExtBuiltinFnList table;
+        return table;
+    }
+    static ExtBuiltinFn find_extension_builtin(const std::string &name) {
+        for (const auto &entry : get_extension_table()) {
+            if (entry.first == name) return entry.second;
+        }
+        return nullptr;
+    }
+#else
     // builtin dispatch via hash lookup instead of linear string comparison
     // builtins take a raw pointer + count
     using BuiltinFnList = std::unordered_map<std::string, BuiltinFn>;
@@ -521,90 +668,41 @@ class ScriptRuntime {
     }
 
     static const BuiltinFnList &get_global_builtin_table() {
-#ifdef NARI_AOT_NO_INTERPRETER
-        static const BuiltinFnList table = [] {
-            BuiltinFnList t;
-            t.reserve(static_cast<size_t>(nari_aot_global_builtin_count));
-            for (uint64_t i = 0; i < nari_aot_global_builtin_count; ++i) {
-                t.emplace(nari_aot_global_builtins[i].name, nari_aot_global_builtins[i].fn);
-            }
-            return t;
-        }();
+        static const BuiltinFnList table = { BUILTIN_FUNCTIONS(BUILTIN_NARI_ENTRY) };
         return table;
-#else
-        static const BuiltinFnList table = {BUILTIN_FUNCTIONS(BUILTIN_NARI_ENTRY)};
-        return table;
-#endif
     }
 
     static const BuiltinFnList &get_method_builtin_table() {
-#ifdef NARI_AOT_NO_INTERPRETER
-        static const BuiltinFnList table = [] {
-            BuiltinFnList t;
-            t.reserve(static_cast<size_t>(nari_aot_method_builtin_count));
-            for (uint64_t i = 0; i < nari_aot_method_builtin_count; ++i) {
-                t.emplace(nari_aot_method_builtins[i].name, nari_aot_method_builtins[i].fn);
-            }
-            return t;
-        }();
+        static const BuiltinFnList table = { METHOD_ONLY_BUILTINS(BUILTIN_NARI_ENTRY) };
         return table;
-#else
-        static const BuiltinFnList table = {METHOD_ONLY_BUILTINS(BUILTIN_NARI_ENTRY)};
-        return table;
-#endif
     }
 
     static const BuiltinFnList &get_internal_builtin_table() {
-#ifdef NARI_AOT_NO_INTERPRETER
-        static const BuiltinFnList table = [] {
-            BuiltinFnList t;
-            t.reserve(static_cast<size_t>(nari_aot_internal_builtin_count));
-            for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
-                t.emplace(nari_aot_internal_builtins[i].name, nari_aot_internal_builtins[i].fn);
-            }
-            return t;
-        }();
+        static const BuiltinFnList table = { INTERNAL_BUILTIN_ALL_LISTS(BUILTIN_NARI_ENTRY) };
         return table;
-#else
-        static const BuiltinFnList table = {INTERNAL_BUILTIN_ALL_LISTS(BUILTIN_NARI_ENTRY)};
-        return table;
-#endif
     }
 
     // id -> member pointer, in InternalBuiltin enum order.
     static const std::vector<BuiltinFn> &get_internal_builtin_by_id() {
-#ifdef NARI_AOT_NO_INTERPRETER
-        static const std::vector<BuiltinFn> table = [] {
-            std::vector<BuiltinFn> t(static_cast<size_t>(InternalBuiltin::Count), nullptr);
-            for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
-                const uint32_t id = nari_aot_internal_builtins[i].id;
-                if (id < t.size()) {
-                    t[id] = nari_aot_internal_builtins[i].fn;
-                }
-            }
-            return t;
-        }();
-        return table;
-#else
-        static const std::vector<BuiltinFn> table = {
-            nullptr,
+        static const std::vector<BuiltinFn> table = { nullptr,
 #define INTERNAL_BUILTIN_FN_ENTRY(bname, method) &ScriptRuntime::method,
-            INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_FN_ENTRY)
+                                                      INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_FN_ENTRY)
 #undef INTERNAL_BUILTIN_FN_ENTRY
         };
         return table;
-#endif
     }
+#endif
 
+#ifndef NARI_AOT_NO_INTERPRETER
     static const char *const *get_internal_builtin_names() {
-        static const char *const table[] = {
-            nullptr,
+        static const char *const table[] = { nullptr,
 #define INTERNAL_BUILTIN_NAME_ENTRY(bname, method) bname,
-            INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_NAME_ENTRY)
+                                             INTERNAL_BUILTIN_ALL_LISTS(INTERNAL_BUILTIN_NAME_ENTRY)
 #undef INTERNAL_BUILTIN_NAME_ENTRY
         };
         return table;
     }
+#endif
 
     using InternalBuiltinNameMap = std::unordered_map<std::string, uint16_t>;
 
@@ -612,8 +710,8 @@ class ScriptRuntime {
     // Common holds the shared group every trusted origin may use.
     static const InternalBuiltinNameMap &get_internal_module_table(nari::ModuleOrigin origin) {
         static const InternalBuiltinNameMap empty;
-#define INTERNAL_BUILTIN_ID_ENTRY(bname, method) {bname, static_cast<uint16_t>(InternalBuiltin::method)},
-#define STATIC_INTERNAL_TABLE(varname, list_macro) static const InternalBuiltinNameMap varname = {list_macro(INTERNAL_BUILTIN_ID_ENTRY)}
+#define INTERNAL_BUILTIN_ID_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method) },
+#define STATIC_INTERNAL_TABLE(varname, list_macro) static const InternalBuiltinNameMap varname = { list_macro(INTERNAL_BUILTIN_ID_ENTRY) }
         switch (origin) {
             case nari::ModuleOrigin::Common: {
                 STATIC_INTERNAL_TABLE(common, INTERNAL_BUILTIN_COMMON_LIST);
@@ -690,12 +788,26 @@ class ScriptRuntime {
     }
 
     bool is_builtin_name(const std::string &name) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (lookup_builtin_member(name)) return true;
+        return find_extension_builtin(name) != nullptr;
+#else
         return get_global_builtin_table().count(name) || get_method_builtin_table().count(name) || get_internal_builtin_table().count(name) ||
                get_extension_table().count(name);
+#endif
     }
 
     // call_builtin: raw pointer + count, zero heap allocation.
     Value call_builtin(const std::string &name, Value *argv, size_t argc, const CallExpr *callExpr) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (BuiltinFn fn = lookup_builtin_member(name)) {
+            return call_builtin_member(fn, argv, argc, callExpr);
+        }
+        if (ExtBuiltinFn ext = find_extension_builtin(name)) {
+            return ext(argv, argc);
+        }
+        return Value::none();
+#else
         auto &globals_tbl = get_global_builtin_table();
         auto it = globals_tbl.find(name);
         if (it != globals_tbl.end()) {
@@ -723,6 +835,7 @@ class ScriptRuntime {
         }
 
         return Value::none();
+#endif
     }
 
     // NOTE: there is intentionally no const-vector overload. All callers pass
@@ -733,44 +846,66 @@ class ScriptRuntime {
 #ifdef NARI_AOT_NO_INTERPRETER
     struct AotIoPoolHandle {
         IOThreadPool *ptr = nullptr;
-        void init(size_t n) {
-            ptr = nari_aot_io_create(n);
-        }
+        void init(size_t n) { ptr = nari_aot_io_create(n); }
         void reset() {
             if (ptr) {
                 nari_aot_io_destroy(ptr);
                 ptr = nullptr;
             }
         }
-        explicit operator bool() const noexcept {
-            return ptr != nullptr;
-        }
-        AotIoPoolHandle *operator->() noexcept {
-            return this;
-        }
-        void shutdown() {
-            nari_aot_io_shutdown(ptr);
-        }
-        void submit(const IOOperationPtr &op) {
-            nari_aot_io_submit(ptr, &op);
-        }
-        bool has_completed() {
-            return nari_aot_io_has_completed(ptr);
-        }
+        explicit operator bool() const noexcept { return ptr != nullptr; }
+        AotIoPoolHandle *operator->() noexcept { return this; }
+        void shutdown() { nari_aot_io_shutdown(ptr); }
+        void submit(const IOOperationPtr &op) { nari_aot_io_submit(ptr, &op); }
+        bool has_completed() { return nari_aot_io_has_completed(ptr); }
         IOOperationPtr pop_completed() {
             IOOperationPtr out;
             nari_aot_io_pop_completed(ptr, &out);
             return out;
         }
-        bool is_stopped() {
-            return nari_aot_io_is_stopped(ptr);
-        }
+        bool is_stopped() { return nari_aot_io_is_stopped(ptr); }
     };
     AotIoPoolHandle io_pool;
 #else
     std::unique_ptr<IOThreadPool> io_pool;
 #endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    std::vector<std::pair<int64_t, IntervalData>> active_intervals;
+    IntervalData *find_interval(int64_t id) {
+        for (auto &entry : active_intervals) {
+            if (entry.first == id) return &entry.second;
+        }
+        return nullptr;
+    }
+    void set_interval(int64_t id, const IntervalData &interval) {
+        if (IntervalData *existing = find_interval(id)) {
+            *existing = interval;
+            return;
+        }
+        active_intervals.emplace_back(id, interval);
+    }
+    void clear_interval(int64_t id) {
+        for (size_t i = 0; i < active_intervals.size(); ++i) {
+            if (active_intervals[i].first == id) {
+                active_intervals[i] = std::move(active_intervals.back());
+                active_intervals.pop_back();
+                return;
+            }
+        }
+    }
+#else
     std::unordered_map<int64_t, IntervalData> active_intervals;
+    IntervalData *find_interval(int64_t id) {
+        auto it = active_intervals.find(id);
+        return it == active_intervals.end() ? nullptr : &it->second;
+    }
+    void set_interval(int64_t id, const IntervalData &interval) {
+        active_intervals[id] = interval;
+    }
+    void clear_interval(int64_t id) {
+        active_intervals.erase(id);
+    }
+#endif
     int64_t next_interval_id = 1;
     // set_timeout ops in flight.
     // counted separately from completed I/O so the end-of-program timer loop waits for timers
@@ -783,7 +918,11 @@ class ScriptRuntime {
 #ifndef DISABLE_HTTP
     // Script-visible fd values are stable IDs. Native handles stay at their full
     // platform width and never pass through Nari's 48-bit integer payload.
+#ifdef NARI_AOT_NO_INTERPRETER
+    std::vector<std::pair<int64_t, NariSocketPtr>> sockets;
+#else
     std::unordered_map<int64_t, NariSocketPtr> sockets;
+#endif
     int64_t next_socket_id = 1;
     size_t active_servers = 0;
 
@@ -793,22 +932,45 @@ class ScriptRuntime {
             std::abort();
         }
         int64_t id = next_socket_id++;
-        sockets.emplace(id, std::make_shared<NariSocket>(fd));
+        auto sock = std::make_shared<NariSocket>(fd);
+#ifdef NARI_AOT_NO_INTERPRETER
+        sockets.emplace_back(id, std::move(sock));
+#else
+        sockets.emplace(id, std::move(sock));
+#endif
         return id;
     }
 
     NariSocketPtr find_socket(int64_t id) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        for (const auto &entry : sockets) {
+            if (entry.first == id) return entry.second;
+        }
+        return nullptr;
+#else
         auto it = sockets.find(id);
         return it == sockets.end() ? nullptr : it->second;
+#endif
     }
 
     void close_socket(int64_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        for (size_t i = 0; i < sockets.size(); ++i) {
+            if (sockets[i].first == id) {
+                sockets[i].second->closed.store(true);
+                sockets[i] = std::move(sockets.back());
+                sockets.pop_back();
+                return;
+            }
+        }
+#else
         auto it = sockets.find(id);
         if (it == sockets.end()) {
             return;
         }
         it->second->closed.store(true);
         sockets.erase(it);
+#endif
     }
 
     Value build_conn_object(nari_socket_t fd, const std::string &remote_ip, int remote_port);

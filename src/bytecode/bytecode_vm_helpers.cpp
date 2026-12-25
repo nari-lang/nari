@@ -279,10 +279,20 @@ VM::~VM() {
             }
         }
     }
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (runtime && runtime->aot_static_fields) {
+        const auto *fields = static_cast<const ValuesList *>(runtime->aot_static_fields());
+        for (const auto &[key, val] : *fields) {
+            (void)key;
+            persistent_roots.push_back(&val);
+        }
+    }
+#else
     for (const auto &[key, val] : Parser::get_static_fields()) {
         (void)key;
         persistent_roots.push_back(&val);
     }
+#endif
     GarbageCollector::instance().force_collect(persistent_roots);
 }
 
@@ -350,10 +360,21 @@ const Value &VM::get_global(const std::string &name) {
         return bit->second;
     }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (chunk) {
+        for (const auto &ti : chunk->types) {
+            if (ti.name == name) {
+                globals[name] = Value::make_string(name);
+                return globals[name];
+            }
+        }
+    }
+#else
     if (Parser::get_registered_type(name)) {
         globals[name] = Value::make_string(name);
         return globals[name];
     }
+#endif
 
     return none_val;
 }

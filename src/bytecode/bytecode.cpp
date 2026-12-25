@@ -42,6 +42,78 @@ VM::VM(int argc, char **argv, bool enable_jit)
     runtime = std::make_unique<ScriptRuntime>(argc, argv);
 
     // register GC roots
+#ifdef NARI_AOT_NO_INTERPRETER
+    runtime->external_gc_roots_provider = {
+        +[](void *ctx, std::vector<const Value *> &roots) {
+            VM *self = static_cast<VM *>(ctx);
+            for (const auto &[key, val] : self->globals) {
+                roots.push_back(&val);
+            }
+            for (const auto &val : self->stack) {
+                roots.push_back(&val);
+            }
+            for (const auto &[key, val] : self->builtins) {
+                roots.push_back(&val);
+            }
+            for (const auto &val : self->internal_builtins) {
+                roots.push_back(&val);
+            }
+            if (self->chunk) {
+                for (size_t i = 0; i < self->chunk->const_string_cache.size() && i < self->chunk->const_string_valid.size(); i++) {
+                    if (self->chunk->const_string_valid[i]) {
+                        roots.push_back(&self->chunk->const_string_cache[i]);
+                    }
+                }
+            }
+            // prevent cycle-collector from freeing objects the cache points to
+            for (size_t i = 0; i < self->global_cache.size(); i++) {
+                if (self->global_cache_valid[i]) {
+                    roots.push_back(&self->global_cache[i]);
+                }
+            }
+            // root captures, receivers, and open upvalues in all active call frames
+            for (const auto &frame : self->frames) {
+                if (!frame.closure_root.is_none()) {
+                    roots.push_back(&frame.closure_root);
+                }
+                if (!frame.receiver.is_none()) {
+                    roots.push_back(&frame.receiver);
+                }
+                if (frame.captures) {
+                    for (const auto &cell : *frame.captures) {
+                        if (cell) {
+                            roots.push_back(cell.get());
+                        }
+                    }
+                }
+                if (frame.inline_upvalue) {
+                    roots.push_back(frame.inline_upvalue.get());
+                }
+                if (frame.open_upvalues) {
+                    for (const auto &[idx, cell] : *frame.open_upvalues) {
+                        if (cell) {
+                            roots.push_back(cell.get());
+                        }
+                    }
+                }
+            }
+            if (self->jit_captures_raw) {
+                for (const auto &cell : *self->jit_captures_raw) {
+                    if (cell) {
+                        roots.push_back(cell.get());
+                    }
+                }
+            }
+            // C++ temporaries held across nested execution
+            for (const Value *root : self->gc_temp_roots) {
+                if (root) {
+                    roots.push_back(root);
+                }
+            }
+        },
+        this
+    };
+#else
     runtime->external_gc_roots_provider = [&](std::vector<const Value *> &roots) {
         for (const auto &[key, val] : globals) {
             roots.push_back(&val);
@@ -108,6 +180,7 @@ VM::VM(int argc, char **argv, bool enable_jit)
             }
         }
     };
+#endif
 
     register_all_builtins();
     make_object_ic_data = make_object_ic;

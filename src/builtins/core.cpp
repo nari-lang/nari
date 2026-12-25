@@ -14,7 +14,7 @@ Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
 }
 #elif defined(NARI_AOT_NO_INTERPRETER)
 Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
-    return runtime_fatal("eval is unavailable in AOT builds without interpreter!", call);
+    return runtime_fatal("eval is unavailable in interpreter-free AOT builds", call);
 }
 #else
 Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallExpr *call) {
@@ -236,23 +236,23 @@ void ScriptRuntime::fire_due_intervals() {
         }
     }
     for (int64_t id : due) {
-        auto it = active_intervals.find(id);
-        if (it == active_intervals.end()) {
+        IntervalData *interval = find_interval(id);
+        if (!interval) {
             continue; // cleared by an earlier callback in this same batch
         }
-        Value callback = it->second.callback;
-        int64_t period = it->second.interval_ms;
+        Value callback = interval->callback;
+        int64_t period = interval->interval_ms;
         if (callback.is_function()) {
             call_function_value(callback, {});
         }
         if (pending_throw_flag || Runtime::g_shutdown_requested.load() || Runtime::g_runtime_error_occurred.load()) {
             return;
         }
-        it = active_intervals.find(id);
-        if (it != active_intervals.end()) {
+        interval = find_interval(id);
+        if (interval) {
             // reschedule from completion, so a callback slower than its period cannot
             // build a backlog of instantly-due firings
-            it->second.next_fire = chrono::steady_clock::now() + chrono::milliseconds(period);
+            interval->next_fire = chrono::steady_clock::now() + chrono::milliseconds(period);
         }
     }
 }
@@ -274,7 +274,7 @@ Value ScriptRuntime::builtin_setInterval(Value *argvals, size_t argc, const nari
         interval.interval_ms = delay_ms;
         interval.next_fire = chrono::steady_clock::now() + chrono::milliseconds(delay_ms);
 
-        active_intervals[interval.id] = interval;
+        set_interval(interval.id, interval);
 
         return Value::make_int(interval.id);
     }
@@ -284,7 +284,7 @@ Value ScriptRuntime::builtin_setInterval(Value *argvals, size_t argc, const nari
 Value ScriptRuntime::builtin_clearInterval(Value *argvals, size_t argc, const nari::CallExpr *) {
     if ((argc > 0) && argvals[0].is_int()) {
         int64_t id = argvals[0].get_int();
-        active_intervals.erase(id);
+        clear_interval(id);
     }
     return Value::none();
 }

@@ -476,9 +476,18 @@ std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
 
     // static class fields persist for the program's lifetime
     // and live in a global map outside the call stack / globals.
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_static_fields) {
+        const auto *fields = static_cast<const ValuesList *>(aot_static_fields());
+        for (const auto &[key, val] : *fields) {
+            roots.push_back(&val);
+        }
+    }
+#else
     for (const auto &[key, val] : Parser::get_static_fields()) {
         roots.push_back(&val);
     }
+#endif
 
     return roots;
 }

@@ -2418,6 +2418,36 @@ bool VM::run(Chunk *compiled_chunk) {
     register_chunk_functions(0);
 
     // set up FFI callback dispatch so native callbacks can re-enter the VM
+#ifdef NARI_AOT_NO_INTERPRETER
+    runtime->external_call_function_value = {
+        +[](void *ctx, const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
+            return static_cast<VM *>(ctx)->call_function_value_sync(func_val, args, receiver);
+        },
+        this
+    };
+    runtime->fast_call_vm_ctx = this;
+    runtime->fast_call_function_value_span = [](void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
+        return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
+    };
+    runtime->external_call_function_value_span = {
+        +[](void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
+            return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
+        },
+        this
+    };
+    runtime->external_global_lookup = {
+        +[](void *ctx, const std::string &name) -> Value { return static_cast<VM *>(ctx)->get_global(name); },
+        this
+    };
+#ifndef NARI_BYTECODE_ONLY
+    runtime->external_eval_source = {
+        +[](void *ctx, const FuncList &funcs, const std::string &entry_name) -> Value {
+            return static_cast<VM *>(ctx)->eval_compile_run(funcs, entry_name);
+        },
+        this
+    };
+#endif
+#else
     runtime->external_call_function_value = [&](const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
         return call_function_value_sync(func_val, args, receiver);
     };
@@ -2432,6 +2462,7 @@ bool VM::run(Chunk *compiled_chunk) {
     runtime->external_global_lookup = [&](const std::string &name) -> Value { return get_global(name); };
 #ifndef NARI_BYTECODE_ONLY
     runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value { return eval_compile_run(funcs, entry_name); };
+#endif
 #endif
 
     // Property and method opcodes can run during __stdlib_init__, so their
