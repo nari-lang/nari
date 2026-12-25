@@ -59,6 +59,7 @@ struct ClassLayout;
 namespace nari {
 namespace bytecode {
 struct FunctionMeta;
+class VM;
 }
 } // namespace nari
 
@@ -1058,6 +1059,31 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     }
 };
 
+// Native implementations shared by standard Result/Option/Error variant methods.
+enum class BuiltinVariantMethod : uint16_t {
+    None = 0,
+    ResultIsOk = 1,
+    ResultIsErr,
+    ResultExpect,
+    ResultUnwrap,
+    ResultUnwrapOr,
+    ResultUnwrapErr,
+    ResultMap,
+    ResultMapErr,
+    ResultAndThen,
+    ResultOrElse,
+    OptionIsSome,
+    OptionIsNone,
+    OptionExpect,
+    OptionUnwrap,
+    OptionUnwrapOr,
+    OptionMap,
+    OptionAndThen,
+    OptionOrElse,
+    OptionFilter,
+    ErrorMessage,
+};
+
 struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     // JIT call-path hot set, attempted to be ordered to minimise cache lines touched per call
     nari::bytecode::FunctionMeta *jit_meta = nullptr;
@@ -1079,6 +1105,11 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     int64_t jit_inline_imm = 0;
 
     // cold
+    uint16_t variant_method_id = 0; // BuiltinVariantMethod code, 0 == ordinary function
+
+    // Direct native variant-method entry point so non-enum programs do not
+    // link the variant-method implementation.
+    Value (*variant_method_fn)(nari::bytecode::VM *, uint16_t, const Value &, const Value *, size_t) = nullptr;
     std::string name;
     CapturesList captures;
     // Callable values may carry fields of their own.

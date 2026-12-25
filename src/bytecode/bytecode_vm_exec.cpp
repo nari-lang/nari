@@ -993,6 +993,10 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
         VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
         return true;
     }
+    if (fn2.variant_method_fn) {
+        Value result = fn2.variant_method_fn(this, fn2.variant_method_id, Value::none(), args_ptr, argc);
+        return push_builtin_result(std::move(result));
+    }
 
     ScriptRuntime::BuiltinFn builtin_fn = fn2.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id] : nullptr;
     auto bit = builtin_fn ? builtins.end() : builtins.find(fn2.name);
@@ -1008,6 +1012,12 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
 bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, const Value *receiver, const std::string *fatal_method_name) {
     const FunctionData &fd = func.get_function();
     const std::string &fname = fd.name;
+    if (fd.variant_method_fn) {
+        Value result = fd.variant_method_fn(
+            this, fd.variant_method_id, receiver ? *receiver : Value::none(), args.data(), args.size()
+        );
+        return push_builtin_result(std::move(result));
+    }
     ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
     auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
     if (builtin_fn || bit != builtins.end()) {

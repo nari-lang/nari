@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "bytecode/bytecode.h"
 #include "ast.h"
 #include "int_overflow.h"
 #include "nari_ffi.h"
@@ -292,6 +293,36 @@ uint16_t ScriptRuntime::find_or_create_variant_descriptor(
     desc.struct_fields = struct_fields;
     desc.variant_value = Value::make_string(variant_name);
     desc.enum_value = Value::make_string(enum_name);
+    auto add_method = [&](const char *name, BuiltinVariantMethod code) {
+        Value fn = Value::make_function(name);
+        fn.get_function().variant_method_id = static_cast<uint16_t>(code);
+        fn.get_function().variant_method_fn = &nari::bytecode::invoke_builtin_variant_method;
+        desc.methods.emplace_back(name, std::move(fn));
+    };
+    if (enum_name == "Result") {
+        add_method("is_ok", BuiltinVariantMethod::ResultIsOk);
+        add_method("is_err", BuiltinVariantMethod::ResultIsErr);
+        add_method("expect", BuiltinVariantMethod::ResultExpect);
+        add_method("unwrap", BuiltinVariantMethod::ResultUnwrap);
+        add_method("unwrap_or", BuiltinVariantMethod::ResultUnwrapOr);
+        add_method("unwrap_err", BuiltinVariantMethod::ResultUnwrapErr);
+        add_method("map", BuiltinVariantMethod::ResultMap);
+        add_method("map_err", BuiltinVariantMethod::ResultMapErr);
+        add_method("and_then", BuiltinVariantMethod::ResultAndThen);
+        add_method("or_else", BuiltinVariantMethod::ResultOrElse);
+    } else if (enum_name == "Option") {
+        add_method("is_some", BuiltinVariantMethod::OptionIsSome);
+        add_method("is_none", BuiltinVariantMethod::OptionIsNone);
+        add_method("expect", BuiltinVariantMethod::OptionExpect);
+        add_method("unwrap", BuiltinVariantMethod::OptionUnwrap);
+        add_method("unwrap_or", BuiltinVariantMethod::OptionUnwrapOr);
+        add_method("map", BuiltinVariantMethod::OptionMap);
+        add_method("and_then", BuiltinVariantMethod::OptionAndThen);
+        add_method("or_else", BuiltinVariantMethod::OptionOrElse);
+        add_method("filter", BuiltinVariantMethod::OptionFilter);
+    } else if (enum_name == "Error") {
+        add_method("message", BuiltinVariantMethod::ErrorMessage);
+    }
     variant_descriptors_.push_back(std::move(desc));
     return static_cast<uint16_t>(variant_descriptors_.size());
 }

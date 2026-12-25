@@ -1284,6 +1284,16 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
     FunctionData &fd = func_val.get_function();
     const int32_t fidx = fd.jit_func_idx;
 
+    if (fd.variant_method_fn) {
+        Value *argv = argc > 0 ? &vm->stack[args_base] : nullptr;
+        Value result = fd.variant_method_fn(vm, fd.variant_method_id, Value::none(), argv, argc);
+        vm->stack[slot_base] = std::move(result);
+        vm->stack.storage_end = vm->stack.storage_begin + slot_base + 1;
+        jit_abort_on_runtime_error(vm);
+        jit_deliver_pending_throw(vm);
+        return;
+    }
+
 #ifndef NARI_AOT_NO_INTERPRETER
     if (NARI_UNLIKELY(g_call_census)) {
         jit_call_census_record(fd);
@@ -1603,6 +1613,17 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
         Value result = vm->runtime->make_variant_value(fdata.variant_id, argv, argc);
         vm->stack.resize(args_base - 1); // pop args + func
         vm->push(result);
+        return;
+    }
+
+    if (fdata.variant_method_fn) {
+        Value recv = receiver ? *receiver : Value::none();
+        Value *argv = argc > 0 ? &vm->stack[args_base] : nullptr;
+        Value result = fdata.variant_method_fn(vm, fdata.variant_method_id, recv, argv, argc);
+        vm->stack.resize(args_base - 1);
+        vm->push(std::move(result));
+        jit_abort_on_runtime_error(vm);
+        jit_deliver_pending_throw(vm);
         return;
     }
 

@@ -367,6 +367,7 @@ endif
 
 if not disable_jit
     nari_runtime_sources += [
+        'src/aot/aot_runtime_helpers.cpp',
         'src/aot/aot_builtin_thunks.cpp',
         'src/jit/jit_helpers.cpp',
         'src/jit/runtime/session.cpp',
@@ -823,6 +824,7 @@ if aot_supported
         nari_runtime_min_tiny_sources += ['src/aot/aot_cxx_shim.cpp']
     endif
     nari_runtime_min_hot_sources = [
+        'src/aot/aot_runtime_helpers.cpp',
         'src/builtins/collections.cpp',
         'src/builtins/arrays.cpp',
         'src/builtins/json.cpp',

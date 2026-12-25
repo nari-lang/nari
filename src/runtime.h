@@ -209,6 +209,10 @@ class ScriptRuntime {
         pending_throw_value = Value::none();
         return v;
     }
+    void request_pending_throw(Value v) {
+        pending_throw_value = std::move(v);
+        pending_throw_flag = true;
+    }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
         static constexpr const char *type_names[] = {"null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes"};

@@ -132,6 +132,12 @@ Value ScriptRuntime::builtin_register_variant_methods(Value *argvals, size_t arg
         return runtime_fatal(err, call);
     }
     const std::string enum_name = argvals[0].get_string();
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (enum_name == "Result" || enum_name == "Option" || enum_name == "Error") {
+        // Pure-native AOT seeds these methods at descriptor creation.
+        return Value::none();
+    }
+#endif
     const ObjectObj *table = argvals[1].get_obj_ptr();
     if (!table) {
         return runtime_fatal(err, call);
@@ -256,8 +262,8 @@ Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nar
 #ifndef DISABLE_JIT
     nari::jit::perf_jitdump_close();
 #endif
-    std::cout.flush();
-    std::cerr.flush();
+    fflush(stdout);
+    fflush(stderr);
     fflush(nullptr);
     _exit(exit_code);
 }

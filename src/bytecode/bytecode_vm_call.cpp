@@ -84,6 +84,9 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     if (fn.variant_id) {
         return runtime->make_variant_value(fn.variant_id, args, argc);
     }
+    if (fn.variant_method_fn) {
+        return fn.variant_method_fn(this, fn.variant_method_id, receiver ? *receiver : Value::none(), args, argc);
+    }
 
     // Resolve the bytecode function index
     // this runs on every trap invocation so we cache the resolved index on the FunctionData to avoid re-hashing
