@@ -1777,6 +1777,9 @@ void jit_call_spread(VM *vm, uint32_t callee_label_idx) {
 }
 
 void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
+    if (NARI_UNLIKELY(vm->method_ic_state.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     const std::string &method_name = vm->chunk->strings[method_name_idx];
     const size_t stack_top = vm->stack.size();
     const size_t args_base = stack_top - argc;
@@ -3346,6 +3349,9 @@ void jit_new_instance(VM *vm, uint32_t class_name_idx, uint32_t argc) {
 
 // non-IC property helpers (used by non-JIT-compiled call sites and IC misses)
 void jit_get_property(VM *vm, uint32_t name_idx) {
+    if (NARI_UNLIKELY(vm->prop_static_ic.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     Value &slot = vm->peek(0);
     if (NARI_LIKELY(slot.is_object())) {
         slot = vm->jit_lookup_object_property(slot.get_obj_ptr(), static_cast<uint16_t>(name_idx));
@@ -3485,6 +3491,9 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
 }
 
 void jit_set_property(VM *vm, uint32_t name_idx) {
+    if (NARI_UNLIKELY(vm->prop_static_ic.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     Value val = vm->pop();
     Value obj = vm->pop();
 

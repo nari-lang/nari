@@ -387,6 +387,30 @@ const Value &VM::get_internal_builtin(uint16_t id) {
     return none_val;
 }
 
+void VM::ensure_string_ic_caches() {
+    if (!chunk) {
+        return;
+    }
+    const size_t n = chunk->strings.size();
+    if (prop_static_ic.size() == n) {
+        return;
+    }
+    prop_static_ic.resize(n);
+    method_ic_fn.resize(n, nullptr);
+    method_ic_state.resize(n, 0);
+    property_field_ids.resize(n, UINT32_MAX);
+    method_field_ids.resize(n, UINT32_MAX);
+    method_ic_shapes.resize(n, nullptr);
+    method_ic_slots.resize(n, UINT32_MAX);
+    method_ic_shapes2.resize(n, nullptr);
+    method_ic_slots2.resize(n, UINT32_MAX);
+    class_method_ic.resize(n);
+    class_method_ic_data = class_method_ic.data();
+    class_prop_ic.resize(n);
+    class_prop_ic_data = class_prop_ic.data();
+    new_instance_ic.resize(n);
+}
+
 void VM::rebuild_global_cache() {
     if (!chunk) {
         return;
@@ -394,21 +418,10 @@ void VM::rebuild_global_cache() {
     const size_t n = chunk->strings.size();
     global_cache.assign(n, Value{});
     global_cache_valid.assign(n, 0);
-    prop_static_ic.assign(n, PropStaticIC{});
-    method_ic_fn.assign(n, nullptr);
-    method_ic_state.assign(n, 0);
-    property_field_ids.assign(n, UINT32_MAX);
-    method_field_ids.assign(n, UINT32_MAX);
-    method_ic_shapes.assign(n, nullptr);
-    method_ic_slots.assign(n, UINT32_MAX);
-    method_ic_shapes2.assign(n, nullptr);
-    method_ic_slots2.assign(n, UINT32_MAX);
-    class_method_ic.assign(n, ClassMethodIC{});
-    class_method_ic_data = class_method_ic.data();
-    class_prop_ic.assign(n, ClassPropIC{});
-    class_prop_ic_data = class_prop_ic.data();
     make_object_ic_data = make_object_ic;
-    new_instance_ic.assign(n, NewInstanceIC{});
+#ifndef NARI_AOT_NO_INTERPRETER
+    ensure_string_ic_caches();
+#endif
     for (size_t i = 0; i < n; i++) {
         const std::string &name = chunk->strings[i];
         auto it = globals.find(name);
@@ -553,6 +566,9 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
 }
 
 Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t argc) {
+    if (NARI_UNLIKELY(new_instance_ic.size() != chunk->strings.size())) {
+        ensure_string_ic_caches();
+    }
     if (NARI_UNLIKELY(name_idx >= new_instance_ic.size())) {
         std::vector<Value> vargs(args, args + argc);
         return instantiate_class(chunk->strings[name_idx], std::move(vargs));
@@ -642,6 +658,9 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
     }
     out_func_idx = it->second;
     out_is_private = (method->visibility == nari::Visibility::Private);
+    if (class_method_ic.size() != chunk->strings.size()) {
+        ensure_string_ic_caches();
+    }
     if (instance->layout && method_name_idx < class_method_ic.size() && instance->layout->index.find(method_name) == instance->layout->index.end()) {
         FunctionMeta *meta = &chunk->functions[out_func_idx];
         const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 &&

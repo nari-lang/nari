@@ -773,6 +773,9 @@ class VM {
 
   private:
     void rebuild_global_cache();
+  public:
+    void ensure_string_ic_caches();
+  private:
     void gc_collect_roots();
 
     // C++ locals that hold heap Values across a *nested* VM execution (e.g. OP_SPAWN running a task, callbacks, etc)
