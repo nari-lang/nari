@@ -495,13 +495,9 @@ static inline void append_concat_rhs(std::string &out, const Value &b) {
     } else if (b.is_string()) {
         out.append(b.get_string());
     } else if (b.is_int()) {
-        char buf[32];
-        auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), b.get_int());
-        if (NARI_LIKELY(ec == std::errc())) {
-            out.append(buf, static_cast<size_t>(p - buf));
-        } else {
-            out.append(std::to_string(b.get_int()));
-        }
+        char buf[24];
+        char *p = nari_small_num::format_i64(buf, b.get_int());
+        out.append(buf, static_cast<size_t>(p - buf));
     } else if (b.is_bool()) {
         out.append(b.get_bool() ? "true" : "false");
     } else if (b.is_none()) {
@@ -544,8 +540,8 @@ void jit_str_concat(VM *vm) {
             if (e.val == 0) {
                 char buf[16];
                 std::memcpy(buf, lhs.data(), lhs.size());
-                auto res = std::to_chars(buf + lhs.size(), buf + sizeof(buf), iv);
-                auto *sobj = new StringObj(buf, static_cast<size_t>(res.ptr - buf));
+                char *num_end = nari_small_num::format_i64(buf + lhs.size(), iv);
+                auto *sobj = new StringObj(buf, static_cast<size_t>(num_end - buf));
                 e.key = ckey;
                 e.val = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(sobj);
                 a = Value::from_raw(e.val);
@@ -556,8 +552,8 @@ void jit_str_concat(VM *vm) {
         if (NARI_LIKELY(lhs.size() <= 40)) {
             char buf[64];
             std::memcpy(buf, lhs.data(), lhs.size());
-            auto res = std::to_chars(buf + lhs.size(), buf + sizeof(buf), iv);
-            a = Value::make_string_sv(buf, static_cast<size_t>(res.ptr - buf));
+            char *num_end = nari_small_num::format_i64(buf + lhs.size(), iv);
+            a = Value::make_string_sv(buf, static_cast<size_t>(num_end - buf));
             vm->stack.pop_back();
             vm->jit_safepoint();
             return;
@@ -759,12 +755,7 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                     dst += n;
                 }
             } else if (NARI_LIKELY(out_end - dst >= 24)) {
-                auto [p, ec] = std::to_chars(dst, out_end, iv);
-                if (NARI_LIKELY(ec == std::errc())) {
-                    dst = p;
-                } else {
-                    break;
-                }
+                dst = nari_small_num::format_i64(dst, iv);
             } else {
                 break;
             }
@@ -2141,8 +2132,7 @@ void jit_call_to_number(VM *vm) {
         if (NARI_LIKELY(!s.empty() && ((s[0] >= '0' && s[0] <= '9') || s[0] == '-'))) {
             int64_t iv = 0;
             const char *last = s.data() + s.size();
-            auto [p, ec] = std::from_chars(s.data(), last, iv);
-            if (NARI_LIKELY(ec == std::errc() && p == last)) {
+            if (NARI_LIKELY(nari_small_num::parse_i64(s.data(), last, iv))) {
                 vm->peek(1) = Value::make_int_checked(iv);
                 vm->stack.pop_back();
                 return;
@@ -2707,8 +2697,7 @@ void jit_substr_to_number(VM *vm) {
             const char *last = s.data() + s.size();
             if (NARI_LIKELY((*first >= '0' && *first <= '9') || *first == '-')) {
                 int64_t iv = 0;
-                auto [p, ec] = std::from_chars(first, last, iv);
-                if (NARI_LIKELY(ec == std::errc() && p == last)) {
+                if (NARI_LIKELY(nari_small_num::parse_i64(first, last, iv))) {
                     vm->peek(1) = Value::make_int_checked(iv);
                     vm->stack.pop_back();
                     return;
