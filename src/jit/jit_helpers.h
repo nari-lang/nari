@@ -1,14 +1,11 @@
 #pragma once
 
-#include "asmjit_jit.h"
-// needed by the shared arithmetic bodies defined at the bottom of this header
-#include "compiler_support.h" // NARI_UNLIKELY
-#include "int_overflow.h"     // mul_overflow_i48, sub/add overflow helpers
-#include <cmath>              // std::nan
-#include <cstdint>            // INT64_MIN
+#include "bytecode/bytecode.h"
 
-// helper function definitions for asmjit
+#include <cstddef>
+#include <cstdint>
 
+// Runtime helper entry points called from generated JIT/AOT code.
 using nari::bytecode::VM;
 
 extern "C" {
@@ -28,14 +25,9 @@ void jit_str_concat(VM *);
 void jit_str_concat_chain_head(VM *);
 void jit_str_concat_inplace(VM *);
 void jit_str_concat_n(VM *, uint32_t);
-int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *out_buf, size_t out_cap);
-uint64_t aot_substr_to_number_raw(uint64_t str_bits, int64_t pos);
-int64_t aot_split_1char_to_slices(const char *data, int64_t len, uint8_t delim, const char **out_ptrs, int64_t *out_lens, int64_t max_parts);
-uint64_t aot_slice_substr_to_number_raw(const char *data, int64_t len, int64_t pos);
 int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits);
 uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits);
 int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits);
-uint64_t aot_result_unwrap_raw(VM *vm, uint64_t obj_bits);
 void jit_str_append_slot(VM *, uint32_t);
 void jit_format_value(VM *, uint32_t);
 void jit_bit_and(VM *);
@@ -65,19 +57,7 @@ void jit_load_this(VM *);
 void jit_new_instance(VM *, uint32_t, uint32_t);
 void jit_make_array(VM *, uint32_t);
 uint64_t jit_make_array_reserved_raw(uint32_t);
-uint64_t aot_make_array_3_raw(uint64_t, uint64_t, uint64_t);
-uint64_t aot_str_concat_str_int_raw(uint64_t, int64_t);
-uint64_t aot_json_stringify_unwrap_raw(VM *, uint64_t, uint64_t, uint32_t);
-uint64_t aot_json_parse_unwrap_raw(VM *, uint64_t, uint64_t, uint32_t);
-int32_t aot_json_check_stringify_raw(VM *, uint64_t, uint32_t);
-int32_t aot_json_check_parse_raw(VM *, uint64_t, uint32_t);
-char *aot_json_buf_put_int(char *, int64_t);
-char *aot_json_buf_put_str(char *, char *, uint64_t);
-uint64_t aot_make_string_from_buf(const char *, uint64_t);
-int32_t aot_json_parse_scalar_raw(uint64_t, const void *, uint32_t, int64_t *);
 uint64_t aot_call_delegate_3_raw(VM *, uint64_t, uint64_t, uint64_t, uint64_t);
-void aot_delegate_prepare(VM *, uint64_t);
-uint64_t aot_call_delegate_3_prepared(VM *, uint64_t, uint64_t, uint64_t, uint64_t);
 void jit_array_push(VM *);
 void jit_array_spread(VM *);
 void jit_iter_array(VM *);
@@ -127,8 +107,6 @@ void jit_make_closure_aot(VM *, uint32_t);
 const void *jit_aot_gc_trigger_ptr();
 const void *jit_aot_object_shape_for_site(void *, uint64_t, uint64_t, uint64_t);
 const void *jit_aot_object_shape_for_site6(void *, uint64_t, uint64_t, uint64_t, uint64_t);
-uint64_t aot_load_global_slow(VM *, uint32_t);
-uint64_t aot_load_prop_slow(VM *, uint64_t, uint32_t, const void **, uint32_t *);
 }
 
 extern "C" {} // extern "C"
