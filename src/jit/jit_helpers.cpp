@@ -305,49 +305,68 @@ void jit_throw(VM *vm) {
     jit_dispatch_script_throw(vm, std::move(error));
 }
 
-void jit_check_type(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
-    const uint8_t ctx_byte = static_cast<uint8_t>(ctx_pc >> 32);
-    const size_t instr_pc = static_cast<size_t>(ctx_pc & 0xFFFFFFFFu);
-    const Value &val = vm->peek(0);
-    const std::string &expected = vm->chunk->strings[type_idx];
-    bool ok = false;
-    if (expected == "int") {
-        ok = val.is_int();
-    } else if (expected == "float") {
-        ok = val.is_float() || val.is_int(); // int widens to float, as in the static checker
-    } else if (expected == "number") {
-        ok = val.is_numeric();
-    } else if (expected == "string") {
-        ok = val.is_string();
-    } else if (expected == "bool") {
-        ok = val.is_bool();
-    } else if (expected == "null") {
-        ok = val.is_none();
-    } else if (expected == "array") {
-        ok = val.is_array();
-    } else if (expected == "object") {
-        ok = val.is_object();
-    } else if (expected == "function") {
-        ok = val.is_function();
-    } else if (expected == "regex") {
-        ok = val.is_regex();
-    } else if (val.is_class_instance()) {
-        ok = (val.get_class_instance()->class_name == expected);
+static bool jit_check_type_simple(VM *vm, const Value &val, const std::string &expected, bool &handled) {
+    handled = true;
+    if (expected == "int") return val.is_int();
+    if (expected == "float") return val.is_float() || val.is_int(); // int widens to float, as in the static checker
+    if (expected == "number") return val.is_numeric();
+    if (expected == "string") return val.is_string();
+    if (expected == "bool") return val.is_bool();
+    if (expected == "null") return val.is_none();
+    if (expected == "array") return val.is_array();
+    if (expected == "object") return val.is_object() || val.is_class_instance();
+    if (expected == "function") return val.is_function() || val.is_delegate();
+    if (expected == "regex") return val.is_regex();
+    if (expected == "any" || expected == "unknown") return true;
+    if (expected == "void") return val.is_none();
+    if (expected == "bytes") return val.is_bytes();
+    if (expected == "Result" || expected.rfind("Result<", 0) == 0 ||
+        expected == "Option" || expected.rfind("Option<", 0) == 0 ||
+        expected == "Error") {
+        const char *enum_name = expected.rfind("Result", 0) == 0 ? "Result"
+                              : expected.rfind("Option", 0) == 0 ? "Option" : "Error";
+        const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(val));
+        return desc ? (desc->enum_name == enum_name) : val.is_object();
     }
-    if (ok) {
-        return;
+    if (!expected.empty() && expected[0] == '(' && expected.find("=>") != std::string::npos &&
+        expected.find('|') == std::string::npos && expected.find('<') == std::string::npos) {
+        return val.is_function() || val.is_delegate();
     }
-    static const char *const KnownTypes[] = { "int", "float", "number", "string", "bool", "null", "array", "object", "function", "regex" };
-    bool recognized = val.is_class_instance();
-    for (const char *known : KnownTypes) {
-        if (expected == known) {
-            recognized = true;
-            break;
+    if (expected == "number | null") return val.is_none() || val.is_numeric();
+    if (expected == "int | null") return val.is_none() || val.is_int();
+    if (expected.size() > 2 && expected.compare(expected.size() - 2, 2, "[]") == 0) {
+        const std::string base = expected.substr(0, expected.size() - 2);
+        auto primitive_ok = [&](const Value &v) -> bool {
+            if (base == "any" || base == "unknown") return true;
+            if (base == "int") return v.is_int();
+            if (base == "float") return v.is_float() || v.is_int();
+            if (base == "number") return v.is_numeric();
+            if (base == "string") return v.is_string();
+            if (base == "bool") return v.is_bool();
+            if (base == "null") return v.is_none();
+            if (base == "array") return v.is_array();
+            if (base == "object") return v.is_object() || v.is_class_instance();
+            if (base == "function") return v.is_function() || v.is_delegate();
+            if (base == "bytes") return v.is_bytes();
+            return false;
+        };
+        const bool known = base == "any" || base == "unknown" || base == "int" || base == "float" ||
+                           base == "number" || base == "string" || base == "bool" || base == "null" ||
+                           base == "array" || base == "object" || base == "function" || base == "bytes";
+        if (known) {
+            if (!val.is_array()) return false;
+            const Array &arr = val.get_array();
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (!primitive_ok(arr[i])) return false;
+            }
+            return true;
         }
     }
-    if (!recognized) {
-        return; // unknown annotation name, skip check
-    }
+    handled = false;
+    return false;
+}
+
+static void jit_check_type_report(VM *vm, const Value &val, const std::string &expected, uint8_t ctx_byte, size_t instr_pc) {
     std::string actual;
     if (val.is_none()) {
         actual = "null";
@@ -389,6 +408,35 @@ void jit_check_type(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
     }
     std::string msg = std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
     jit_dispatch_script_throw(vm, Value::make_string(msg));
+}
+
+void jit_check_type(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
+    const uint8_t ctx_byte = static_cast<uint8_t>(ctx_pc >> 32);
+    const size_t instr_pc = static_cast<size_t>(ctx_pc & 0xFFFFFFFFu);
+    const Value &val = vm->peek(0);
+    const std::string &expected = vm->chunk->strings[type_idx];
+    bool handled = false;
+    bool ok = jit_check_type_simple(vm, val, expected, handled);
+    if (!handled) {
+        ok = value_matches_runtime_type(vm->runtime.get(), val, expected);
+    }
+    if (ok) {
+        return;
+    }
+    jit_check_type_report(vm, val, expected, ctx_byte, instr_pc);
+}
+
+void jit_check_type_aot(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
+    const uint8_t ctx_byte = static_cast<uint8_t>(ctx_pc >> 32);
+    const size_t instr_pc = static_cast<size_t>(ctx_pc & 0xFFFFFFFFu);
+    const Value &val = vm->peek(0);
+    const std::string &expected = vm->chunk->strings[type_idx];
+    bool handled = false;
+    const bool ok = jit_check_type_simple(vm, val, expected, handled);
+    if (!handled || ok) {
+        return;
+    }
+    jit_check_type_report(vm, val, expected, ctx_byte, instr_pc);
 }
 
 void jit_pop(VM *vm) {
@@ -935,6 +983,9 @@ static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) 
         HeapHeader *a_heap = reinterpret_cast<HeapHeader *>(a._raw & Value::PTR_MASK);
         HeapHeader *b_heap = reinterpret_cast<HeapHeader *>(b._raw & Value::PTR_MASK);
         if (a_heap->type_tag == ValueTag::Bytes || b_heap->type_tag == ValueTag::Bytes) {
+            return Value::values_equal(a, b);
+        }
+        if (a_heap->type_tag == ValueTag::Object || b_heap->type_tag == ValueTag::Object) {
             return Value::values_equal(a, b);
         }
         if (NARI_LIKELY(a_heap->type_tag == ValueTag::String)) {

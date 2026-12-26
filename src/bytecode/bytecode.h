@@ -251,6 +251,7 @@ struct LineEntry {
 
 class VM;
 __attribute__((noinline)) Value invoke_builtin_variant_method(VM *vm, uint16_t method_id, const Value &receiver, const Value *args, size_t argc);
+bool value_matches_runtime_type(const ScriptRuntime *runtime, const Value &val, const std::string &expected);
 using LeafMethodFn = uint64_t (*)(VM *, void *);
 using AotFastFn = uint64_t (*)(VM *, uint64_t, uint64_t, uint64_t);
 inline constexpr uint64_t kLeafDeoptSentinel = 0xFFFFFFFFFFFFFFFFULL;

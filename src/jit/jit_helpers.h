@@ -102,6 +102,7 @@ void jit_object_spread(VM *);
 void jit_object_set(VM *, uint32_t);
 void jit_str_append_global(VM *, uint32_t);
 void jit_check_type(VM *, uint32_t, uint64_t);
+void jit_check_type_aot(VM *, uint32_t, uint64_t);
 void jit_throw(VM *);
 void jit_spawn(VM *);
 void jit_make_kv_pairs(VM *);

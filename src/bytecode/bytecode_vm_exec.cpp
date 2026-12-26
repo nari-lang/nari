@@ -926,6 +926,11 @@ static const char *method_receiver_type_name(const Value &ov) {
 
 } // namespace
 
+bool value_matches_runtime_type(const ScriptRuntime *runtime, const Value &val, const std::string &expected) {
+    RuntimeType t = RuntimeTypeParser(expected).parse();
+    return runtime_type_matches(runtime, val, t);
+}
+
 bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread) {
     const Value &func_ref = stack[args_base - 1];
     if (!func_ref.is_function()) {
