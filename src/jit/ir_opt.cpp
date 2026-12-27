@@ -44,7 +44,7 @@ enum GvnClass {
     GC_IARITH,         // integer arith / bitops
     GC_CMP,            // comparisons
     GC_DYN,            // DynAdd/DynSub/DynMul (verify purity)   (EXPENSIVE-ish)
-    GC_BOX,            // Not/JsTruthy/IsNone
+    GC_BOX,            // Not/IsNone
     GC_OTHER,          // not a redundancy candidate
     GC_N
 };
@@ -93,8 +93,6 @@ static int classify(Op op) {
         case Op::INot:
         case Op::IShl:
         case Op::IShr:
-        case Op::JsBitBinary:
-        case Op::JsBitNot:
             return GC_IARITH;
         case Op::ICmpLt:
         case Op::ICmpLe:
@@ -122,7 +120,6 @@ static int classify(Op op) {
         case Op::DynMul:
             return GC_DYN;
         case Op::Not:
-        case Op::JsTruthy:
         case Op::IsNone:
             return GC_BOX;
         default:
@@ -1532,7 +1529,6 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
                 case Op::StoreCapture:
                 case Op::StoreProperty:
                 case Op::LoadProperty:
-                case Op::JsGetPropStatic:
                 case Op::MakeArray:
                 case Op::ArrayPush:
                 case Op::ArraySpread:
@@ -1670,7 +1666,6 @@ void infer_types(
                 case Op::Call:
                 case Op::CallSpread:
                 case Op::LoadProperty:
-                case Op::JsGetPropStatic:
                 case Op::LoadCapture:
                 case Op::MakeArray:
                 case Op::ArrayPush:
@@ -1709,7 +1704,6 @@ void infer_types(
                     nt = func.inst(in.operands[0]).type;
                     break;
                 case Op::Not:
-                case Op::JsTruthy:
                 case Op::IsNone:
                     nt = Ty::Bool;
                     break;
@@ -1730,8 +1724,6 @@ void infer_types(
                 case Op::IXor:
                 case Op::IShl:
                 case Op::IShr:
-                case Op::JsBitBinary:
-                case Op::JsBitNot:
                     nt = Ty::Int48;
                     break;
                 case Op::DynAdd:

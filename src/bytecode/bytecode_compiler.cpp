@@ -1,6 +1,5 @@
 #include "ast.h"
 #include "bytecode.h"
-#include "bytecode_matchers.h"
 #include "bytecode_verify.h"
 #include "common_data.h"
 #include "parser_api.h"
@@ -27,14 +26,6 @@ static_assert(
 
 namespace nari {
 namespace bytecode {
-
-static bool is_js_undefined_param(const Param &param) {
-    const Expr *e = param.default_value.get();
-    if (e == nullptr || e->kind != ExprKind::Ident) {
-        return false;
-    }
-    return static_cast<const IdentExpr *>(e)->name == "__js_undefined";
-}
 
 static std::string callee_label(const Expr *expr) {
     if (expr != nullptr && expr->kind == ExprKind::Ident) {
@@ -376,9 +367,6 @@ class Compiler {
     std::string current_return_type_; // e.g. "int", "string", "int | null"
     std::set<std::string> global_consts;
     int hidden_local_counter_ = 0;
-#ifdef NARI_EXTENDED_JSRT
-    std::unordered_map<std::string, OpCode> extended_jsrt_helpers;
-#endif
 
     void compile_expr(const Expr *expr);
     uint16_t declare_hidden_local();
@@ -416,7 +404,6 @@ class Compiler {
     bool compile_function_body(const FnLike *func, FunctionMeta &meta);
     bool compile_classes();
     bool failed = false;
-    void emit_js_truthy();
     void collect_idents(const Stmt *stmt, std::set<std::string> &idents);
     void collect_idents_expr(const Expr *expr, std::set<std::string> &idents);
     void collect_bindings(const Stmt *stmt, std::set<std::string> &bindings);
@@ -443,20 +430,6 @@ std::string Compiler::callee_label_for(const Expr *expr) {
         }
     }
     return callee_label(expr);
-}
-
-void Compiler::emit_js_truthy() {
-    ctx->emit_op(OpCode::OP_DUP);
-    uint32_t undefined_idx = chunk->add_string("__js_undefined");
-    ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(undefined_idx));
-    ctx->emit_op(OpCode::OP_STRICT_EQ);
-    size_t native_truthy = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-    ctx->emit_op(OpCode::OP_POP);
-    ctx->emit_op(OpCode::OP_LOAD_FALSE);
-    size_t end = ctx->emit_jump(OpCode::OP_JUMP);
-    ctx->patch_jump(native_truthy);
-    ctx->emit_op(OpCode::OP_JS_TRUTHY);
-    ctx->patch_jump(end);
 }
 
 bool Compiler::is_const_binding(const std::string &name) const {
@@ -1279,124 +1252,6 @@ void Compiler::compile_expr(const Expr *expr) {
             compile_expr(call->callee.get());
             return;
         }
-#ifdef NARI_EXTENDED_JSRT
-        if (callee && !call->has_spread && !call->optional && !ctx->lexical_bindings.count(callee->name) && !ctx->capture_map.count(callee->name)) {
-            auto helper = extended_jsrt_helpers.find(callee->name);
-            if (helper != extended_jsrt_helpers.end()) {
-                if (helper->second == OpCode::OP_CALL_SPREAD && call->args.size() == 2) {
-                    compile_expr(call->args[0].get());
-                    compile_expr(call->args[1].get());
-                    uint32_t label_idx = chunk->add_string("__js_apply_array");
-                    ctx->emit_op_short(OpCode::OP_CALL_SPREAD, static_cast<uint16_t>(label_idx));
-                    return;
-                }
-                if (helper->second == OpCode::OP_JS_SET_PROP_STATIC && call->args.size() == 3) {
-                    const auto *key =
-                        ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::String
-                             ? static_cast<const StringExpr *>(call->args[1].get())
-                             : nullptr);
-                    if (key) {
-                        compile_expr(call->args[0].get());
-                        compile_expr(call->args[2].get());
-                        uint32_t key_idx = chunk->add_string(key->value);
-                        ctx->emit_op_short(OpCode::OP_JS_SET_PROP_STATIC, static_cast<uint16_t>(key_idx));
-                        return;
-                    }
-                }
-                if (helper->second == OpCode::OP_JS_POSTINC && call->args.size() == 2) {
-                    const auto *key =
-                        ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::String
-                             ? static_cast<const StringExpr *>(call->args[1].get())
-                             : nullptr);
-                    if (key) {
-                        compile_expr(call->args[0].get());
-                        uint32_t key_idx = chunk->add_string(key->value);
-                        ctx->emit_op_short(OpCode::OP_JS_POSTINC, static_cast<uint16_t>(key_idx));
-                        return;
-                    }
-                }
-                if (helper->second == OpCode::OP_JS_GET_PROP_STATIC && call->args.size() == 2) {
-                    const auto *key =
-                        ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::String
-                             ? static_cast<const StringExpr *>(call->args[1].get())
-                             : nullptr);
-                    if (key) {
-                        compile_expr(call->args[0].get());
-                        uint32_t key_idx = chunk->add_string(key->value);
-                        ctx->emit_op_short(OpCode::OP_JS_GET_PROP_STATIC, static_cast<uint16_t>(key_idx));
-                        return;
-                    }
-                }
-                // only the bit and shift helpers lower to an operand-free opcode that consumes exactly its arguments.
-                const bool operand_free = helper->second == OpCode::OP_JS_BIT_AND || helper->second == OpCode::OP_JS_BIT_OR ||
-                                          helper->second == OpCode::OP_JS_BIT_XOR || helper->second == OpCode::OP_JS_BIT_NOT ||
-                                          helper->second == OpCode::OP_JS_SHL || helper->second == OpCode::OP_JS_SHR || helper->second == OpCode::OP_JS_USHR;
-                const size_t arity = helper->second == OpCode::OP_JS_BIT_NOT ? 1 : 2;
-                if (operand_free && call->args.size() == arity) {
-                    for (const auto &arg : call->args) {
-                        compile_expr(arg.get());
-                    }
-                    ctx->emit_op(helper->second);
-                    return;
-                }
-            }
-        }
-#endif
-        if (callee && callee->name == "__js_strict_eq" && !call->has_spread && !call->optional && call->args.size() == 2) {
-            compile_expr(call->args[0].get());
-            compile_expr(call->args[1].get());
-            ctx->emit_op(OpCode::OP_EQ);
-            return;
-        }
-        if (callee && callee->name == "__js_truthy" && !call->has_spread && !call->optional && call->args.size() == 1) {
-            compile_expr(call->args[0].get());
-            emit_js_truthy();
-            return;
-        }
-        if (callee && callee->name == "__js_omitted_has" && !call->has_spread && !call->optional && call->args.size() == 2) {
-            compile_expr(call->args[0].get());
-            compile_expr(call->args[1].get());
-            uint32_t index_of_idx = chunk->add_string("index_of");
-            ctx->emit_op(OpCode::OP_CALL_METHOD);
-            ctx->emit_short(static_cast<uint16_t>(index_of_idx));
-            ctx->emit_byte(1);
-            ctx->emit_op(OpCode::OP_LOAD_ZERO);
-            ctx->emit_op(OpCode::OP_GE);
-            return;
-        }
-        if (callee && callee->name == "__js_set_function_length" && !call->has_spread && !call->optional && call->args.size() == 2) {
-            compile_expr(call->args[0].get());
-            ctx->emit_op(OpCode::OP_DUP);
-            compile_expr(call->args[1].get());
-            uint32_t length_idx = chunk->add_string("length");
-            ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(length_idx));
-            ctx->emit_op(OpCode::OP_POP);
-            return;
-        }
-        bool is_js_and = callee && callee->name == "__js_and";
-        bool is_js_or = callee && callee->name == "__js_or";
-        if (!call->has_spread && !call->optional && (is_js_and || is_js_or) && call->args.size() == 2) {
-            auto *right_thunk =
-                ((call->args[1].get()) != nullptr && (call->args[1].get())->kind == ExprKind::Function ? static_cast<const FunctionExpr *>(call->args[1].get())
-                                                                                                       : nullptr);
-            if (right_thunk && right_thunk->params.empty() && right_thunk->body && right_thunk->body->stmts.size() == 1) {
-                auto *ret =
-                    ((right_thunk->body->stmts[0].get()) != nullptr && (right_thunk->body->stmts[0].get())->stmt_kind == StmtKind::Return
-                         ? static_cast<const ReturnStmt *>(right_thunk->body->stmts[0].get())
-                         : nullptr);
-                if (ret && ret->value) {
-                    compile_expr(call->args[0].get());
-                    ctx->emit_op(OpCode::OP_DUP);
-                    emit_js_truthy();
-                    size_t keep_left = ctx->emit_jump(is_js_and ? OpCode::OP_JUMP_IF_FALSE : OpCode::OP_JUMP_IF_TRUE);
-                    ctx->emit_op(OpCode::OP_POP);
-                    compile_expr(ret->value.get());
-                    ctx->patch_jump(keep_left);
-                    return;
-                }
-            }
-        }
-
         if (call->has_spread) {
             // spread call: evaluate callee, build args array, then use OP_CALL_SPREAD.
             compile_expr(call->callee.get());
@@ -1486,7 +1341,6 @@ void Compiler::compile_expr(const Expr *expr) {
         meta.param_count = static_cast<uint8_t>(func_expr->params.size());
         meta.capture_count = 0;
         meta.is_lambda = true;
-        meta.js_undefined_params = std::any_of(func_expr->params.begin(), func_expr->params.end(), is_js_undefined_param);
 
         // collect identifiers used in the body to detect captures
         CompilerContext lambda_ctx(&meta, chunk);
@@ -1564,7 +1418,7 @@ void Compiler::compile_expr(const Expr *expr) {
 
         // compile default parameter values
         for (const auto &param : func_expr->params) {
-            if (param.default_value && !is_js_undefined_param(param)) {
+            if (param.default_value) {
                 uint16_t idx = ctx->resolve_local(param.name);
                 ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
                 size_t skip = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
@@ -2558,7 +2412,7 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     }
 
     for (const auto &param : func->params) {
-        if (param.default_value && !is_js_undefined_param(param)) {
+        if (param.default_value) {
             uint16_t idx = ctx->resolve_local(param.name);
             ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
             size_t skip = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
@@ -2620,7 +2474,6 @@ bool Compiler::compile_classes() {
             meta.param_count = static_cast<uint8_t>(method.params.size());
             meta.capture_count = 0;
             meta.is_lambda = false;
-            meta.js_undefined_params = std::any_of(method.params.begin(), method.params.end(), is_js_undefined_param);
             if (!compile_function_body(&method, meta)) {
                 return false;
             }
@@ -2758,78 +2611,6 @@ Chunk *Compiler::compile(const FuncList &functions) {
     auto owned = std::make_unique<Chunk>();
     chunk = owned.get();
 
-#ifdef NARI_EXTENDED_JSRT
-    const std::unordered_map<std::string, OpCode> candidates = {
-        {"__js_bitand", OpCode::OP_JS_BIT_AND},
-        {"__js_bitor", OpCode::OP_JS_BIT_OR},
-        {"__js_bitxor", OpCode::OP_JS_BIT_XOR},
-        {"__js_bitnot", OpCode::OP_JS_BIT_NOT},
-        {"__js_shl", OpCode::OP_JS_SHL},
-        {"__js_shr", OpCode::OP_JS_SHR},
-        {"__js_ushr", OpCode::OP_JS_USHR},
-        {"__js_get_prop_static", OpCode::OP_JS_GET_PROP_STATIC},
-        {"__js_set_prop_static", OpCode::OP_JS_SET_PROP_STATIC},
-        {"__js_apply_array", OpCode::OP_CALL_SPREAD},
-        {"__js_postinc", OpCode::OP_JS_POSTINC},
-    };
-    std::unordered_map<std::string, size_t> definitions;
-    std::set<std::string> assigned;
-    for (const auto &func : functions) {
-        if (!func) {
-            continue;
-        }
-        if (candidates.count(func->name)) {
-            definitions[func->name]++;
-        }
-        const auto scan_assignments = [&](const auto &self, const Stmt *stmt) -> void {
-            if (!stmt) {
-                return;
-            }
-            if (stmt->stmt_kind == StmtKind::Assign) {
-                assigned.insert(static_cast<const AssignStmt *>(stmt)->target);
-            }
-            if (stmt->stmt_kind == StmtKind::Block) {
-                for (const auto &child : static_cast<const BlockStmt *>(stmt)->stmts) {
-                    self(self, child.get());
-                }
-            } else if (stmt->stmt_kind == StmtKind::If) {
-                const auto *branch = static_cast<const IfStmt *>(stmt);
-                self(self, branch->then_branch.get());
-                self(self, branch->else_branch.get());
-            } else if (stmt->stmt_kind == StmtKind::While) {
-                self(self, static_cast<const WhileStmt *>(stmt)->body.get());
-            } else if (stmt->stmt_kind == StmtKind::For) {
-                const auto *loop = static_cast<const ForStmt *>(stmt);
-                self(self, loop->init.get());
-                self(self, loop->post.get());
-                self(self, loop->body.get());
-            } else if (stmt->stmt_kind == StmtKind::ForEach) {
-                self(self, static_cast<const ForEachStmt *>(stmt)->body.get());
-            } else if (stmt->stmt_kind == StmtKind::Switch) {
-                const auto *switch_stmt = static_cast<const SwitchStmt *>(stmt);
-                for (const auto &item : switch_stmt->cases) {
-                    self(self, item.body.get());
-                }
-                self(self, switch_stmt->default_body.get());
-            }
-        };
-        scan_assignments(scan_assignments, func->body.get());
-    }
-    for (const auto &func : functions) {
-        if (!func) {
-            continue;
-        }
-        auto candidate = candidates.find(func->name);
-        if (candidate != candidates.end() && candidate->second == OpCode::OP_JS_POSTINC) {
-            continue;
-        }
-        if (candidate != candidates.end() && definitions[func->name] == 1 && !assigned.count(func->name) &&
-            matches_extended_jsrt_helper(func.get(), candidate->second)) {
-            extended_jsrt_helpers.emplace(func->name, candidate->second);
-        }
-    }
-#endif
-
     // named functions are compiled before <main>, so collect top-level consts first.
     for (const auto &func : functions) {
         if (!func || !starts_with(func->name, top_level_pfx) || !func->body) {
@@ -2907,7 +2688,6 @@ Chunk *Compiler::compile(const FuncList &functions) {
         meta.param_count = static_cast<uint8_t>(func->params.size());
         meta.capture_count = 0;
         meta.is_lambda = false;
-        meta.js_undefined_params = std::any_of(func->params.begin(), func->params.end(), is_js_undefined_param);
 
         if (!compile_function_body(func, meta)) {
             chunk = nullptr;
@@ -3104,14 +2884,6 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                 case OpCode::OP_LSHIFT:
                 case OpCode::OP_RSHIFT:
                 case OpCode::OP_NOT:
-                case OpCode::OP_JS_TRUTHY:
-                case OpCode::OP_JS_BIT_AND:
-                case OpCode::OP_JS_BIT_OR:
-                case OpCode::OP_JS_BIT_XOR:
-                case OpCode::OP_JS_BIT_NOT:
-                case OpCode::OP_JS_SHL:
-                case OpCode::OP_JS_SHR:
-                case OpCode::OP_JS_USHR:
                 case OpCode::OP_EQ:
                 case OpCode::OP_NE:
                 case OpCode::OP_STRICT_EQ:
@@ -3210,10 +2982,7 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                 case OpCode::OP_STORE_GLOBAL:
                 case OpCode::OP_MODULE_ENTRY:
                 case OpCode::OP_GET_PROPERTY:
-                case OpCode::OP_JS_GET_PROP_STATIC:
                 case OpCode::OP_SET_PROPERTY:
-                case OpCode::OP_JS_SET_PROP_STATIC:
-                case OpCode::OP_JS_POSTINC:
                 case OpCode::OP_OBJECT_SET:
                 case OpCode::OP_STR_APPEND_GLOBAL:
                     if (!remap_string_operand(pc, "name")) {
@@ -3344,7 +3113,6 @@ AppendedCode Compiler::compile_append(Chunk *existing, const FuncList &functions
         meta.param_count = static_cast<uint8_t>(func->params.size());
         meta.capture_count = 0;
         meta.is_lambda = false;
-        meta.js_undefined_params = std::any_of(func->params.begin(), func->params.end(), is_js_undefined_param);
 
         // Top-level code syncs its vars to globals, so later lines/evals see them.
         const bool saved_main_scope = is_main_scope;

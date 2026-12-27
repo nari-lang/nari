@@ -68,10 +68,6 @@ const char *op_name(Op op) {
             return "ishl";
         case Op::IShr:
             return "ishr";
-        case Op::JsBitBinary:
-            return "js.bit.binary";
-        case Op::JsBitNot:
-            return "js.bit.not";
         case Op::FAdd:
             return "fadd";
         case Op::FSub:
@@ -134,8 +130,6 @@ const char *op_name(Op op) {
             return "dyn.strict.ne";
         case Op::Not:
             return "not";
-        case Op::JsTruthy:
-            return "js.truthy";
         case Op::IsNone:
             return "is.none";
         case Op::LoadSlot:
@@ -196,14 +190,8 @@ const char *op_name(Op op) {
             return "store.index";
         case Op::LoadProperty:
             return "load.prop";
-        case Op::JsGetPropStatic:
-            return "js.get.prop.static";
-        case Op::JsPostinc:
-            return "js.postinc";
         case Op::StoreProperty:
             return "store.prop";
-        case Op::JsSetPropStatic:
-            return "js.set.prop.static";
         case Op::CloseUpvalues:
             return "close.upvalues";
         case Op::Call:
@@ -283,8 +271,7 @@ std::string dump(const Func &f) {
             out += line;
         } else if (in.op == Op::LoadSlot || in.op == Op::StoreSlot || in.op == Op::LoadGlobal || in.op == Op::StoreGlobal || in.op == Op::LoadCapture ||
                    in.op == Op::StoreCapture || in.op == Op::LoadConst || in.op == Op::MakeArray || in.op == Op::MakeObject || in.op == Op::MakeClosure ||
-                   in.op == Op::StrAppendSlot || in.op == Op::FormatValue || in.op == Op::LoadProperty || in.op == Op::JsGetPropStatic ||
-                   in.op == Op::JsPostinc || in.op == Op::StoreProperty) {
+                   in.op == Op::StrAppendSlot || in.op == Op::FormatValue || in.op == Op::LoadProperty || in.op == Op::StoreProperty) {
             snprintf(line, sizeof(line), " @%u", in.imm_u32);
             out += line;
         } else if (in.op == Op::Call) {

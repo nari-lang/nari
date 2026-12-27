@@ -61,9 +61,7 @@ enum class Op : uint16_t {
     IXor,
     INot,
     IShl,
-    IShr,        // bitwise
-    JsBitBinary, // imm_u32 = OP_JS_BIT_AND..OP_JS_USHR, follows JavaScript ToUint32 spec
-    JsBitNot,
+    IShr, // bitwise
 
     // float arithmetic
     FAdd,
@@ -104,9 +102,8 @@ enum class Op : uint16_t {
     DynStrictCmpNe,
 
     // generic boolean op on dynamic Values
-    Not,      // !operand using Nari truthiness -> Bool
-    JsTruthy, // JavaScript truthiness conversion -> Bool
-    IsNone,   // exact None test -> Bool
+    Not,    // !operand using Nari truthiness -> Bool
+    IsNone, // exact None test -> Bool
 
     // locals (replaced by SSA values + Phi after construction)
     LoadSlot,     // imm_int = slot index -> Value
@@ -141,14 +138,11 @@ enum class Op : uint16_t {
     IterArray,      // operand[0] iterable -> normalized array Value (for-in helper)
 
     // memory
-    LoadIndex,       // arr=operand[0], idx=operand[1] -> Value
-    StoreIndex,      // arr=operand[0], idx=operand[1], val=operand[2]
-    LoadProperty,    // obj=operand[0], imm_u32=name index -> Value
-    JsGetPropStatic, // obj=operand[0], imm_u32=literal key index -> Value
-    StoreProperty,   // obj=operand[0], val=operand[1], imm_u32=name index
-    JsSetPropStatic, // obj=operand[0], val=operand[1], imm_u32=literal key index
-    JsPostinc,       // obj=operand[0], imm_u32=literal key index -> old numeric value
-    CloseUpvalues,   // imm_u32 = first local slot to close; no operands, no result
+    LoadIndex,     // arr=operand[0], idx=operand[1] -> Value
+    StoreIndex,    // arr=operand[0], idx=operand[1], val=operand[2]
+    LoadProperty,  // obj=operand[0], imm_u32=name index -> Value
+    StoreProperty, // obj=operand[0], val=operand[1], imm_u32=name index
+    CloseUpvalues, // imm_u32 = first local slot to close; no operands, no result
 
     // calls
     Call,       // callee/args via operands + imm

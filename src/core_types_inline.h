@@ -85,8 +85,8 @@ inline uint32_t intern_field(const std::string &name) {
         return id;
     }
 
-    // Repeated long property names are common in transpiled JavaScript. Avoid
-    // hashing the whole string on a hit; equality keeps collisions exact.
+    // Repeated long property names are common. 
+    // Avoid hashing the whole string on a hit
     struct LongNameEntry {
         uint64_t key = 0;
         uint32_t len = 0;
@@ -251,7 +251,6 @@ inline Value Value::make_const_string(const std::string &val) {
     Value new_val = make_string(val);
     if (auto *str = static_cast<StringObj *>(new_val.heap_ptr())) {
         str->immutable = true;
-        str->js_getter_prefix = val == "__js_getter__";
     }
     return new_val;
 }
@@ -518,25 +517,6 @@ inline bool Value::as_bool() const {
 }
 inline bool is_truthy(const Value &v) {
     return v.as_bool();
-}
-inline bool is_js_truthy(const Value &v) {
-    if (v.is_none()) {
-        return false;
-    }
-    if (v.is_bool()) {
-        return v.get_bool();
-    }
-    if (v.is_int()) {
-        return v.get_int() != 0;
-    }
-    if (v.is_float()) {
-        double value = v.get_float();
-        return value != 0.0 && !std::isnan(value);
-    }
-    if (v.is_string()) {
-        return !v.get_string().empty();
-    }
-    return true;
 }
 inline std::string Value::to_string(bool in_container_context) const {
     if (is_int()) {

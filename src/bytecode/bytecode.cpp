@@ -49,11 +49,6 @@ VM::VM(int argc, char **argv, bool enable_jit)
         for (const auto &val : stack) {
             roots.push_back(&val);
         }
-        for (const auto &boundary : native_catch_stack) {
-            if (boundary.caught) {
-                roots.push_back(&boundary.error);
-            }
-        }
         for (const auto &[key, val] : builtins) {
             roots.push_back(&val);
         }
@@ -72,9 +67,6 @@ VM::VM(int argc, char **argv, bool enable_jit)
             if (global_cache_valid[i]) {
                 roots.push_back(&global_cache[i]);
             }
-        }
-        if (!js_undefined_value.is_none()) {
-            roots.push_back(&js_undefined_value);
         }
         // root captures, receivers, and open upvalues in all active call frames
         for (const auto &frame : frames) {

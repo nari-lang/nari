@@ -186,51 +186,6 @@ Value ScriptRuntime::builtin_panic(Value *argvals, size_t argc, const nari::Call
     return Value::none();
 }
 
-// Internal recovery boundary for transpilers and compatibility runtimes.
-// Normal panic() calls remain fatal unless they occur inside this callback.
-Value ScriptRuntime::builtin_nari_catch(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc != 1 || !argvals[0].is_function()) {
-        return runtime_fatal("__nari_catch expects a single function argument", call);
-    }
-
-    if (external_catch_function_value) {
-        return external_catch_function_value(argvals[0]);
-    }
-
-    Value result = call_function_value(argvals[0], {});
-    if (Runtime::g_runtime_error_occurred.load()) {
-        // Fatal panics stay uncatchable: propagate as none, the VM converts
-        // the latched flag into has_error at the builtin boundary.
-        return Value::none();
-    }
-    if (pending_throw_flag) {
-        Value error = take_pending_throw();
-        return make_err(error);
-    }
-    return make_ok(result);
-}
-
-// Invoke a function value with an explicit `this` receiver plus an argument array.
-// Exposed for transpiled JS: its dynamic method-dispatch shims need to bind a
-// receiver *without* writing a scratch property onto the receiver object.
-Value ScriptRuntime::builtin_nari_invoke_with_this(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc < 2 || !argvals[0].is_function()) {
-        return runtime_fatal("__nari_invoke_with_this expects (function, receiver, args_array)", call);
-    }
-    Value fn = argvals[0];
-    Value receiver = argvals[1];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&receiver);
-    if (argc < 3 || !argvals[2].is_array()) {
-        return call_function_value(fn, nullptr, 0, &receiver);
-    }
-    Value args_val = argvals[2];
-    temp_root.add(&args_val);
-    const auto &args = args_val.get_array();
-    return call_function_value(fn, args.data(), args.size(), &receiver);
-}
-
 Value ScriptRuntime::builtin_setTimeout(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc >= 2) {
         Value callback_val = argvals[0];

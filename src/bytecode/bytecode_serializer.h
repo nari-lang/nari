@@ -71,7 +71,8 @@ Class table (present when header flags bit 0 is set):
 static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
 // v17: per-function trace names added.
 // v18: per-function enum identity + origin added to metadata.
-static constexpr uint16_t FORMAT_VERSION = 18;
+// v19: removed legacy transpiler metadata and opcodes.
+static constexpr uint16_t FORMAT_VERSION = 19;
 
 class BytecodeSerializer {
   public:
@@ -129,8 +130,6 @@ class BytecodeSerializer {
             write_u16(buf, func.capture_count);
             write_i8(buf, func.rest_param_index);
             write_u8(buf, func.is_lambda ? 1 : 0);
-            write_u8(buf, func.js_undefined_params ? 1 : 0);
-            write_u8(buf, 1); // reserved (formerly strict_mode)
 
             // var_names
             write_varuint(buf, func.var_names.size());
@@ -327,8 +326,6 @@ class BytecodeSerializer {
             func.capture_count = d.u16();
             func.rest_param_index = d.i8();
             func.is_lambda = d.u8() != 0;
-            func.js_undefined_params = d.u8() != 0;
-            (void)d.u8(); // reserved (formerly strict_mode)
             if (!d.ok) {
                 return malformed();
             }

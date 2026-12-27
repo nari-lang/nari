@@ -61,7 +61,6 @@ inline const int64_t ObjFieldsStartOff = ObjFieldsOff + offsetof(Array, storage_
 inline const int64_t ObjFieldsFinishOff = ObjFieldsOff + offsetof(Array, storage_end);
 inline const int64_t ObjLazyFieldMaskOff = NARI_JIT_ABI_OFF(ObjectObj, lazy_field_mask);
 inline const int64_t FDInlineKindOff = NARI_JIT_ABI_OFF(FunctionData, jit_inline_kind);
-inline const int64_t FDNativeKindOff = NARI_JIT_ABI_OFF(FunctionData, jit_native_kind);
 inline const int64_t FDCapturesRawOff = NARI_JIT_ABI_OFF(FunctionData, jit_captures_raw);
 inline const int64_t FDCapture0RawOff = NARI_JIT_ABI_OFF(FunctionData, jit_capture0_raw);
 inline const int64_t FDCapture1RawOff = NARI_JIT_ABI_OFF(FunctionData, jit_capture1_raw);
@@ -97,10 +96,10 @@ inline const int64_t FrameInlineUpvalueOff = NARI_JIT_ABI_OFF(bytecode::CallFram
 inline const int64_t FrameOpenUpvalOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, open_upvalues);
 inline const int64_t FrameSingleCaptureCacheOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, single_capture_cache);
 
-inline const int64_t VMJsGetPropStaticICStartOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, js_get_prop_static_ic) + offsetof(bytecode::JsGetPropStaticICArray, storage_begin);
-inline const int64_t VMJsGetPropStaticICFinishOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, js_get_prop_static_ic) + offsetof(bytecode::JsGetPropStaticICArray, storage_end);
+inline const int64_t VMPropStaticICStartOff =
+    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_begin);
+inline const int64_t VMPropStaticICFinishOff =
+    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_end);
 
 inline const int64_t VMTraceItersOff = NARI_JIT_ABI_OFF(bytecode::VM, trace_last_iters);
 inline const int64_t ObjFrozenOff = NARI_JIT_ABI_OFF(ObjectObj, frozen);

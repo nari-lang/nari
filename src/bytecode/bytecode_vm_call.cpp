@@ -75,15 +75,13 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
         const size_t locals_needed = fast_func->var_names.size();
         if (NARI_LIKELY(saved_stack_end + locals_needed <= stack.storage_capacity)) {
             Value *dst = saved_stack_end;
-            const size_t param_count = fast_func->param_count;
             const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
             for (size_t i = 0; i < arg_fill; i++) {
                 dst[i] = args[i];
             }
             if (arg_fill < locals_needed) {
-                const Value missing_arg = fast_func->js_undefined_params ? js_undefined_value : Value::none();
                 for (size_t i = arg_fill; i < locals_needed; i++) {
-                    dst[i] = i < param_count ? missing_arg : Value::none();
+                    dst[i] = Value::none();
                 }
             }
             stack.storage_end = dst + locals_needed;
@@ -148,15 +146,13 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
         const size_t locals_needed = fast_func->var_names.size();
         if (NARI_LIKELY(saved_stack_size + locals_needed <= stack.capacity())) {
             Value *dst = stack.storage_end;
-            const size_t param_count = fast_func->param_count;
             const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
             for (size_t i = 0; i < arg_fill; i++) {
                 dst[i] = args[i];
             }
             if (arg_fill < locals_needed) {
-                const Value missing_arg = fast_func->js_undefined_params ? js_undefined_value : Value::none();
                 for (size_t i = arg_fill; i < locals_needed; i++) {
-                    dst[i] = i < param_count ? missing_arg : Value::none();
+                    dst[i] = Value::none();
                 }
             }
             stack.storage_end = dst + locals_needed;
@@ -202,86 +198,6 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
     }
 
     return result;
-}
-
-bool VM::capture_native_throw(Value error) {
-    if (native_catch_stack.empty()) {
-        return false;
-    }
-    NativeCatchBoundary &boundary = native_catch_stack.back();
-    boundary.caught = true;
-    boundary.error = std::move(error);
-    return true;
-}
-
-Value VM::call_function_value_catching(const Value &func_val, const Value *args, size_t argc, const Value *receiver) {
-    const size_t saved_frame_depth = frames.size();
-    const size_t saved_stack_size = stack.size();
-    const size_t saved_try_depth = try_stack.size();
-    const uint32_t saved_jit_call_depth = jit_call_depth;
-    auto *saved_jit_captures_raw = jit_captures_raw;
-    std::jmp_buf *saved_overflow_jmp = overflow_jmp;
-    // A longjmp out of the callee (e.g. OP_THROW to this __nari_catch
-    // boundary) skips TempRootScope/GcTempRoot destructors in the unwound
-    // frames; restore the heights saved here so no dangling stack
-    // addresses stay in the GC root vectors.
-    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
-
-    native_catch_stack.emplace_back();
-    std::jmp_buf catch_jmp;
-    overflow_jmp = &catch_jmp;
-    const int jump_value = setjmp(catch_jmp);
-
-    Value result = Value::none();
-    if (jump_value == 0) {
-        result = call_function_value_span(func_val, args, argc, receiver);
-    }
-
-    overflow_jmp = saved_overflow_jmp;
-    restore_gc_roots(saved_gc_roots);
-    jit_call_depth = saved_jit_call_depth;
-    set_jit_captures_raw(saved_jit_captures_raw);
-    while (frames.size() > saved_frame_depth) {
-        frames.pop_back();
-    }
-    if (stack.size() >= saved_stack_size) {
-        stack.resize(saved_stack_size);
-    }
-    if (try_stack.size() > saved_try_depth) {
-        try_stack.resize(saved_try_depth);
-    }
-
-    if (jump_value != 0 && jump_value != 4) {
-        native_catch_stack.pop_back();
-        if (saved_overflow_jmp) {
-            std::longjmp(*saved_overflow_jmp, jump_value);
-        }
-        has_error = true;
-        return Value::none();
-    }
-
-    if (NARI_UNLIKELY(jit_bail && !native_catch_stack.back().caught && !has_error)) {
-        native_catch_stack.pop_back();
-        return Value::none();
-    }
-
-    NativeCatchBoundary boundary = std::move(native_catch_stack.back());
-    native_catch_stack.pop_back();
-    // Fatal runtime errors (latched flag / has_error, no script throw captured) must not be reported as Ok(null)
-    if (!boundary.caught && (has_error || Runtime::g_runtime_error_occurred.load())) {
-        has_error = true;
-        return Value::none();
-    }
-    has_error = false;
-    if (boundary.caught) {
-        jit_bail = false; // consumed by this boundary
-        ScriptRuntime::GcTempRoot root(*runtime);
-        root.add(&boundary.error);
-        return runtime->make_err(boundary.error);
-    }
-    ScriptRuntime::GcTempRoot root(*runtime);
-    root.add(&result);
-    return runtime->make_ok(result);
 }
 
 bool VM::dispatch_throw(Value error) {
@@ -424,41 +340,9 @@ void VM::register_chunk_functions(size_t from) {
             fd.jit_meta = &fmeta;
             fd.jit_param_count = static_cast<uint8_t>(fmeta.param_count);
             fd.jit_rest_param_index = static_cast<int8_t>(fmeta.rest_param_index);
-            fd.jit_js_undefined_params = fmeta.js_undefined_params;
 
             fd.jit_inline_kind = fmeta.jit_inline_kind;
             fd.jit_inline_imm = fmeta.jit_inline_imm;
-            if (name == "__js_lt") {
-                fd.jit_native_kind = 2;
-            } else if (name == "__js_gt") {
-                fd.jit_native_kind = 3;
-            } else if (name == "__js_le") {
-                fd.jit_native_kind = 4;
-            } else if (name == "__js_ge") {
-                fd.jit_native_kind = 5;
-            } else if (name == "__js_get_prop") {
-                fd.jit_native_kind = 6;
-            } else if (name == "__js_set_prop") {
-                fd.jit_native_kind = 7;
-            } else if (name == "__js_set_prop_static") {
-                fd.jit_native_kind = 8;
-            } else if (name == "__js_length") {
-                fd.jit_native_kind = 9;
-            } else if (name == "__js_str_char_code_at") {
-                fd.jit_native_kind = 10;
-            } else if (name == "__js_invoke") {
-                fd.jit_native_kind = 11;
-            } else if (name == "__js_loose_eq") {
-                fd.jit_native_kind = 12;
-            } else if (name == "__js_postinc") {
-                fd.jit_native_kind = 13;
-            } else if (name == "__js_str_code_point_at") {
-                fd.jit_native_kind = 15;
-            } else if (name == "__js_add") {
-                fd.jit_native_kind = 16;
-            } else if (name == "__js_to_string") {
-                fd.jit_native_kind = 14;
-            }
 
             if (starts_with(name, export_prefix)) {
                 size_t i = export_prefix_len;

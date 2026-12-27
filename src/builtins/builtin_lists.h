@@ -55,15 +55,12 @@
     X("__write_stdout", builtin_write_stdout)                                                                                                                  \
     X("__write_stderr", builtin_write_stderr)                                                                                                                  \
     X("panic", builtin_panic)                                                                                                                                  \
-    X("__nari_catch", builtin_nari_catch)                                                                                                                      \
-    X("__nari_invoke_with_this", builtin_nari_invoke_with_this)                                                                                                \
     X("set_timeout", builtin_setTimeout)                                                                                                                       \
     X("set_interval", builtin_setInterval)                                                                                                                     \
     X("clear_interval", builtin_clearInterval)                                                                                                                 \
     BUILTIN_READLINE_LIST(X)                                                                                                                                   \
     X("__shutdown_requested", builtin_shutdown_requested)                                                                                                      \
     X("typeof", builtin_typeof)                                                                                                                                \
-    X("__js_to_number", builtin_js_toNumber)                                                                                                                   \
     X("keys", builtin_keys)                                                                                                                                    \
     X("to_number", builtin_toNumber)                                                                                                                           \
     X("to_string", builtin_toString)                                                                                                                           \

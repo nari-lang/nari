@@ -46,34 +46,11 @@ uint32_t VM::field_id_for_name(uint16_t name_idx) {
     return field_id;
 }
 
-uint32_t VM::getter_field_id_for_name(uint16_t name_idx) {
-    if (NARI_UNLIKELY(name_idx >= getter_property_field_ids.size())) {
-        getter_property_field_ids.resize(chunk->strings.size(), UINT32_MAX);
-    }
-    uint32_t &field_id = getter_property_field_ids[name_idx];
-    if (field_id == UINT32_MAX) {
-        field_id = intern_field("__js_getter__" + chunk->strings[name_idx]);
-    }
-    return field_id;
-}
-
-uint32_t VM::setter_field_id_for_name(uint16_t name_idx) {
-    if (NARI_UNLIKELY(name_idx >= setter_property_field_ids.size())) {
-        setter_property_field_ids.resize(chunk->strings.size(), UINT32_MAX);
-    }
-    uint32_t &field_id = setter_property_field_ids[name_idx];
-    if (field_id == UINT32_MAX) {
-        field_id = intern_field("__js_setter__" + chunk->strings[name_idx]);
-    }
-    return field_id;
-}
-
 Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
     auto &ic = prop_ic[(static_cast<unsigned>(name_idx)) & PROP_IC_MASK];
     if (!oobj->dict_mode && ic.shape == oobj->shape && ic.name_idx == name_idx && ic.slot < oobj->fields.size()) {
-        if (name_idx < js_get_prop_static_ic.size() && js_get_prop_static_ic[name_idx].shape != oobj->shape &&
-            oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
-            auto &sic = js_get_prop_static_ic[name_idx];
+        if (name_idx < prop_static_ic.size() && prop_static_ic[name_idx].shape != oobj->shape) {
+            auto &sic = prop_static_ic[name_idx];
             sic.shape2 = sic.shape;
             sic.slot2 = sic.slot;
             sic.lazy_mask2 = sic.lazy_mask;
@@ -89,8 +66,8 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
             ic.shape = oobj->shape;
             ic.name_idx = name_idx;
             ic.slot = sit;
-            if (name_idx < js_get_prop_static_ic.size() && oobj->shape->slot_of(getter_field_id_for_name(name_idx)) == ObjectShape::NoSlot) {
-                auto &sic = js_get_prop_static_ic[name_idx];
+            if (name_idx < prop_static_ic.size()) {
+                auto &sic = prop_static_ic[name_idx];
                 if (sic.shape != oobj->shape) {
                     sic.shape2 = sic.shape;
                     sic.slot2 = sic.slot;
@@ -256,7 +233,6 @@ VM::~VM() {
     try_stack.clear();
     global_cache.clear();
     global_cache_valid.clear();
-    js_undefined_value = Value::none();
     // The chunk (caller-owned) and Parser static fields outlive this VM,
     // so their Values must survive the final sweep.
     std::vector<const Value *> persistent_roots;
@@ -289,21 +265,6 @@ void VM::set_global(const std::string &name, const Value &val) {
             }
         }
     }
-    if (name == "__js_undefined") {
-        js_undefined_value = val;
-    }
-}
-
-const Value &VM::js_this_cell() {
-    if (NARI_LIKELY(js_this_cell_cached != nullptr)) {
-        return *js_this_cell_cached;
-    }
-    auto it = globals.find("__js_this_cell");
-    if (it == globals.end()) {
-        return get_global("__js_this_cell");
-    }
-    js_this_cell_cached = &it->second;
-    return *js_this_cell_cached;
 }
 
 const Value &VM::get_global(const std::string &name) {
@@ -342,12 +303,10 @@ void VM::rebuild_global_cache() {
     const size_t n = chunk->strings.size();
     global_cache.assign(n, Value{});
     global_cache_valid.assign(n, 0);
-    js_get_prop_static_ic.assign(n, JsGetPropStaticIC{});
+    prop_static_ic.assign(n, PropStaticIC{});
     method_ic_fn.assign(n, nullptr);
     method_ic_state.assign(n, 0);
     property_field_ids.assign(n, UINT32_MAX);
-    getter_property_field_ids.assign(n, UINT32_MAX);
-    setter_property_field_ids.assign(n, UINT32_MAX);
     method_field_ids.assign(n, UINT32_MAX);
     method_ic_shapes.assign(n, nullptr);
     method_ic_slots.assign(n, UINT32_MAX);
@@ -634,7 +593,7 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
     if (instance->layout && method_name_idx < class_method_ic.size() && instance->layout->index.find(method_name) == instance->layout->index.end()) {
         FunctionMeta *meta = &chunk->functions[out_func_idx];
         const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 &&
-                             !meta->js_undefined_params && meta->var_names.size() <= 8;
+                             meta->var_names.size() <= 8;
         ClassMethodIC &ic = class_method_ic[method_name_idx];
         if (ic.layout0 == nullptr || ic.layout0 == instance->layout) {
             ic.layout0 = instance->layout;
@@ -730,17 +689,6 @@ bool VM::push_builtin_result(Value result) {
     }
     if (runtime->has_pending_throw()) {
         Value err = runtime->take_pending_throw();
-        if (capture_native_throw(err)) {
-            // Bail by return across JIT frames (longjmp crashes there).
-            if (jit_call_depth > 0) {
-                jit_bail = true;
-                return false;
-            }
-            if (overflow_jmp) {
-                std::longjmp(*overflow_jmp, 4);
-            }
-            return false;
-        }
         return dispatch_throw(err);
     }
     VM::push(std::move(result));
@@ -799,7 +747,7 @@ VM::JitMethodEntry VM::resolve_jit_method(uint32_t func_idx, const CapturesList 
 }
 
 bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_captures) {
-    if (!compiled || ::ffi_reentry_depth() != 0) {
+    if (!compiled || ffi_reentry_depth() != 0) {
         return false;
     }
     auto *prev_captures = jit_captures_raw;
@@ -833,16 +781,15 @@ void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t ar
 
     size_t locals_needed = func->var_names.size();
     const size_t param_count = func->param_count;
-    const Value missing_arg = func->js_undefined_params ? js_undefined_value : Value::none();
+    const Value missing_arg = Value::none();
 
-    // slot_base: new frame's locals start right after the current stack top.
-    // func_val is at args_base-1; args were args_base..args_base+argc-1
+    // new frame's locals start right after the current stack top.
+    // func_val is at args_base-1. Args were args_base ... args_base + argc - 1
     size_t slot_base = args_base - 1;
     Value closure_root = stack[slot_base];
 
     if (func->rest_param_index >= 0) {
-        // Rest packing still needs the original arguments after the caller's
-        // stack is trimmed, so preserve them outside stack storage.
+        // Rest packing still needs the original arguments after the caller's stack is trimmed
         Value arg_buf[16];
         std::vector<Value> arg_vec;
         const Value *args_ptr;
@@ -934,7 +881,7 @@ void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t ar
     size_t slot_base = stack.size();
     size_t locals_needed = func->var_names.size();
     const size_t param_count = func->param_count;
-    const Value missing_arg = func->js_undefined_params ? js_undefined_value : Value::none();
+    const Value missing_arg = Value::none();
 
     if (NARI_UNLIKELY(func->rest_param_index >= 0)) {
         // pack extra args into the rest array (same as call_user_function)

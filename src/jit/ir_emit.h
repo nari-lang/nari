@@ -31,7 +31,7 @@ struct DirectCallee {
 // NARI_DCS_CENSUS=1: per-emitted-site tally of why a Call could not become a
 // guarded direct call. Static (site) counts, not dynamic frequency.
 struct DcsCensus {
-    uint64_t sites = 0, argc_gt4 = 0, callee_op[64] = {}, cap_not_ok = 0, cap_oob = 0, not_fn = 0, no_meta = 0, native = 0, rest_or_cap0 = 0, arity = 0,
+    uint64_t sites = 0, argc_gt4 = 0, callee_op[64] = {}, cap_not_ok = 0, cap_oob = 0, not_fn = 0, no_meta = 0, rest_or_cap0 = 0, arity = 0,
              fill_gt8 = 0, ok = 0;
     ~DcsCensus() {
         if (sites == 0) {
@@ -49,7 +49,6 @@ struct DcsCensus {
         p("capture idx out of range", cap_oob);
         p("callee value not a function", not_fn);
         p("no jit_meta", no_meta);
-        p("native_kind", native);
         p("rest param / Capture0", rest_or_cap0);
         p("arity mismatch", arity);
         p("locals-argc > 8", fill_gt8);

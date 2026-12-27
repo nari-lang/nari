@@ -88,7 +88,6 @@ namespace bytecode {
     X(GET_INDEX, 0, false)                                                                                                                                     \
     X(SET_INDEX, 0, false)                                                                                                                                     \
     X(GET_PROPERTY, 2, false)                                                                                                                                  \
-    X(JS_GET_PROP_STATIC, 2, false)                                                                                                                            \
     X(SET_PROPERTY, 2, false)                                                                                                                                  \
     X(MAKE_ITERATOR, 0, false)                                                                                                                                 \
     X(ITER_NEXT, 0, false)                                                                                                                                     \
@@ -107,20 +106,8 @@ namespace bytecode {
     X(CHECK_TYPE, 3, false)                                                                                                                                    \
     X(FORMAT_VALUE, 2, false)                                                                                                                                  \
     X(ITER_ARRAY, 0, false)                                                                                                                                    \
-    X(JS_TRUTHY, 0, false)                                                                                                                                     \
-    X(JS_BIT_AND, 0, false)                                                                                                                                    \
-    X(JS_BIT_OR, 0, false)                                                                                                                                     \
-    X(JS_BIT_XOR, 0, false)                                                                                                                                    \
-    X(JS_BIT_NOT, 0, false)                                                                                                                                    \
-    X(JS_SHL, 0, false)                                                                                                                                        \
-    X(JS_SHR, 0, false)                                                                                                                                        \
-    X(JS_USHR, 0, false)                                                                                                                                       \
     X(STRICT_EQ, 0, false)                                                                                                                                     \
     X(STRICT_NE, 0, false)                                                                                                                                     \
-    /* appended last on purpose: opcode numbers are serialized into .naric files, */                                                                           \
-    /* so new opcodes go at the end or every existing compiled artifact breaks.   */                                                                           \
-    X(JS_SET_PROP_STATIC, 2, false)                                                                                                                            \
-    X(JS_POSTINC, 2, false)                                                                                                                                    \
     X(CLOSE_UPVALUES, 2, false)                                                                                                                                \
     /* Marker for a source module whose statements are folded into <main>. */                                                                                  \
     X(MODULE_ENTRY, 2, false)                                                                                                                                  \
@@ -289,14 +276,13 @@ struct FunctionMeta {
     uint16_t capture_count;  // number of captured variables (for closures)
     int8_t rest_param_index; // index of rest param (-1 if none)
     bool is_lambda;
-    bool js_undefined_params; // omitted parameters use the global JavaScript undefined singleton
-    int8_t return_vt;         // JIT vt of return value: 0=unknown, 1=int, 2=float
+    int8_t return_vt; // JIT vt of return value: 0=unknown, 1=int, 2=float
     JitInlineKind jit_inline_kind = JitInlineKind::None;
     int64_t jit_inline_imm = 0;
     mutable void (*jit_entry)(VM *) = nullptr;
     mutable LeafMethodFn leaf_method = nullptr;
 
-    FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), return_vt(0) {
+    FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), return_vt(0) {
     }
 
     // Module ranges inside merged <main>, built lazily by source_file_for_pc.
@@ -718,7 +704,7 @@ struct CallFrame {
 using FrameArray = OwnedArray<CallFrame>;
 static_assert(std::is_standard_layout<FrameArray>::value, "FrameArray layout is part of the JIT ABI");
 
-struct JsGetPropStaticIC {
+struct PropStaticIC {
     const ObjectShape *shape = nullptr;
     uint32_t slot = 0;
     uint64_t lazy_mask = 0;
@@ -726,9 +712,9 @@ struct JsGetPropStaticIC {
     uint32_t slot2 = 0;
     uint64_t lazy_mask2 = 0;
 };
-using JsGetPropStaticICArray = OwnedArray<JsGetPropStaticIC>;
-static_assert(std::is_standard_layout<JsGetPropStaticIC>::value, "JsGetPropStaticIC layout is part of the JIT ABI");
-static_assert(std::is_standard_layout<JsGetPropStaticICArray>::value, "JsGetPropStaticICArray layout is part of the JIT ABI");
+using PropStaticICArray = OwnedArray<PropStaticIC>;
+static_assert(std::is_standard_layout<PropStaticIC>::value, "PropStaticIC layout is part of the JIT ABI");
+static_assert(std::is_standard_layout<PropStaticICArray>::value, "PropStaticICArray layout is part of the JIT ABI");
 
 class VM {
 #ifndef DISABLE_JIT
@@ -784,8 +770,6 @@ class VM {
     // Cached object-property read for the method-JIT LoadProperty helper.
     Value jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx);
     uint32_t field_id_for_name(uint16_t name_idx);
-    uint32_t getter_field_id_for_name(uint16_t name_idx);
-    uint32_t setter_field_id_for_name(uint16_t name_idx);
     void process_completed_io_for_jit();
     void run_event_loop();
     void ensure_static_fields_inited_for_jit(const std::string &class_name, const nari::ClassDecl *class_decl);
@@ -803,13 +787,7 @@ class VM {
   public:
     Array global_cache;
     ByteArray global_cache_valid;
-    Value js_undefined_value;
-    // Cached `globals` entry for jsrt's __js_this_cell.
-    const Value *js_this_cell_cached = nullptr;
-    const Value &js_this_cell();
-    JsGetPropStaticICArray js_get_prop_static_ic;
-    std::vector<uint32_t> getter_property_field_ids;
-    std::vector<uint32_t> setter_property_field_ids;
+    PropStaticICArray prop_static_ic;
 
   private:
     void rebuild_global_cache();
@@ -1003,12 +981,6 @@ class VM {
     Value entry_result;
     bool entry_result_set = false;
 
-    struct NativeCatchBoundary {
-        bool caught = false;
-        Value error;
-    };
-    std::vector<NativeCatchBoundary> native_catch_stack;
-
     // setjmp target for fatal runtime recovery
     std::jmp_buf *overflow_jmp = nullptr;
 
@@ -1033,9 +1005,6 @@ class VM {
 
     // dispatch a throw to the nearest try/catch handler (returns false if uncaught)
     bool dispatch_throw(Value error);
-    // Capture a pending script panic at the innermost __nari_catch boundary.
-    bool capture_native_throw(Value error);
-    Value call_function_value_catching(const Value &func_val, const Value *args = nullptr, size_t argc = 0, const Value *receiver = nullptr);
     // report an uncatchable runtime panic and terminate execution.
     void runtime_panic(Value error);
 
@@ -1192,12 +1161,6 @@ inline const nari::ClassMethod *bc_find_method(const nari::ClassDecl *class_decl
 }
 
 // Shared VM op bodies. These live here, not in jit_helpers.h, because the interpreter needs them in EVERY build config
-
-// Defined in bytecode_jit_stubs.cpp (not jit_helpers.cpp -- the interpreter
-// runs these opcodes in every build config, including -Ddisable_jit=true).
-void jit_js_get_prop_static(VM *vm, uint32_t name_idx);
-void jit_js_set_prop_static(VM *vm, uint32_t name_idx);
-void jit_js_postinc(VM *vm, uint32_t name_idx);
 
 // Shared arithmetic op bodies.
 // These are the single definition used by both the bytecode interpreter and JIT-emitted code

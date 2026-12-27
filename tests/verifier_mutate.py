@@ -87,10 +87,10 @@ def first_code_offset(buf):
     n_vfields, pos = read_varuint(buf, pos)  # variant struct fields (v18)
     for _ in range(n_vfields):
         pos = skip_string(buf, pos)
-    # param_count(u8), capture_count(u16), rest_param_idx(i8), is_lambda(u8),
-    # js_undefined_params(u8), strict_mode(u8) -- keep in sync with
-    # BytecodeSerializer::serialize in src/bytecode/bytecode_serializer.h
-    pos += 7
+    # param_count(u8), capture_count(u16), rest_param_idx(i8), is_lambda(u8)
+    # -- keep in sync with BytecodeSerializer::serialize in
+    # src/bytecode/bytecode_serializer.h
+    pos += 5
     n_vars, pos = read_varuint(buf, pos)
     for _ in range(n_vars):
         pos = skip_string(buf, pos)

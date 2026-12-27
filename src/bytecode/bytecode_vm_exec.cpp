@@ -578,32 +578,6 @@ static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val,
     return true;
 }
 
-#ifdef NARI_EXTENDED_JSRT
-static inline int64_t js_signed32(uint32_t value) noexcept {
-    return value >= 0x80000000U ? static_cast<int64_t>(value) - 0x100000000LL : static_cast<int64_t>(value);
-}
-
-static bool js_to_uint32(VM &vm, const Value &value, uint32_t &result) {
-    ScriptRuntime::BuiltinFn to_number = vm.runtime->lookup_builtin_member("__js_to_number");
-    Value value_copy = value;
-    Value number = vm.call_builtin_member(to_number, &value_copy, 1);
-    if (vm.has_error) {
-        return false;
-    }
-    const double numeric = number.as_number();
-    if (numeric == 0.0 || !std::isfinite(numeric)) {
-        result = 0;
-        return true;
-    }
-    double reduced = std::fmod(std::trunc(numeric), 4294967296.0);
-    if (reduced < 0.0) {
-        reduced += 4294967296.0;
-    }
-    result = static_cast<uint32_t>(reduced);
-    return true;
-}
-#endif
-
 ;
 
 } // namespace
@@ -1043,54 +1017,6 @@ bool VM::execute_instruction() {
                 break;
             }
 
-            case OpCode::OP_JS_TRUTHY: {
-                bool r = is_js_truthy(peek(0));
-                peek(0).set_bool(r);
-                break;
-            }
-
-#ifdef NARI_EXTENDED_JSRT
-            case OpCode::OP_JS_BIT_NOT: {
-                uint32_t value;
-                if (!js_to_uint32(*this, peek(0), value)) {
-                    return false;
-                }
-                peek(0).set_int(js_signed32(~value));
-                break;
-            }
-
-            case OpCode::OP_JS_BIT_AND:
-            case OpCode::OP_JS_BIT_OR:
-            case OpCode::OP_JS_BIT_XOR:
-            case OpCode::OP_JS_SHL:
-            case OpCode::OP_JS_SHR:
-            case OpCode::OP_JS_USHR: {
-                uint32_t left;
-                uint32_t right;
-                if (!js_to_uint32(*this, peek(1), left) || !js_to_uint32(*this, peek(0), right)) {
-                    return false;
-                }
-                stack.pop_back();
-                Value &result = peek(0);
-                if (op == OpCode::OP_JS_BIT_AND) {
-                    result.set_int(js_signed32(left & right));
-                } else if (op == OpCode::OP_JS_BIT_OR) {
-                    result.set_int(js_signed32(left | right));
-                } else if (op == OpCode::OP_JS_BIT_XOR) {
-                    result.set_int(js_signed32(left ^ right));
-                } else if (op == OpCode::OP_JS_SHL) {
-                    result.set_int(js_signed32(left << (right & 31U)));
-                } else if (op == OpCode::OP_JS_USHR) {
-                    result.set_int(static_cast<int64_t>(left >> (right & 31U)));
-                } else {
-                    const uint32_t shift = right & 31U;
-                    const uint32_t shifted = (left & 0x80000000U) && shift ? ~(~left >> shift) : left >> shift;
-                    result.set_int(js_signed32(shifted));
-                }
-                break;
-            }
-#endif
-
             case OpCode::OP_EQ: {
                 Value &b = peek(0);
                 Value &a = peek(1);
@@ -1339,10 +1265,9 @@ bool VM::execute_instruction() {
                 for (int i = 0; i < argc && static_cast<size_t>(i) < param_count; i++) {
                     stack[slot_base + i] = std::move(new_args[i]);
                 }
-                // reset any params not passed to none (or js_undefined when js_undefined_params)
-                const Value omitted_param = func->js_undefined_params ? js_undefined_value : Value::none();
+                // reset any params not passed to none
                 for (size_t i = argc; i < param_count; i++) {
-                    stack[slot_base + i] = omitted_param;
+                    stack[slot_base + i] = Value::none();
                 }
                 // reset non-parameter locals to none
                 for (size_t i = param_count; i < locals_needed; i++) {
@@ -1439,7 +1364,6 @@ bool VM::execute_instruction() {
                     const FunctionMeta &m_ = chunk->functions[func_idx];
                     closure.get_function().jit_param_count = static_cast<uint8_t>(m_.param_count);
                     closure.get_function().jit_rest_param_index = static_cast<int8_t>(m_.rest_param_index);
-                    closure.get_function().jit_js_undefined_params = m_.js_undefined_params;
                 }
                 closure.get_function().jit_inline_kind = func->jit_inline_kind;
                 closure.get_function().jit_inline_imm = func->jit_inline_imm;
@@ -2013,24 +1937,6 @@ bool VM::execute_instruction() {
                 break;
             }
 
-            case OpCode::OP_JS_GET_PROP_STATIC: {
-                uint16_t name_idx = read_short();
-                jit_js_get_prop_static(this, name_idx);
-                break;
-            }
-
-            case OpCode::OP_JS_SET_PROP_STATIC: {
-                uint16_t name_idx = read_short();
-                jit_js_set_prop_static(this, name_idx);
-                break;
-            }
-
-            case OpCode::OP_JS_POSTINC: {
-                uint16_t name_idx = read_short();
-                jit_js_postinc(this, name_idx);
-                break;
-            }
-
             case OpCode::OP_CLOSE_UPVALUES: {
                 uint16_t first_slot = read_short();
                 current_frame().close_upvalues_from(first_slot);
@@ -2262,18 +2168,6 @@ bool VM::execute_instruction() {
 
             case OpCode::OP_THROW: {
                 Value error = pop();
-                if (capture_native_throw(error)) {
-                    error = Value::none();
-                    // Bail by return when JIT frames are in between, longjmp here crashes.
-                    if (jit_call_depth > 0) {
-                        jit_bail = true;
-                        return false;
-                    }
-                    if (overflow_jmp) {
-                        std::longjmp(*overflow_jmp, 4);
-                    }
-                    return false;
-                }
                 const size_t throwing_depth = frames.size();
                 bool caught = dispatch_throw(error);
                 error = Value::none();
@@ -2703,7 +2597,6 @@ bool VM::run(Chunk *compiled_chunk) {
     runtime->external_call_function_value_span = [&](const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
         return call_function_value_span(func_val, args, argc, receiver);
     };
-    runtime->external_catch_function_value = [&](const Value &func_val) -> Value { return call_function_value_catching(func_val); };
     runtime->external_global_lookup = [&](const std::string &name) -> Value { return get_global(name); };
 #ifndef NARI_BYTECODE_ONLY
     runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value { return eval_compile_run(funcs, entry_name); };

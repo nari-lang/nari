@@ -1,2 +1,2 @@
-range(0, 1, __js_to_number("Infinity"));
+range(0, 1, 1e400);
 panic("execution continued after infinite range step");

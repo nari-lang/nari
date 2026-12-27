@@ -98,7 +98,6 @@ void GarbageCollector::mark_value(const Value &root) {
         HeapHeader *p = v.heap_ptr();
         switch (p->type_tag) {
             case ValueTag::String:
-                push(static_cast<StringObj *>(p)->getter_key_cache);
                 break;
             case ValueTag::Array:
                 for (const auto &elem : static_cast<ArrayObj *>(p)->v) {
@@ -268,12 +267,10 @@ size_t GarbageCollector::sweep() {
             case ValueTag::String: {
                 auto *sobj = static_cast<StringObj *>(g);
                 if (NARI_LIKELY(memory_limit == 0 && recycled_strings.size() < 32768 && sobj->s.capacity() <= 256)) {
-                    sobj->getter_key_cache = Value::none();
                     if (NARI_UNLIKELY(sobj->field_id != UINT32_MAX || sobj->cached_shape != nullptr)) {
                         sobj->invalidate_field_cache();
                     }
                     sobj->immutable = false;
-                    sobj->js_getter_prefix = false;
                     sobj->gc_marked = false;
                     sobj->gc_tracked = false;
                     recycled_strings.push_back(sobj);

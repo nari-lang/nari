@@ -815,18 +815,12 @@ struct StringObj : HeapHeader, PooledHeapObject<StringObj> {
     std::string s;
     const char *cached_data = nullptr;
     size_t cached_len = 0;
-    mutable Value getter_key_cache;
     mutable uint32_t field_id = UINT32_MAX;
-    mutable uint32_t getter_field_id = UINT32_MAX;
-    mutable uint32_t setter_field_id = UINT32_MAX;
     mutable const ObjectShape *cached_shape = nullptr;
     mutable uint32_t cached_slot = 0;
     bool immutable = false;
-    bool js_getter_prefix = false;
     NARI_ALWAYS_INLINE void invalidate_field_cache() const noexcept {
         field_id = UINT32_MAX;
-        getter_field_id = UINT32_MAX;
-        setter_field_id = UINT32_MAX;
         cached_shape = nullptr;
         cached_slot = 0;
     }
@@ -1070,12 +1064,10 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     Value *jit_capture0_raw = nullptr;
     Value *jit_capture1_raw = nullptr;
     Value *jit_capture2_raw = nullptr;
-    int32_t jit_native_kind = 0;
     JitInlineKind jit_inline_kind = JitInlineKind::None;
     // mirrored FunctionMeta scalars (see #17): only valid when jit_meta != nullptr.
     uint8_t jit_param_count = 0;
     int8_t jit_rest_param_index = -1;
-    bool jit_js_undefined_params = false;
     // 1-based index into ScriptRuntime::jit_builtin_table(); 0 == not a builtin.
     uint16_t jit_builtin_id = 0;
     // Enum variant ctor: 1-based variant descriptor id, 0 = not a variant ctor.
@@ -1085,8 +1077,7 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     // cold
     std::string name;
     CapturesList captures;
-    // JS-style callable objects need fields of their own. Keep the
-    // table lazy so ordinary Nari functions retain their compact hot path.
+    // Callable values may carry fields of their own. 
     std::unique_ptr<ObjectObj> properties;
     void cache_jit_captures() {
         jit_captures_raw = captures.get();

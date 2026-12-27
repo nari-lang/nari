@@ -51,10 +51,7 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
         NARI_JIT_SYM(jit_bit_not);
         NARI_JIT_SYM(jit_lshift);
         NARI_JIT_SYM(jit_rshift);
-        NARI_JIT_SYM(jit_js_bit_binary);
-        NARI_JIT_SYM(jit_js_bit_not);
         NARI_JIT_SYM(jit_not);
-        NARI_JIT_SYM(jit_js_truthy);
         NARI_JIT_SYM(jit_eq);
         NARI_JIT_SYM(jit_ne);
         NARI_JIT_SYM(jit_lt);
@@ -65,8 +62,6 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
         NARI_JIT_SYM(jit_check_none);
         NARI_JIT_SYM(jit_call);
         NARI_JIT_SYM(jit_call_value);
-        NARI_JIT_SYM(jit_string_char_code_at);
-        NARI_JIT_SYM(jit_js_length);
         NARI_JIT_SYM(jit_call_spread);
         NARI_JIT_SYM(jit_make_array);
         NARI_JIT_SYM(jit_array_push);
@@ -78,7 +73,6 @@ const std::unordered_map<uint64_t, const char *> &jit_helper_symbols() {
         NARI_JIT_SYM(jit_get_index);
         NARI_JIT_SYM(jit_set_index);
         NARI_JIT_SYM(jit_get_property);
-        NARI_JIT_SYM(jit_js_get_prop_static);
         NARI_JIT_SYM(jit_set_property);
         NARI_JIT_SYM(jit_load_capture);
         NARI_JIT_SYM(jit_store_capture);

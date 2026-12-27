@@ -39,15 +39,7 @@ static int p1_width(OpCode op) {
         case OpCode::OP_BIT_NOT:
         case OpCode::OP_LSHIFT:
         case OpCode::OP_RSHIFT:
-        case OpCode::OP_JS_BIT_AND:
-        case OpCode::OP_JS_BIT_OR:
-        case OpCode::OP_JS_BIT_XOR:
-        case OpCode::OP_JS_BIT_NOT:
-        case OpCode::OP_JS_SHL:
-        case OpCode::OP_JS_SHR:
-        case OpCode::OP_JS_USHR:
         case OpCode::OP_NOT:
-        case OpCode::OP_JS_TRUTHY:
         case OpCode::OP_LT:
         case OpCode::OP_LE:
         case OpCode::OP_GT:
@@ -81,10 +73,7 @@ static int p1_width(OpCode op) {
         case OpCode::OP_LOAD_CAPTURE:
         case OpCode::OP_STORE_CAPTURE:
         case OpCode::OP_GET_PROPERTY:
-        case OpCode::OP_JS_GET_PROP_STATIC:
         case OpCode::OP_SET_PROPERTY:
-        case OpCode::OP_JS_SET_PROP_STATIC:
-        case OpCode::OP_JS_POSTINC:
         case OpCode::OP_CLOSE_UPVALUES:
         case OpCode::OP_FORMAT_VALUE:
         case OpCode::OP_MAKE_ARRAY:
@@ -623,32 +612,8 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     }
                     break;
                 }
-                case OpCode::OP_JS_BIT_AND:
-                case OpCode::OP_JS_BIT_OR:
-                case OpCode::OP_JS_BIT_XOR:
-                case OpCode::OP_JS_SHL:
-                case OpCode::OP_JS_SHR:
-                case OpCode::OP_JS_USHR: {
-                    if (!bin(Op::JsBitBinary, op_pc)) {
-                        return false;
-                    }
-                    out.inst(block.insts.back()).imm_u32 = static_cast<uint32_t>(op);
-                    break;
-                }
-                case OpCode::OP_JS_BIT_NOT: {
-                    if (!unary_in_place(Op::JsBitNot, op_pc)) {
-                        return false;
-                    }
-                    break;
-                }
                 case OpCode::OP_NOT: {
                     if (!unary_in_place(Op::Not, op_pc)) {
-                        return false;
-                    }
-                    break;
-                }
-                case OpCode::OP_JS_TRUTHY: {
-                    if (!unary_in_place(Op::JsTruthy, op_pc)) {
                         return false;
                     }
                     break;
@@ -759,24 +724,6 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     block.insts.push_back(out.add_inst(std::move(instruction)));
                     break;
                 }
-                case OpCode::OP_JS_GET_PROP_STATIC:
-                case OpCode::OP_JS_POSTINC: {
-                    uint16_t name = u16(pc);
-                    pc += 2;
-                    if (vstk.empty()) {
-                        return false;
-                    }
-                    ValueId obj = vstk.back();
-                    vstk.pop_back();
-                    Inst instruction;
-                    instruction.op = op == OpCode::OP_JS_POSTINC ? Op::JsPostinc : Op::JsGetPropStatic;
-                    instruction.imm_u32 = name;
-                    instruction.operands = {obj};
-                    instruction.bytecode_pc = op_pc;
-                    emit_push(block, vstk, std::move(instruction));
-                    break;
-                }
-                case OpCode::OP_JS_SET_PROP_STATIC:
                 case OpCode::OP_SET_PROPERTY: {
                     uint16_t name = u16(pc);
                     pc += 2;
@@ -788,7 +735,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     ValueId obj = vstk.back();
                     vstk.pop_back();
                     Inst instruction;
-                    instruction.op = op == OpCode::OP_JS_SET_PROP_STATIC ? Op::JsSetPropStatic : Op::StoreProperty;
+                    instruction.op = Op::StoreProperty;
                     instruction.imm_u32 = name;
                     instruction.operands = {obj, val};
                     instruction.bytecode_pc = op_pc;

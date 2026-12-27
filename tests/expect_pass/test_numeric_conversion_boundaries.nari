@@ -19,14 +19,11 @@ for (entry in boundaries) {
     assert(to_number(text) == expected, "to_number wrapped " + text);
     assert(parse_int(text) == expected, "parse_int wrapped " + text);
     assert(JSON.parse(text).unwrap() == expected, "JSON.parse wrapped " + text);
-    assert(__js_to_number(text) == expected, "JS conversion wrapped " + text);
     assert(Math.floor(expected) == expected, "floor wrapped " + text);
     assert(Math.ceil(expected) == expected, "ceil wrapped " + text);
     assert(parse_int(expected) == expected, "float parse_int wrapped " + text);
 }
 
-assert(__js_to_number("0x800000000000") == 140737488355328.0, "hex conversion wrapped at 48 bits");
-assert(__js_to_number("0xffffffffffffffff") == 18446744073709551616.0, "unsigned hex conversion wrapped");
 assert(Math.floor(140737488355328.5) == 140737488355328.0, "floor lost a large fraction");
 assert(Math.ceil(-140737488355328.5) == -140737488355328.0, "ceil lost a large fraction");
 
@@ -48,7 +45,7 @@ assert(parse_int("-9223372036854775809suffix") == -9223372036854775808.0, "negat
 assert(parse_int(-3.9) == -3, "float parse_int did not truncate toward zero");
 
 let nan = 0.0 / 0.0;
-let infinity = __js_to_number("Infinity");
+let infinity = 1e400;
 assert(parse_int(nan) != parse_int(nan), "parse_int converted NaN to an integer");
 assert(Math.floor(nan) != Math.floor(nan), "floor converted NaN to an integer");
 assert(Math.ceil(nan) != Math.ceil(nan), "ceil converted NaN to an integer");
@@ -80,13 +77,5 @@ for (i in range(200)) {
 
 let formatted = __format_value(1.0, ".999999999999999999999999999999999f");
 assert(formatted == "1." + "0".repeat(100), "large format precision was not capped safely");
-
-let cycle = [];
-cycle.push(cycle);
-assert(__js_to_number(cycle) == 0, "cyclic numeric conversion did not terminate");
-
-let nested = ["42"];
-for (i in range(5000)) { nested = [nested]; }
-assert(__js_to_number(nested) == 42, "deep array numeric conversion failed");
 
 print("numeric conversion boundary checks passed");

@@ -130,42 +130,12 @@ void AsmJITMethodCompiler::reset_for_chunk(const nari::bytecode::Chunk &chunk) {
     // rebound via OP_STORE_GLOBAL.
     tostring_fuse_name_idx_ = ir::analyze_frozen_builtin(chunk, "to_string");
     typeof_name_idx_ = ir::analyze_frozen_builtin(chunk, "typeof");
-    js_to_number_name_idx_ = ir::analyze_frozen_builtin(chunk, "__js_to_number");
     to_number_name_idx_ = ir::analyze_frozen_builtin(chunk, "to_number");
     substr_method_name_idx_ = UINT32_MAX;
     for (uint32_t i = 0; i < chunk.strings.size(); ++i) {
         if (chunk.strings[i] == "substr") {
             substr_method_name_idx_ = i;
             break;
-        }
-    }
-
-    // Resolve the transpiler-runtime builtins that emit_ir_call_value can inline,
-    // so each call site only emits the body for the builtin it actually names.
-    // Same name -> jit_native_kind table as Chunk::mark_native_kinds.
-    builtin_kind_by_name_idx_.clear();
-    static const struct {
-        const char *name;
-        int kind;
-    } kInlinableBuiltins[] = {
-        {"__js_lt", 2},
-        {"__js_gt", 3},
-        {"__js_le", 4},
-        {"__js_ge", 5},
-        {"__js_get_prop", 6},
-        {"__js_length", 9},
-        {"__js_str_char_code_at", 10},
-        {"__js_loose_eq", 12},
-        {"__js_to_string", 14},
-        {"__js_str_code_point_at", 15},
-        {"__js_add", 16},
-    };
-    for (const auto &b : kInlinableBuiltins) {
-        for (uint32_t i = 0; i < chunk.strings.size(); i++) {
-            if (chunk.strings[i] == b.name) {
-                builtin_kind_by_name_idx_[i] = b.kind;
-                break;
-            }
         }
     }
 }
@@ -389,16 +359,9 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
                 case ir::Op::IterArray:
                 case ir::Op::LoadProperty:
                 case ir::Op::StoreProperty:
-                case ir::Op::JsSetPropStatic:
                 case ir::Op::SelfTailCall:
-                // Closure upvalue access, static property reads, JS bitwise ops
-                // and Pow have no register-tier lowering either, and the
-                // transpiled compiler emits them almost everywhere.
                 case ir::Op::LoadCapture:
                 case ir::Op::StoreCapture:
-                case ir::Op::JsGetPropStatic:
-                case ir::Op::JsPostinc:
-                case ir::Op::JsBitBinary:
                 case ir::Op::Pow:
                     *spec_candidate = false;
                     break;
@@ -481,9 +444,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
             case ir::Op::CallSpread:
             case ir::Op::LoadProperty:
             case ir::Op::StoreProperty:
-            case ir::Op::JsSetPropStatic:
-            case ir::Op::JsGetPropStatic:
-            case ir::Op::JsPostinc:
             case ir::Op::MakeClosure:
             case ir::Op::StrConcat:
             case ir::Op::MakeObject:

@@ -27,11 +27,6 @@ using namespace nari::bytecode;
 
 static void jit_dispatch_script_throw(VM *vm, Value error) {
     // Bail by return; longjmp through JIT frames crashes on Windows ARM64.
-    if (vm->capture_native_throw(error)) {
-        vm->has_error = false;
-        vm->jit_bail = true;
-        return;
-    }
     bool caught = vm->dispatch_throw(std::move(error));
     vm->has_error = !caught;
     vm->jit_bail = true;
@@ -263,22 +258,6 @@ static inline void append_concat_rhs(std::string &out, const Value &b) {
 void jit_str_concat(VM *vm) {
     Value &b = vm->peek(0);
     Value &a = vm->peek(1);
-    if (NARI_LIKELY(a.is_string() && b.is_string()) && static_cast<StringObj *>(a.heap_ptr())->js_getter_prefix) {
-        auto *rhs = static_cast<StringObj *>(b.heap_ptr());
-        if (rhs->immutable) {
-            bool allocated = false;
-            if (rhs->getter_key_cache.is_none()) {
-                rhs->getter_key_cache = Value::make_const_string("__js_getter__" + rhs->s);
-                allocated = true;
-            }
-            a = rhs->getter_key_cache;
-            vm->stack.pop_back();
-            if (allocated) {
-                vm->jit_safepoint();
-            }
-            return;
-        }
-    }
     if (NARI_LIKELY(a.is_string() && b.is_int())) {
         const std::string &lhs = a.get_string();
         const int64_t iv = b.get_int();
@@ -582,68 +561,8 @@ void jit_rshift(VM *vm) {
     vm->peek(0).set_int(vm->peek(0).get_int() >> (val & 63));
 }
 
-static uint32_t jit_js_to_uint32(VM *vm, const Value &value) {
-    if (value.is_int()) {
-        return static_cast<uint32_t>(value.get_int());
-    }
-    double numeric;
-    if (value.is_float()) {
-        numeric = value.get_float();
-    } else {
-        ScriptRuntime::BuiltinFn to_number = vm->runtime->lookup_builtin_member("__js_to_number");
-        Value value_copy = value;
-        Value number = vm->call_builtin_member(to_number, &value_copy, 1);
-        jit_abort_on_runtime_error(vm);
-        numeric = number.as_number();
-    }
-    if (numeric == 0.0 || !std::isfinite(numeric)) {
-        return 0;
-    }
-    double reduced = std::fmod(std::trunc(numeric), 4294967296.0);
-    if (reduced < 0.0) {
-        reduced += 4294967296.0;
-    }
-    return static_cast<uint32_t>(reduced);
-}
-
-static int64_t jit_js_signed32(uint32_t value) {
-    return value >= 0x80000000U ? static_cast<int64_t>(value) - 0x100000000LL : static_cast<int64_t>(value);
-}
-
-void jit_js_bit_binary(VM *vm, uint32_t raw_op) {
-    const uint32_t left = jit_js_to_uint32(vm, vm->peek(1));
-    const uint32_t right = jit_js_to_uint32(vm, vm->peek(0));
-    vm->stack.pop_back();
-    Value &result = vm->peek(0);
-    const OpCode op = static_cast<OpCode>(raw_op);
-    if (op == OpCode::OP_JS_BIT_AND) {
-        result.set_int(jit_js_signed32(left & right));
-    } else if (op == OpCode::OP_JS_BIT_OR) {
-        result.set_int(jit_js_signed32(left | right));
-    } else if (op == OpCode::OP_JS_BIT_XOR) {
-        result.set_int(jit_js_signed32(left ^ right));
-    } else if (op == OpCode::OP_JS_SHL) {
-        result.set_int(jit_js_signed32(left << (right & 31U)));
-    } else if (op == OpCode::OP_JS_USHR) {
-        result.set_int(static_cast<int64_t>(left >> (right & 31U)));
-    } else {
-        const uint32_t shift = right & 31U;
-        const uint32_t shifted = (left & 0x80000000U) && shift ? ~(~left >> shift) : left >> shift;
-        result.set_int(jit_js_signed32(shifted));
-    }
-}
-
-void jit_js_bit_not(VM *vm) {
-    vm->peek(0).set_int(jit_js_signed32(~jit_js_to_uint32(vm, vm->peek(0))));
-}
-
 void jit_not(VM *vm) {
     bool r = !is_truthy(vm->peek(0));
-    vm->peek(0).set_bool(r);
-}
-
-void jit_js_truthy(VM *vm) {
-    bool r = is_js_truthy(vm->peek(0));
     vm->peek(0).set_bool(r);
 }
 
@@ -862,349 +781,6 @@ static inline void jit_deliver_pending_throw(VM *vm) {
 void jit_call(VM *vm, uint32_t argc);
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx);
 
-// __js_to_string(v) returns `v` unchanged when it is already a string: the
-// helper's leading `v === __js_undefined` test can never match a string, and the
-// next branch is `typeof(v) == "string" -> return v`.
-//
-// Kept out of line on purpose. Inlining this into jit_try_native_call measurably
-// regressed the whole call path (+2%) even though it removes ~1.07B instructions,
-// so that dispatcher is sensitive to its own size/layout; here it costs it only a
-// compare and a tail call.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static bool
-jit_native_to_string(VM *vm, uint32_t argc, size_t args_base, size_t slot_base) {
-    if (argc != 1) {
-        return false;
-    }
-    const Value &value = vm->stack[args_base];
-    if (!value.is_string()) {
-        return false;
-    }
-    vm->stack[slot_base] = value;
-    vm->stack.resize(slot_base + 1);
-    return true;
-}
-
-static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_t callee_label_idx, size_t args_base, size_t slot_base) {
-    if (fd.jit_native_kind == 14) {
-        return jit_native_to_string(vm, argc, args_base, slot_base);
-    }
-
-    if (argc == 2 && fd.jit_native_kind == 12) {
-        const Value &a = vm->stack[args_base];
-        const Value &b = vm->stack[args_base + 1];
-        if (a.is_none() || b.is_none()) {
-            vm->stack[slot_base].set_bool(
-                (a.is_none() && b.is_none()) || (a.is_none() && b.raw_bits() == vm->js_undefined_value.raw_bits()) ||
-                (b.is_none() && a.raw_bits() == vm->js_undefined_value.raw_bits())
-            );
-            vm->stack.resize(slot_base + 1);
-            return true;
-        }
-    }
-
-    // __js_str_code_point_at(s, i = 0). char_code_at is byte-based, so every code
-    // unit is 0..255 and the helper's surrogate-pair branches are unreachable:
-    // the result is the indexed byte, or undefined when out of range.
-    if (argc >= 1 && argc <= 2 && fd.jit_native_kind == 15) {
-        const Value &receiver = vm->stack[args_base];
-        int64_t index = 0;
-        bool index_ok = true;
-        if (argc == 2) {
-            const Value &index_value = vm->stack[args_base + 1];
-            if (index_value.is_int()) {
-                index = index_value.get_int();
-            } else {
-                index_ok = false;
-            }
-        }
-        if (index_ok && receiver.is_string()) {
-            const std::string &text = receiver.get_string();
-            if (index < 0 || index >= static_cast<int64_t>(text.size())) {
-                vm->stack[slot_base] = vm->js_undefined_value;
-            } else {
-                vm->stack[slot_base].set_int(static_cast<unsigned char>(text[static_cast<size_t>(index)]));
-            }
-            vm->stack.resize(slot_base + 1);
-            return true;
-        }
-    }
-
-    // __js_add(a, b): both-integer case is plain integer addition (the helper's
-    // string and mixed-numeric branches need the scripted path). Kept to the
-    // int48-safe range so the sum boxes exactly like the interpreter's `a + b`.
-    if (argc == 2 && fd.jit_native_kind == 16) {
-        const Value &a = vm->stack[args_base];
-        const Value &b = vm->stack[args_base + 1];
-        if (a.is_int() && b.is_int()) {
-            constexpr int64_t kSafeIntMax = (int64_t{1} << 46);
-            const int64_t x = a.get_int();
-            const int64_t y = b.get_int();
-            if (x > -kSafeIntMax && x < kSafeIntMax && y > -kSafeIntMax && y < kSafeIntMax) {
-                vm->stack[slot_base].set_int(x + y);
-                vm->stack.resize(slot_base + 1);
-                return true;
-            }
-        }
-    }
-
-    // __js_postinc(o, k): `let old = __js_to_number(o[k]); o[k] = old + 1; return old;`
-    // The helper uses raw index access, so there is no getter/prototype lookup to
-    // reproduce here. Handle the integer counter case (o[k] already an int, whose
-    // successor stays in int48 range) and let anything else take the scripted path.
-    if (argc == 2 && fd.jit_native_kind == 13) {
-        Value &object = vm->stack[args_base];
-        const Value &key = vm->stack[args_base + 1];
-        constexpr int64_t kSafeIntMax = (int64_t{1} << 46);
-        if (object.is_object() && key.is_string() && !key.is_sso()) {
-            auto *string_key = static_cast<StringObj *>(key.heap_ptr());
-            if (string_key->immutable) {
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                ObjectObj *obj = object.get_obj_ptr();
-                const Value *field = obj->get_field_by_id(string_key->field_id);
-                if (field && field->is_int()) {
-                    const int64_t old = field->get_int();
-                    if (old > -kSafeIntMax && old < kSafeIntMax) {
-                        obj->set_field_by_id(string_key->field_id, Value::make_int(old + 1));
-                        vm->stack[slot_base].set_int(old);
-                        vm->stack.resize(slot_base + 1);
-                        return true;
-                    }
-                }
-            }
-        } else if (object.is_array() && key.is_int()) {
-            const int64_t index = key.get_int();
-            auto &array = object.get_array();
-            if (index >= 0 && index < static_cast<int64_t>(array.size()) && array[static_cast<size_t>(index)].is_int()) {
-                const int64_t old = array[static_cast<size_t>(index)].get_int();
-                if (old > -kSafeIntMax && old < kSafeIntMax) {
-                    array[static_cast<size_t>(index)] = Value::make_int(old + 1);
-                    vm->stack[slot_base].set_int(old);
-                    vm->stack.resize(slot_base + 1);
-                    return true;
-                }
-            }
-        }
-    }
-
-    if (argc == 2 && fd.jit_native_kind >= 2 && fd.jit_native_kind <= 5) {
-        Value &a = vm->stack[args_base];
-        Value &b = vm->stack[args_base + 1];
-        bool handled = false;
-        bool result = false;
-        if ((a.is_int() || a.is_float()) && (b.is_int() || b.is_float())) {
-            const double left = a.as_number();
-            const double right = b.as_number();
-            if (fd.jit_native_kind == 2) {
-                result = left < right;
-            } else if (fd.jit_native_kind == 3) {
-                result = left > right;
-            } else if (fd.jit_native_kind == 4) {
-                result = left <= right;
-            } else {
-                result = left >= right;
-            }
-            handled = true;
-        } else if (a.is_string() && b.is_string()) {
-            const std::string &left = a.get_string();
-            const std::string &right = b.get_string();
-            if (fd.jit_native_kind == 2) {
-                result = left < right;
-            } else if (fd.jit_native_kind == 3) {
-                result = left > right;
-            } else if (fd.jit_native_kind == 4) {
-                result = left <= right;
-            } else {
-                result = left >= right;
-            }
-            handled = true;
-        }
-        if (handled) {
-            vm->stack[slot_base].set_bool(result);
-            vm->stack.resize(slot_base + 1);
-            return true;
-        }
-    }
-
-    if (argc == 2 && fd.jit_native_kind == 6) {
-        const Value &object = vm->stack[args_base];
-        const Value &key = vm->stack[args_base + 1];
-        if (object.is_array() && key.is_int()) {
-            const int64_t index = key.get_int();
-            const auto &array = object.get_array();
-            if (index >= 0 && index < static_cast<int64_t>(array.size())) {
-                vm->stack[slot_base] = array[static_cast<size_t>(index)];
-                vm->stack.resize(slot_base + 1);
-                return true;
-            }
-        } else if (object.is_object() && key.is_string() && !key.is_sso()) {
-            auto *string_key = static_cast<StringObj *>(key.heap_ptr());
-            if (string_key->immutable) {
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                if (NARI_UNLIKELY(string_key->getter_field_id == UINT32_MAX)) {
-                    string_key->getter_field_id = intern_field("__js_getter__" + string_key->s);
-                }
-                const ObjectObj *obj = object.get_obj_ptr();
-                const Value *getter = obj->get_field_by_id(string_key->getter_field_id);
-                if (!getter || !getter->is_function()) {
-                    const Value *field = obj->get_field_by_id(string_key->field_id);
-                    if (field) {
-                        vm->stack[slot_base] = *field;
-                        vm->stack.resize(slot_base + 1);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    if (argc == 3 && fd.jit_native_kind == 7) {
-        Value &object = vm->stack[args_base];
-        const Value &key = vm->stack[args_base + 1];
-        if (object.is_array() && key.is_int()) {
-            const int64_t index = key.get_int();
-            auto &array = object.get_array();
-            if (index >= 0 && index < static_cast<int64_t>(array.size())) {
-                array[static_cast<size_t>(index)] = vm->stack[args_base + 2];
-                vm->stack[slot_base] = array[static_cast<size_t>(index)];
-                vm->stack.resize(slot_base + 1);
-                return true;
-            }
-        }
-    }
-
-    if (argc == 3 && fd.jit_native_kind == 8) {
-        Value &object = vm->stack[args_base];
-        const Value &key = vm->stack[args_base + 1];
-        if (object.is_object() && key.is_string()) {
-            auto *obj = object.get_obj_ptr();
-            static const uint32_t proto_id = intern_field("__proto__");
-            StringObj *string_key = !key.is_sso() ? static_cast<StringObj *>(key.heap_ptr()) : nullptr;
-            uint32_t setter_id;
-            if (string_key && string_key->immutable) {
-                if (NARI_UNLIKELY(string_key->setter_field_id == UINT32_MAX)) {
-                    string_key->setter_field_id = intern_field("__js_setter__" + string_key->s);
-                }
-                setter_id = string_key->setter_field_id;
-            } else {
-                setter_id = intern_field("__js_setter__" + key.get_string());
-            }
-            const bool needs_shim = obj->dict_mode || obj->has_field_by_id(proto_id) || obj->has_field_by_id(setter_id);
-            if (!needs_shim) {
-                if (string_key && string_key->immutable) {
-                    if (string_key->field_id == UINT32_MAX) {
-                        string_key->field_id = intern_field(string_key->s);
-                    }
-                    obj->set_field_by_id(string_key->field_id, vm->stack[args_base + 2]);
-                } else {
-                    obj->set_field(key.get_string(), vm->stack[args_base + 2]);
-                }
-                vm->stack[slot_base] = vm->stack[args_base + 2];
-                vm->stack.resize(slot_base + 1);
-                return true;
-            }
-        }
-    }
-
-    if (argc == 1 && fd.jit_native_kind == 9) {
-        const Value &object = vm->stack[args_base];
-        if (object.is_array()) {
-            vm->stack[slot_base].set_int(static_cast<int64_t>(object.get_array().size()));
-        } else if (object.is_string()) {
-            vm->stack[slot_base].set_int(static_cast<int64_t>(object.get_string().size()));
-        } else if (object.is_object()) {
-            static const uint32_t length_id = intern_field("length");
-            const Value *length = object.get_obj_ptr()->get_field_by_id(length_id);
-            vm->stack[slot_base] = length ? *length : vm->js_undefined_value;
-        } else if (object.is_function()) {
-            // fn.length is kept out of the property bag; see FunctionData::int_length.
-            static const uint32_t length_id = intern_field("length");
-            const Value *length = object.get_function().get_property_by_id(length_id);
-            vm->stack[slot_base] = length ? *length : vm->js_undefined_value;
-        } else {
-            vm->stack[slot_base] = vm->js_undefined_value;
-        }
-        vm->stack.resize(slot_base + 1);
-        return true;
-    }
-
-    if (argc == 2 && fd.jit_native_kind == 10) {
-        const Value &receiver = vm->stack[args_base];
-        const Value &index_value = vm->stack[args_base + 1];
-        if (receiver.is_string() && index_value.is_int()) {
-            const int64_t index = index_value.get_int();
-            if (index >= std::numeric_limits<int>::min() && index <= std::numeric_limits<int>::max()) {
-                const std::string &text = receiver.get_string();
-                const int64_t code =
-                    index >= 0 && index < static_cast<int64_t>(text.size()) ? static_cast<unsigned char>(text[static_cast<size_t>(index)]) : -1;
-                vm->stack[slot_base].set_int(code);
-                vm->stack.resize(slot_base + 1);
-                return true;
-            }
-        }
-    }
-
-    if (fd.jit_native_kind == 11 && argc >= 3) {
-        Value receiver = vm->stack[args_base];
-        const Value &key = vm->stack[args_base + 1];
-        Value args = vm->stack[args_base + 2];
-        if (receiver.is_object() && key.is_string() && args.is_array()) {
-            ObjectObj *object = receiver.get_obj_ptr();
-            uint32_t field_id;
-            uint32_t getter_field_id;
-            if (!key.is_sso() && static_cast<StringObj *>(key.heap_ptr())->immutable) {
-                auto *string_key = static_cast<StringObj *>(key.heap_ptr());
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                if (NARI_UNLIKELY(string_key->getter_field_id == UINT32_MAX)) {
-                    string_key->getter_field_id = intern_field("__js_getter__" + string_key->s);
-                }
-                field_id = string_key->field_id;
-                getter_field_id = string_key->getter_field_id;
-            } else {
-                field_id = intern_field(key.get_string());
-                getter_field_id = intern_field("__js_getter__" + key.get_string());
-            }
-            const Value *getter = object->get_field_by_id(getter_field_id);
-            const Value *method = object->get_field_by_id(field_id);
-            if ((!getter || !getter->is_function()) && method && method->is_function()) {
-                Value callee = *method;
-                const auto &call_args = args.get_array();
-                Value this_cell_value = vm->js_this_cell();
-                ObjectObj *this_cell = this_cell_value.is_object() ? this_cell_value.get_obj_ptr() : nullptr;
-                if (this_cell) {
-                    static const uint32_t value_id = intern_field("value");
-                    const Value *previous_ptr = this_cell->get_field_by_id(value_id);
-                    Value previous = previous_ptr ? *previous_ptr : Value::none();
-                    // Root `previous`: overwriting the cell below removes
-                    // its last root, and jit_call_value_impl can run user
-                    // code that triggers GC before it is restored.
-                    VM::TempRootScope root_scope(*vm);
-                    root_scope.add(&previous);
-                    this_cell->set_field_by_id(value_id, receiver);
-                    vm->stack.resize(slot_base);
-                    vm->push(std::move(callee));
-                    for (const Value &arg : call_args) {
-                        vm->push(arg);
-                    }
-                    jit_call_value_impl(vm, static_cast<uint32_t>(call_args.size()), callee_label_idx);
-                    this_cell->set_field_by_id(value_id, std::move(previous));
-                    return true;
-                }
-            }
-        }
-    }
-
-    return false;
-}
-
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline, cold))
 #endif
@@ -1269,7 +845,7 @@ static void jit_call_census_record(const FunctionData &fd) {
 // For every dynamic call that reached the generic path, bucket the reason resolve_direct_callee() would have refused it.
 namespace {
 struct DcCensus {
-    uint64_t total = 0, native = 0, no_meta = 0, rest = 0, cap0 = 0, argc_gt4 = 0, arity = 0;
+    uint64_t total = 0, no_meta = 0, rest = 0, cap0 = 0, argc_gt4 = 0, arity = 0;
     uint64_t fill[9] = {}; // fill[i] = locals-argc == i, i>=8 lumps the tail into fill[8]
     uint64_t eligible = 0;
     ~DcCensus() {
@@ -1280,7 +856,6 @@ struct DcCensus {
         auto p = [&](const char *n, uint64_t v) {
             fprintf(stderr, "%12llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(total), n);
         };
-        p("native_kind (intrinsic)", native);
         p("no jit_meta / not user fn", no_meta);
         p("rest param", rest);
         p("Capture0 inline kind", cap0);
@@ -1299,10 +874,6 @@ struct DcCensus {
 static void jit_dc_census_record(const FunctionData &fd, uint32_t argc) {
     static DcCensus c;
     c.total++;
-    if (fd.jit_native_kind != 0) {
-        c.native++;
-        return;
-    }
     if (fd.jit_func_idx < 0 || fd.jit_meta == nullptr) {
         c.no_meta++;
         return;
@@ -1332,8 +903,7 @@ static void jit_dc_census_record(const FunctionData &fd, uint32_t argc) {
 
 // fast-dispatch call when caller loaded the function from a variable (not a statically-resolved global)
 // Diagnostic only (NARI_CALL_CENSUS=1): which callees dominate dynamic dispatch.
-// Answers "which jsrt shim is worth a JIT intrinsic" with execution counts
-// rather than emitted-call-site counts.
+// Reports dynamic call counts rather than emitted-call-site counts.
 static void jit_call_census_record(const FunctionData &fd);
 
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx) {
@@ -1354,10 +924,6 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
     }
     if (NARI_UNLIKELY(g_dc_census)) {
         jit_dc_census_record(fd, argc);
-    }
-
-    if (NARI_UNLIKELY(fd.jit_native_kind != 0) && jit_try_native_call(vm, fd, argc, callee_label_idx, args_base, slot_base)) {
-        return;
     }
 
     if (fd.jit_inline_kind == JitInlineKind::Capture0 && fd.jit_capture0_raw) {
@@ -1399,12 +965,8 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
             vm->stack.storage_end = vm->stack.storage_begin + new_size;
             if (NARI_UNLIKELY(argc < locals_needed)) {
                 const size_t missing_end = std::min(param_count, locals_needed);
-                Value missing_arg;
-                if (argc < missing_end && (meta_cached ? fd.jit_js_undefined_params : func->js_undefined_params)) {
-                    missing_arg = vm->js_undefined_value;
-                }
                 for (size_t i = argc; i < missing_end; i++) {
-                    base[i] = missing_arg;
+                    base[i] = Value::none();
                 }
                 for (size_t i = missing_end; i < locals_needed; i++) {
                     base[i] = Value::none();
@@ -1414,12 +976,8 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
             vm->stack.resize(new_size);
             if (argc < locals_needed) {
                 const size_t missing_end = std::min(param_count, locals_needed);
-                Value missing_arg;
-                if (argc < missing_end && (meta_cached ? fd.jit_js_undefined_params : func->js_undefined_params)) {
-                    missing_arg = vm->js_undefined_value;
-                }
                 for (size_t i = argc; i < missing_end; i++) {
-                    base[i] = missing_arg;
+                    base[i] = Value::none();
                 }
             }
         }
@@ -1495,51 +1053,11 @@ void jit_call_value(VM *vm, uint32_t argc, uint32_t callee_label_idx) {
     vm->jit_safepoint();
 }
 
-uint64_t jit_string_char_code_at(void *string_obj, int64_t index) {
-    const std::string &text = static_cast<StringObj *>(string_obj)->s;
-    const int64_t code = index >= 0 && index < static_cast<int64_t>(text.size()) ? static_cast<unsigned char>(text[static_cast<size_t>(index)]) : -1;
-    return Value::make_int(code).raw_bits();
-}
-
-// __js_str_code_point_at(s, i).
-// char_code_at is byte-based here, so every code unit is 0..255
-// and the scripted helper's surrogate-pair branches are unreachable
-uint64_t jit_string_code_point_at(void *vmp, void *string_obj, int64_t index) {
-    const std::string &text = static_cast<StringObj *>(string_obj)->s;
-    if (index < 0 || index >= static_cast<int64_t>(text.size())) {
-        return static_cast<VM *>(vmp)->js_undefined_value.raw_bits();
-    }
-    return Value::make_int(static_cast<unsigned char>(text[static_cast<size_t>(index)])).raw_bits();
-}
-
-uint64_t jit_js_length(void *heap_obj) {
-    auto *header = static_cast<HeapHeader *>(heap_obj);
-    const size_t size = header->type_tag == ValueTag::Array   ? static_cast<ArrayObj *>(heap_obj)->v.size()
-                        : header->type_tag == ValueTag::Bytes ? static_cast<BytesObj *>(heap_obj)->v.size()
-                                                              : static_cast<StringObj *>(heap_obj)->s.size();
-    return Value::make_int(static_cast<int64_t>(size)).raw_bits();
-}
-
-static void jit_call_frozen_builtin_1(VM *vm) {
-    const size_t func_slot = vm->stack.size() - 2;
-    FunctionData &fdata = vm->stack[func_slot].get_function();
-    const ScriptRuntime::BuiltinFn fn = ScriptRuntime::jit_builtin_table()[fdata.jit_builtin_id];
-    vm->stack[func_slot] = vm->call_builtin_member(fn, &vm->stack[func_slot + 1], 1);
-    vm->stack.resize(func_slot + 1);
-    jit_abort_on_runtime_error(vm);
-    jit_deliver_pending_throw(vm);
-}
-
 void jit_call_typeof(VM *vm) {
     const size_t func_slot = vm->stack.size() - 2;
     Value result = vm->runtime->typeof_value(vm->stack[func_slot + 1]);
     vm->stack[func_slot] = std::move(result);
     vm->stack.resize(func_slot + 1);
-    vm->jit_safepoint();
-}
-
-void jit_call_js_to_number(VM *vm) {
-    jit_call_frozen_builtin_1(vm);
     vm->jit_safepoint();
 }
 
@@ -1581,9 +1099,8 @@ static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateDat
         dst[i] = args[i];
     }
     if (arg_fill < locals_needed) {
-        const Value missing_arg = fast_func->js_undefined_params ? vm->js_undefined_value : Value::none();
         for (size_t i = arg_fill; i < locals_needed; i++) {
-            dst[i] = i < param_count ? missing_arg : Value::none();
+            dst[i] = Value::none();
         }
     }
     vm->stack.storage_end = dst + locals_needed;
@@ -2441,7 +1958,6 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     function.jit_meta = func;
     function.jit_param_count = static_cast<uint8_t>(func->param_count);
     function.jit_rest_param_index = static_cast<int8_t>(func->rest_param_index);
-    function.jit_js_undefined_params = func->js_undefined_params;
     function.jit_inline_kind = func->jit_inline_kind;
     function.jit_inline_imm = func->jit_inline_imm;
     vm->push(std::move(closure));

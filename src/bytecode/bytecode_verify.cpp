@@ -93,15 +93,12 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
         case OpCode::OP_NEG:
         case OpCode::OP_FORMAT_VALUE:
         case OpCode::OP_NOT:
-        case OpCode::OP_JS_TRUTHY:
         case OpCode::OP_BIT_NOT:
-        case OpCode::OP_JS_BIT_NOT:
         case OpCode::OP_SPAWN:
         case OpCode::OP_GET_PROPERTY:
         case OpCode::OP_VARIANT_TAG:
         case OpCode::OP_VARIANT_ENUM:
         case OpCode::OP_VARIANT_DATA:
-        case OpCode::OP_JS_GET_PROP_STATIC:
         case OpCode::OP_ITER_ARRAY:
             return set_delta(1, 1);
 
@@ -119,12 +116,6 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
         case OpCode::OP_BIT_AND:
         case OpCode::OP_BIT_OR:
         case OpCode::OP_BIT_XOR:
-        case OpCode::OP_JS_BIT_AND:
-        case OpCode::OP_JS_BIT_OR:
-        case OpCode::OP_JS_BIT_XOR:
-        case OpCode::OP_JS_SHL:
-        case OpCode::OP_JS_SHR:
-        case OpCode::OP_JS_USHR:
         case OpCode::OP_LSHIFT:
         case OpCode::OP_RSHIFT:
         case OpCode::OP_EQ:
@@ -146,11 +137,7 @@ bool BytecodeVerifier::stack_effect(const InsnInfo &insn, int in_height, int &ou
             return set_delta(3, 1);
 
         case OpCode::OP_SET_PROPERTY:
-        case OpCode::OP_JS_SET_PROP_STATIC:
             return set_delta(2, 1);
-
-        case OpCode::OP_JS_POSTINC:
-            return set_delta(1, 1);
 
         case OpCode::OP_CLOSE_UPVALUES:
         case OpCode::OP_MODULE_ENTRY:
@@ -367,12 +354,6 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
         info.pc = pc;
         info.op_byte = code[pc];
         info.op = static_cast<OpCode>(info.op_byte);
-#ifndef NARI_EXTENDED_JSRT
-        if (info.op >= OpCode::OP_JS_BIT_AND && info.op <= OpCode::OP_JS_USHR) {
-            fail(where, info.pc, "extended JSRT opcode is disabled in this runtime");
-            return false;
-        }
-#endif
         pc++;
         info.operand_pc = pc;
 
@@ -431,9 +412,6 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
             case OpCode::OP_STR_APPEND_GLOBAL:
             case OpCode::OP_OBJECT_SET:
             case OpCode::OP_GET_PROPERTY:
-            case OpCode::OP_JS_GET_PROP_STATIC:
-            case OpCode::OP_JS_SET_PROP_STATIC:
-            case OpCode::OP_JS_POSTINC:
             case OpCode::OP_SET_PROPERTY:
             case OpCode::OP_MODULE_ENTRY: {
                 uint16_t idx = read_u16_be(&code[pc]);

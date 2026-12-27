@@ -17,7 +17,6 @@ is_darwin = host_machine.system() == 'darwin'
 disable_ffi = get_option('disable_ffi')
 disable_http = get_option('disable_http')
 disable_jit = get_option('disable_jit')
-extended_jsrt = get_option('extended_jsrt')
 bytecode_only = get_option('bytecode_only')
 disable_repl = get_option('disable_repl') or is_emscripten or bytecode_only
 disable_lsp = get_option('disable_lsp')
@@ -158,9 +157,6 @@ else
     if not is_linux
         cpp_args += ['-DNARI_DISABLE_GDB_JIT']
     endif
-endif
-if extended_jsrt
-    cpp_args += ['-DNARI_EXTENDED_JSRT']
 endif
 if disable_repl
     cpp_args += ['-DDISABLE_REPL']
@@ -318,7 +314,6 @@ _nari_runtime_core = [
     'src/bytecode/bytecode.cpp',
     'src/bytecode/bytecode_vm_exec.cpp',
     'src/bytecode/bytecode_vm_helpers.cpp',
-    'src/bytecode/bytecode_jit_stubs.cpp',
     'src/bytecode/bytecode_vm_call.cpp',
     'src/bytecode/gdb_bridge.cpp',
     'src/fmt/formatter.cpp',
@@ -698,7 +693,6 @@ nari_common_sources += [prelude_enums_target]
 
 if not target_mcu and not bytecode_only
     nari_common_sources += [
-        'src/bytecode/bytecode_matchers.cpp',
         'src/bytecode/bytecode_verify.cpp',
         'src/bytecode/bytecode_dump.cpp',
         embed_target,

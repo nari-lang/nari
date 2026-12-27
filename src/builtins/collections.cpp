@@ -5,7 +5,6 @@
 #include <charconv>
 #include <climits>
 #include <string_view>
-#include <unordered_set>
 
 // Type checking and conversion builtins
 Value ScriptRuntime::builtin_typeof(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -56,91 +55,6 @@ Value ScriptRuntime::builtin_toNumber(Value *argvals, size_t argc, const nari::C
         return Value::make_int(0);
     }
     return Value::make_int(0);
-}
-
-Value ScriptRuntime::builtin_js_toNumber(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc == 0) {
-        return Value::make_int(0);
-    }
-    // A single-element array chain needs no C++ recursion. A cycle stringifies
-    // to an empty value for numeric conversion, and therefore converts to zero.
-    const Value *current = &argvals[0];
-    std::unordered_set<const void *> arrays;
-    while (current->is_array()) {
-        if (!arrays.insert(current->heap_ptr()).second) {
-            return Value::make_int(0);
-        }
-        const auto &items = current->get_array();
-        if (items.empty()) {
-            return Value::make_int(0);
-        }
-        if (items.size() != 1) {
-            return Value::make_float(std::numeric_limits<double>::quiet_NaN());
-        }
-        current = &items[0];
-    }
-    const Value &v = *current;
-    if (v.is_int()) {
-        return Value::make_int(v.get_int());
-    }
-    if (v.is_float()) {
-        return Value::make_float(v.get_float());
-    }
-    if (v.is_bool()) {
-        return Value::make_int(v.get_bool() ? 1 : 0);
-    }
-    if (v.is_none()) {
-        return Value::make_int(0);
-    }
-    if (!v.is_string()) {
-        return Value::make_float(std::numeric_limits<double>::quiet_NaN());
-    }
-
-    const std::string &raw = v.get_string();
-    size_t begin = 0;
-    size_t end = raw.size();
-    while (begin < end && std::isspace(static_cast<unsigned char>(raw[begin]))) {
-        begin++;
-    }
-    while (end > begin && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
-        end--;
-    }
-    if (begin == end) {
-        return Value::make_int(0);
-    }
-    const std::string s = raw.substr(begin, end - begin);
-    if (s == "Infinity" || s == "+Infinity") {
-        return Value::make_float(std::numeric_limits<double>::infinity());
-    }
-    if (s == "-Infinity") {
-        return Value::make_float(-std::numeric_limits<double>::infinity());
-    }
-
-    if (s.size() > 2 && (starts_with(s, "0x") || starts_with(s, "0X"))) {
-        uint64_t value = 0;
-        const char *first = s.data() + 2;
-        const char *last = s.data() + s.size();
-        auto [ptr, ec] = std::from_chars(first, last, value, 16);
-        if (ec == std::errc() && ptr == last) {
-            if (value <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-                return Value::make_int_checked(static_cast<int64_t>(value));
-            }
-            return Value::make_float(static_cast<double>(value));
-        }
-        return Value::make_float(std::numeric_limits<double>::quiet_NaN());
-    }
-
-    char *parsed_end = nullptr;
-    errno = 0;
-    double value = std::strtod(s.c_str(), &parsed_end);
-    if (parsed_end == s.c_str() + s.size() && parsed_end != s.c_str() && errno != ERANGE && !std::isnan(value)) {
-        int64_t integer;
-        if (s.find_first_of(".eE") == std::string::npos && try_double_to_i64(value, &integer)) {
-            return Value::make_int_checked(integer);
-        }
-        return Value::make_float(value);
-    }
-    return Value::make_float(std::numeric_limits<double>::quiet_NaN());
 }
 
 Value ScriptRuntime::builtin_toString(Value *argvals, size_t argc, const nari::CallExpr *) {

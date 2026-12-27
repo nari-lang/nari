@@ -32,7 +32,7 @@ func start() -> void {
             let ch = null;
             ch = value;
             assert(ch == value, "scan lost its parameter");
-            let switchValue = __js_to_number(ch);
+            let switchValue = ch;
             let switchCase = -1;
             if (switchCase < 0 && switchValue == 123) { switchCase = 0; }
             if (switchCase < 0) { switchCase = 1; }

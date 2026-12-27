@@ -175,7 +175,6 @@ class ScriptRuntime {
     std::function<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
     Value (*fast_call_function_value_span)(void *, const Value &, const Value *, size_t, const Value *) = nullptr;
     void *fast_call_vm_ctx = nullptr;
-    std::function<Value(const Value &)> external_catch_function_value;
     // resolve a global by name from the active execution tier
     std::function<Value(const std::string &)> external_global_lookup;
     // compile+run parsed source in the active execution tier (backs eval())
@@ -727,8 +726,6 @@ class ScriptRuntime {
     Value builtin_write_stdout(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_write_stderr(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_panic(Value *argvals, size_t argc, const CallExpr *);
-    Value builtin_nari_catch(Value *argvals, size_t argc, const CallExpr *);
-    Value builtin_nari_invoke_with_this(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_setTimeout(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_setInterval(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_clearInterval(Value *argvals, size_t argc, const CallExpr *);
@@ -831,7 +828,6 @@ class ScriptRuntime {
     Value builtin_regex_exec(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_regex_new(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_toNumber(Value *argvals, size_t argc, const CallExpr *);
-    Value builtin_js_toNumber(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_toString(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_formatValue(Value *argvals, size_t argc, const CallExpr *);
     Value builtin_toBool(Value *argvals, size_t argc, const CallExpr *);

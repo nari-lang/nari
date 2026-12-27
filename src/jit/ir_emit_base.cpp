@@ -106,9 +106,9 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
         }
         return d;
     }
-    if (fd.jit_native_kind != 0 || fd.jit_meta == nullptr) {
+    if (fd.jit_meta == nullptr) {
         if (kDcsCensus) {
-            dcs.native++;
+            dcs.no_meta++;
         }
         return d;
     }
@@ -145,21 +145,6 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
     d.cap1 = static_cast<const void *>(fd.jit_capture1_raw);
     d.cap2 = static_cast<const void *>(fd.jit_capture2_raw);
     return d;
-}
-
-// Statically-known jit_native_kind of a Call's callee (-1 = unknown), used to
-// emit only the matching builtin inline body at the site.
-int AsmJITMethodCompiler::callee_kind_hint(IrEmitContext &ctx, const ir::Inst &in) {
-    auto &irFuncs = ctx.irFuncs;
-    if (in.operands.empty()) {
-        return -1;
-    }
-    const ir::Inst &callee = irFuncs.inst(in.operands[0]);
-    if (callee.op != ir::Op::LoadGlobal) {
-        return -1;
-    }
-    auto it = builtin_kind_by_name_idx_.find(callee.imm_u32);
-    return it == builtin_kind_by_name_idx_.end() ? -1 : it->second;
 }
 
 arch::Gp vm_arg0(IrEmitContext &ctx) {

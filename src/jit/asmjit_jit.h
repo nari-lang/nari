@@ -104,17 +104,8 @@ class AsmJITMethodCompiler : public MethodJITBase {
     uint32_t tostring_fuse_name_idx_ = UINT32_MAX;
 
     uint32_t typeof_name_idx_ = UINT32_MAX;
-    uint32_t js_to_number_name_idx_ = UINT32_MAX;
     uint32_t to_number_name_idx_ = UINT32_MAX;
     uint32_t substr_method_name_idx_ = UINT32_MAX;
-
-    // Static callee->builtin specialization for OP_CALL inline fast paths.
-    // Maps a global-name string index to the FunctionData::jit_native_kind of the
-    // builtin it names, so a call site whose callee is `LoadGlobal <that name>`
-    // emits only THAT builtin's inline body instead of every inlinable builtin.
-    // Purely a hint: the runtime native_kind guard is still emitted, so a rebound
-    // global just takes the generic jit_call_value path.
-    std::unordered_map<uint32_t, int> builtin_kind_by_name_idx_;
 
     void reset_for_chunk(const nari::bytecode::Chunk &chunk);
 
@@ -134,7 +125,6 @@ class AsmJITMethodCompiler : public MethodJITBase {
     // Each takes the shared IrEmitContext explicitly; see ir_emit.h.
     static void report(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const char *what);
     DirectCallee resolve_direct_callee(IrEmitContext &ctx, const ir::Inst &in, uint32_t argc);
-    int callee_kind_hint(IrEmitContext &ctx, const ir::Inst &in);
     void call0(IrEmitContext &ctx, const void *helper);
     void emit_call_typeof(IrEmitContext &ctx);
     void poll_shutdown(IrEmitContext &ctx);
@@ -152,7 +142,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     nari::bytecode::LeafMethodFn compile_leaf_method_for_layout(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const ClassLayout *layout);
 
   private:
-    void emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, int kind_hint = -1, const DirectCallee *dc = nullptr);
+    void emit_ir_call_value(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, const DirectCallee *dc = nullptr);
     void emit_direct_call_guarded(IrEmitContext &ctx, uint32_t argc, uint32_t callee_label_idx, const DirectCallee &d);
     void emit_float_binop(IrEmitContext &ctx, ir::Op op);
     void emit_ir_load_slot(IrEmitContext &ctx, uint32_t slot);
@@ -168,7 +158,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
     void emit_ir_load_cached_capture(IrEmitContext &ctx, int64_t capture_offset, const char *name);
     void emit_ir_store_cached_capture(IrEmitContext &ctx, int64_t capture_offset, const char *name);
     void emit_ir_load_global(IrEmitContext &ctx, uint32_t name_idx);
-    void emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx, const void *slow_helper = nullptr);
+    void emit_ir_load_property(IrEmitContext &ctx, uint32_t name_idx);
     void emit_ir_store_property(IrEmitContext &ctx, uint32_t name_idx);
     void emit_ir_load_this(IrEmitContext &ctx);
     void emit_ir_raw_const(IrEmitContext &ctx, uint64_t raw, const char *name);

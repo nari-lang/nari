@@ -375,70 +375,61 @@ void AsmJITMethodCompiler::emit_ir_load_global(IrEmitContext &ctx, uint32_t name
     fc.push_deferred(raw);
 }
 
-void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32_t name_idx, const void *slow_helper) {
+void AsmJITMethodCompiler::emit_ir_load_property(IrEmitContext &ctx, uint32_t name_idx) {
     auto &cc = ctx.cc;
     auto &fc = ctx.fc;
     auto &vm_reg = ctx.vm_reg;
-    if (!slow_helper) {
-        slow_helper = reinterpret_cast<const void *>(jit_js_get_prop_static);
-    }
-    static const bool disabled = std::getenv("NARI_DISABLE_JS_GET_PROP_STATIC") != nullptr;
-    if (disabled) {
-        call_u32(ctx, slow_helper, name_idx);
-        return;
-    }
 
     Label slow = cc.new_label();
     Label done = cc.new_label();
-    arch::Gp ic = cc.new_gp64("ir_jsgp_ic");
-    arch::load(cc, ic, arch::ptr(vm_reg, static_cast<int>(VMJsGetPropStaticICStartOff)));
-    arch::add_imm(cc, ic, static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(JsGetPropStaticIC)));
+    arch::Gp ic = cc.new_gp64("ir_prop_ic");
+    arch::load(cc, ic, arch::ptr(vm_reg, static_cast<int>(VMPropStaticICStartOff)));
+    arch::add_imm(cc, ic, static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(PropStaticIC)));
 
     arch::Gp endp = fc.get();
-    arch::Gp raw = cc.new_gp64("ir_jsgp_raw");
-    arch::Gp jsgp_tag = cc.new_gp64("ir_jsgp_tag");
+    arch::Gp raw = cc.new_gp64("ir_prop_raw");
+    arch::Gp prop_tag = cc.new_gp64("ir_prop_tag");
     arch::load(cc, raw, arch::ptr(endp, static_cast<int>(-ValSize)));
-    arch::mov_reg(cc, jsgp_tag, raw);
-    arch::shr(cc, jsgp_tag, 48);
-    arch::cmp_imm(cc, jsgp_tag.r32(), Imm(static_cast<int>(tag._heap)));
+    arch::mov_reg(cc, prop_tag, raw);
+    arch::shr(cc, prop_tag, 48);
+    arch::cmp_imm(cc, prop_tag.r32(), Imm(static_cast<int>(tag._heap)));
     arch::jcc(cc, arch::CC::kNE, slow);
 
     arch::zero_extend_48(cc, raw);
-    const bool allow_class_ic = (slow_helper == reinterpret_cast<const void *>(jit_get_property));
     Label class_check = cc.new_label();
     arch::cmp_mem8_imm(cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Object)));
-    arch::jcc(cc, arch::CC::kNE, allow_class_ic ? class_check : slow);
+    arch::jcc(cc, arch::CC::kNE, class_check);
 
-    arch::Gp shape = cc.new_gp64("ir_jsgp_shape");
-    arch::load(cc, shape, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, shape))));
+    arch::Gp shape = cc.new_gp64("ir_prop_shape");
+    arch::load(cc, shape, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, shape))));
     Label primary = cc.new_label();
     arch::cmp_mem(cc, shape, arch::ptr(raw, static_cast<int>(ObjShapeOff)));
     arch::jcc(cc, arch::CC::kEQ, primary);
-    arch::load(cc, shape, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, shape2))));
+    arch::load(cc, shape, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, shape2))));
     arch::cmp_mem(cc, shape, arch::ptr(raw, static_cast<int>(ObjShapeOff)));
     arch::jcc(cc, arch::CC::kNE, slow);
 
-    arch::Gp lazy_mask = cc.new_gp64("ir_jsgp_lazy_mask");
-    arch::load(cc, lazy_mask, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, lazy_mask2))));
-    arch::Gp slot = cc.new_gp64("ir_jsgp_slot");
-    arch::load32_zx_mem(cc, slot, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, slot2))));
+    arch::Gp lazy_mask = cc.new_gp64("ir_prop_lazy_mask");
+    arch::load(cc, lazy_mask, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, lazy_mask2))));
+    arch::Gp slot = cc.new_gp64("ir_prop_slot");
+    arch::load32_zx_mem(cc, slot, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, slot2))));
     Label selected = cc.new_label();
     arch::jmp(cc, selected);
 
     cc.bind(primary);
-    arch::load(cc, lazy_mask, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, lazy_mask))));
-    arch::load32_zx_mem(cc, slot, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::JsGetPropStaticIC, slot))));
+    arch::load(cc, lazy_mask, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, lazy_mask))));
+    arch::load32_zx_mem(cc, slot, arch::ptr(ic, static_cast<int>(NARI_JIT_OFF(bytecode::PropStaticIC, slot))));
 
     cc.bind(selected);
-    arch::Gp object_lazy_mask = cc.new_gp64("ir_jsgp_object_lazy_mask");
+    arch::Gp object_lazy_mask = cc.new_gp64("ir_prop_object_lazy_mask");
     arch::load(cc, object_lazy_mask, arch::ptr(raw, static_cast<int>(ObjLazyFieldMaskOff)));
     arch::and_reg(cc, object_lazy_mask, lazy_mask);
     arch::test_zero(cc, object_lazy_mask);
     arch::jcc(cc, arch::CC::kNE, slow);
 
-    arch::Gp field = cc.new_gp64("ir_jsgp_field");
+    arch::Gp field = cc.new_gp64("ir_prop_field");
     arch::load(cc, field, arch::ptr(raw, static_cast<int>(ObjFieldsStartOff)));
-    arch::Gp fields_end = cc.new_gp64("ir_jsgp_fields_end");
+    arch::Gp fields_end = cc.new_gp64("ir_prop_fields_end");
     arch::load(cc, fields_end, arch::ptr(raw, static_cast<int>(ObjFieldsFinishOff)));
     arch::shl(cc, slot, slot, 3);
     arch::add_reg(cc, field, slot);
@@ -447,19 +438,19 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
     arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), raw);
     arch::jmp(cc, done);
 
-    if (allow_class_ic) {
+    {
         cc.bind(class_check);
         if (name_idx < ctx.chunk.strings.size() && ctx.chunk.strings[name_idx] == "length") {
             Label not_arr = cc.new_label();
             arch::cmp_mem8_imm(cc, arch::ptr8(raw, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(ValueTag::Array)));
             arch::jcc(cc, arch::CC::kNE, not_arr);
-            arch::Gp alen = cc.new_gp64("ir_jsgp_alen");
-            arch::Gp astart = cc.new_gp64("ir_jsgp_ast");
+            arch::Gp alen = cc.new_gp64("ir_prop_alen");
+            arch::Gp astart = cc.new_gp64("ir_prop_ast");
             arch::load(cc, alen, arch::ptr(raw, static_cast<int>(ArrayVecFinishOff)));
             arch::load(cc, astart, arch::ptr(raw, static_cast<int>(ArrayVecStartOff)));
             arch::sub2(cc, alen, astart);
             arch::shr(cc, alen, 3);
-            arch::Gp itag = cc.new_gp64("ir_jsgp_ait");
+            arch::Gp itag = cc.new_gp64("ir_prop_ait");
             arch::nanbox_encode_int(cc, alen, itag);
             arch::store(cc, arch::ptr(endp, static_cast<int>(-ValSize)), alen);
             arch::jmp(cc, done);
@@ -503,7 +494,7 @@ void AsmJITMethodCompiler::emit_ir_js_get_prop_static(IrEmitContext &ctx, uint32
     }
 
     cc.bind(slow);
-    call_u32(ctx, slow_helper, name_idx);
+    call_u32(ctx, reinterpret_cast<const void *>(jit_get_property), name_idx);
     fc.merge_slow_path();
     cc.bind(done);
 }

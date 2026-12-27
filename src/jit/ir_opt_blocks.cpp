@@ -2266,7 +2266,6 @@ bool is_nonfolding_binary(Op op) {
         case Op::IXor:
         case Op::IShl:
         case Op::IShr:
-        case Op::JsBitBinary:
         case Op::StrConcat:
         case Op::Pow:
             return true;
@@ -2604,11 +2603,9 @@ bool simplify_block(Func &f, Block &b) {
                 stack.pop_back();
                 push_existing(v, false);
                 break;
-            case Op::JsTruthy:
             case Op::IsNone:
             case Op::INeg:
             case Op::INot:
-            case Op::JsBitNot:
             case Op::FormatValue:
             case Op::IterArray:
                 if (stack.empty()) {
@@ -3229,7 +3226,6 @@ bool local_value_numbering(Func &f, Block &b) {
                 body.push_back(v);
                 break;
             case Op::Not:
-            case Op::JsTruthy:
             case Op::IsNone:
             case Op::INeg:
             case Op::INot:
@@ -3308,8 +3304,7 @@ bool local_value_numbering(Func &f, Block &b) {
             case Op::IOr:
             case Op::IXor:
             case Op::IShl:
-            case Op::IShr:
-            case Op::JsBitBinary: {
+            case Op::IShr: {
                 if (st.size() < 2) {
                     body.push_back(v);
                     st.clear();

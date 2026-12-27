@@ -124,8 +124,7 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                         }
                         printf("\n");
                     }
-                } else if (op == OpCode::OP_GET_PROPERTY || op == OpCode::OP_JS_GET_PROP_STATIC || op == OpCode::OP_SET_PROPERTY ||
-                           op == OpCode::OP_JS_SET_PROP_STATIC || op == OpCode::OP_JS_POSTINC || op == OpCode::OP_OBJECT_SET) {
+                } else if (op == OpCode::OP_GET_PROPERTY || op == OpCode::OP_SET_PROPERTY || op == OpCode::OP_OBJECT_SET) {
                     printf("%-16s #%u", opcode_name(op), val);
                     if (val < chunk.strings.size()) {
                         printf(" (.%s)", chunk.strings[val].c_str());

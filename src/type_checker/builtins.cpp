@@ -43,7 +43,7 @@ TypeAnnotationPtr TypeCheckerImpl::global_builtin_return_type(const std::string 
     if (is_one_of(name, {"to_string", "typeof", "json_stringify", "__format_value", "from_char_code", "read_line"})) {
         return TypeAnnotation::make_named("string");
     }
-    if (name == "to_number" || name == "__js_to_number") {
+    if (name == "to_number") {
         return TypeAnnotation::make_named("number");
     }
     if (is_one_of(

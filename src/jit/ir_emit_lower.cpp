@@ -220,20 +220,6 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             cc.bind(not_done);
             break;
         }
-        case ir::Op::JsTruthy: {
-            // is_js_truthystatic_cast<bool>(returns) the bool unchanged, so for a Bool operand
-            // this whole operation is the identity and needs no code at all.
-            // Measured: 11,182,828 of 19,216,275 calls (58%) carry TAG_BOOL.
-            // int/heap keep the helper (heap needs string-emptiness rules).
-            Label truthy_skip = cc.new_label();
-            arch::Gp endp = fc.get();
-            arch::load16_zx(cc, cmp_scratch, arch::ptr16(endp, static_cast<int>((-ValSize + tag.word_off))));
-            arch::cmp_imm(cc, cmp_scratch.r32(), Imm(static_cast<int>(tag._bool)));
-            arch::jcc(cc, arch::CC::kEQ, truthy_skip);
-            call0(ctx, reinterpret_cast<const void *>(jit_js_truthy));
-            cc.bind(truthy_skip);
-            break;
-        }
         case ir::Op::IsNone: {
             fc.invalidate();
             InvokeNode *check;
@@ -271,12 +257,6 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
         case ir::Op::IShr:
             call0(ctx, reinterpret_cast<const void *>(jit_rshift));
             break;
-        case ir::Op::JsBitBinary:
-            call_u32(ctx, reinterpret_cast<const void *>(jit_js_bit_binary), in.imm_u32);
-            break;
-        case ir::Op::JsBitNot:
-            call0(ctx, reinterpret_cast<const void *>(jit_js_bit_not));
-            break;
         case ir::Op::LoadIndex: {
             // An integer-only array slot can still be uninitialized on this path.
             bool si = false;
@@ -295,19 +275,10 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             break;
         }
         case ir::Op::LoadProperty:
-            emit_ir_js_get_prop_static(ctx, in.imm_u32, reinterpret_cast<const void *>(jit_get_property));
-            break;
-        case ir::Op::JsGetPropStatic:
-            emit_ir_js_get_prop_static(ctx, in.imm_u32);
+            emit_ir_load_property(ctx, in.imm_u32);
             break;
         case ir::Op::StoreProperty:
             emit_ir_store_property(ctx, in.imm_u32);
-            break;
-        case ir::Op::JsSetPropStatic:
-            call_u32(ctx, reinterpret_cast<const void *>(jit_js_set_prop_static), in.imm_u32);
-            break;
-        case ir::Op::JsPostinc:
-            call_u32(ctx, reinterpret_cast<const void *>(jit_js_postinc), in.imm_u32);
             break;
         case ir::Op::MakeArray:
             call_u32(ctx, reinterpret_cast<const void *>(jit_make_array), in.imm_u32);
@@ -366,10 +337,6 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
                     emit_call_typeof(ctx);
                     break;
                 }
-                if (callee.op == ir::Op::LoadGlobal && callee.imm_u32 == js_to_number_name_idx_) {
-                    call0(ctx, reinterpret_cast<const void *>(jit_call_js_to_number));
-                    break;
-                }
                 if (callee.op == ir::Op::LoadGlobal && callee.imm_u32 == to_number_name_idx_) {
                     call0(ctx, reinterpret_cast<const void *>(jit_call_to_number));
                     break;
@@ -377,7 +344,7 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             }
             {
                 const DirectCallee dc = resolve_direct_callee(ctx, in, in.imm_u32);
-                emit_ir_call_value(ctx, in.imm_u32, static_cast<uint32_t>(in.imm_int), callee_kind_hint(ctx, in), dc.ok ? &dc : nullptr);
+                emit_ir_call_value(ctx, in.imm_u32, static_cast<uint32_t>(in.imm_int), dc.ok ? &dc : nullptr);
             }
             break;
         }
@@ -566,8 +533,7 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
                 arch::load(cc, arg, arch::ptr(endp, offset));
                 arch::store(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), arg);
             }
-            const uint64_t omitted_bits =
-                (irFuncs.meta && irFuncs.meta->js_undefined_params && compile_vm_) ? compile_vm_->js_undefined_value.raw_bits() : Value::none().raw_bits();
+            const uint64_t omitted_bits = Value::none().raw_bits();
             for (uint32_t i = argc; i < irFuncs.num_params; i++) {
                 arch::store_imm(cc, arch::ptr(slot_base, static_cast<int64_t>(i) * ValSize), Imm(static_cast<int64_t>(omitted_bits)));
             }
