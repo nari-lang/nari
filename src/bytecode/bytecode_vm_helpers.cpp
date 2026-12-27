@@ -503,7 +503,7 @@ static void ctor_min_max_args(const nari::ClassMethod *ctor, uint32_t &min_args,
             return;
         }
         max_args++;
-        if (!p.default_value) {
+        if (!p.default_value && !p.is_optional) {
             min_args++;
         }
     }
@@ -807,6 +807,10 @@ void VM::call_user_function(
 #ifndef DISABLE_JIT
 VM::JitMethodEntry VM::resolve_jit_method(uint32_t func_idx, const CapturesList &cell_captures) {
     FunctionMeta &meta = chunk->functions[func_idx];
+#ifdef NARI_AOT_NO_INTERPRETER
+    (void)cell_captures;
+    return meta.jit_entry;
+#else
     if (NARI_LIKELY(meta.jit_entry != nullptr)) {
         return meta.jit_entry;
     }
@@ -826,6 +830,7 @@ VM::JitMethodEntry VM::resolve_jit_method(uint32_t func_idx, const CapturesList 
         meta.jit_entry = compiled;
     }
     return compiled;
+#endif
 }
 
 bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_captures) {
@@ -842,6 +847,9 @@ bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_cap
 }
 #endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+__attribute__((noinline))
+#endif
 void VM::handle_call_stack_overflow() {
     fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
     has_error = true;
@@ -852,6 +860,9 @@ void VM::handle_call_stack_overflow() {
     }
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+__attribute__((noinline))
+#endif
 void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed) {
     const Value missing_arg = Value::none();
     for (size_t i = 0; i < locals_needed; i++) {
@@ -869,6 +880,9 @@ void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t 
     }
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+__attribute__((noinline))
+#endif
 void VM::finish_call_frame(
     FunctionMeta *func,
     uint32_t func_idx,

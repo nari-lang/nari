@@ -201,10 +201,13 @@ bool VM::dispatch_throw(Value error) {
         }
         const std::string displayed_name = frame.function->display_name();
         const std::string &fn_name = (displayed_name.empty() || displayed_name == "<main>") ? "<top level>" : displayed_name;
-        size_t pc_offset = static_cast<size_t>((frame.ip - frame.function->code.data()));
-        // if ip points one byte past the last consumed byte, back off by 1.
-        if (pc_offset > 0) {
-            pc_offset--;
+        size_t pc_offset = 0;
+        if (!frame.function->code.empty() && frame.ip) {
+            pc_offset = static_cast<size_t>(frame.ip - frame.function->code.data());
+            // if ip points one byte past the last consumed byte, back off by 1.
+            if (pc_offset > 0) {
+                pc_offset--;
+            }
         }
         int src_line = frame.function->resolve_line(pc_offset);
         const std::string src_file = frame.function->source_file_for_pc(chunk->strings, pc_offset);
@@ -252,7 +255,7 @@ bool VM::dispatch_throw(Value error) {
 
         // catch_ip must be a valid offset inside the current function
         FunctionMeta *fn = current_function();
-        if (!fn || handler.catch_ip >= fn->code.size()) {
+        if (!fn || fn->code.empty() || handler.catch_ip >= fn->code.size()) {
             fprintf(stderr, "warning: try handler catch_ip=%zu out of range (code.size()=%zu)\n", handler.catch_ip, fn ? fn->code.size() : 0);
             break;
         }
