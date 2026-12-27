@@ -1283,6 +1283,10 @@ bool compile_chunk_to_elf(
             std::vector<std::string> sc = {
                 "clang++",
                 cc_opt,
+                "-fno-pic",
+                "-fno-pie",
+                "-fno-stack-protector",
+                "-fno-ident",
             };
             if (opt_level >= 1) {
                 sc.push_back("-march=native");
@@ -1291,7 +1295,7 @@ bool compile_chunk_to_elf(
             sc.push_back("-fno-unwind-tables");
             if (user_lto) {
                 sc.push_back("-mllvm");
-                sc.push_back("-inline-threshold=375");
+                sc.push_back("-inline-threshold=120");
                 sc.push_back("-mllvm");
                 sc.push_back("-unroll-runtime=false");
                 sc.push_back("-Wno-override-module");
@@ -1304,7 +1308,7 @@ bool compile_chunk_to_elf(
                 std::string mid_bc = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".mid.bc";
                 pass2_bc_temps.push_back(mid_bc);
                 sc.push_back("-mllvm");
-                sc.push_back("-inline-threshold=375");
+                sc.push_back("-inline-threshold=120");
                 sc.push_back("-Wno-override-module");
                 sc.push_back("-c");
                 sc.push_back("-emit-llvm");
@@ -1315,13 +1319,17 @@ bool compile_chunk_to_elf(
                 std::vector<std::string> sc2 = {
                     "clang++",
                     "-O3",
+                    "-fno-pic",
+                    "-fno-pie",
+                    "-fno-stack-protector",
+                    "-fno-ident",
                     "-march=native",
                     "-fno-asynchronous-unwind-tables",
                     "-fno-unwind-tables",
                     "-ffunction-sections",
                     "-fdata-sections",
                     "-mllvm",
-                    "-inline-threshold=375",
+                    "-inline-threshold=120",
                     "-Wno-override-module",
                     "-c",
                     mid_bc,
@@ -1334,7 +1342,7 @@ bool compile_chunk_to_elf(
                 sc.push_back("-fdata-sections");
                 if (opt_level >= 2) {
                     sc.push_back("-mllvm");
-                    sc.push_back("-inline-threshold=375");
+                    sc.push_back("-inline-threshold=120");
                 }
                 sc.push_back("-Wno-override-module");
                 sc.push_back("-c");
@@ -1374,16 +1382,17 @@ bool compile_chunk_to_elf(
         "-Wno-override-module",
         "-stdlib=libc++",
         "-fuse-ld=mold",
+        "-no-pie",
+        "-Wl,--build-id=none",
         "-Wl,-plugin-opt=O3",
-        "-Wl,-plugin-opt=-inline-threshold=375",
-        "-Wl,-plugin-opt=-align-loops=32",
+        "-Wl,-plugin-opt=-inline-threshold=120",
     };
     if (!cache_dir.empty()) {
         cmd.push_back("-Wl,--thinlto-cache-dir=" + cache_dir);
         cmd.push_back("-Wl,--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
     }
     cmd.push_back("-Wl,--gc-sections");
-    cmd.push_back("-Wl,--icf=safe");
+    cmd.push_back("-Wl,--icf=all");
     cmd.push_back("-Wl,--pack-dyn-relocs=relr");
     cmd.push_back("-Wl,--strip-all");
     for (const auto &inp : inputs_for_link) {
@@ -1391,6 +1400,12 @@ bool compile_chunk_to_elf(
     }
 
     if (!needs_interpreter) {
+        // The minimal runtime replaces the few libc++ out-of-line symbols it
+        // uses, so pure-native AOT binaries do not link libc++
+#ifdef __linux__
+        cmd.push_back("-nostdlib++");
+        cmd.push_back("-Wl,--as-needed");
+#endif
         std::string rt_min = find_file_in_runtime_dirs(argv0, "libnari_runtime_min.a");
         std::string cm_min = find_file_in_runtime_dirs(argv0, "libnari_common_min.a");
         if (rt_min.empty() || cm_min.empty()) {
