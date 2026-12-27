@@ -596,7 +596,11 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
             };
             std::function<std::string(std::string)> resolve_expr_return = [&](std::string expr) {
                 if (expr.size() >= 6 && expr.compare(expr.size() - 6, 6, ".await") == 0) {
-                    expr = expr.substr(0, expr.size() - 6);
+                    std::string awaited = resolve_expr_return(expr.substr(0, expr.size() - 6));
+                    if (awaited.size() > 8 && starts_with(awaited, "Handle<") && awaited.back() == '>') {
+                        return awaited.substr(7, awaited.size() - 8);
+                    }
+                    return awaited;
                 }
                 if (!expr.empty() && expr.back() == ')') {
                     int depth = 0;

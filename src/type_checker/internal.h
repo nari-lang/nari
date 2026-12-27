@@ -100,6 +100,7 @@ class TypeCheckerImpl {
     std::vector<std::unordered_map<std::string, VarBinding>> scopes_;
     std::unordered_set<std::string> active_type_params_;
     const TypeAnnotation *current_return_type = nullptr;
+    std::vector<TypeAnnotationPtr> *current_spawn_return_types_ = nullptr;
     std::string current_class_name_;
 
     void report(const std::string &msg, const std::string &file, int line, int col);
@@ -142,6 +143,8 @@ class TypeCheckerImpl {
     bool is_subclass(const std::string &child, const std::string &parent) const;
 
     TypeAnnotationPtr array_element_type(const TypeAnnotation *t) const;
+
+    TypeAnnotationPtr handle_element_type(const TypeAnnotation *t) const;
 
     bool is_array_like(const TypeAnnotation *t) const;
 

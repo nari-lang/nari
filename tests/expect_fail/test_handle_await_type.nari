@@ -1,0 +1,6 @@
+func bad() -> string {
+    let h = spawn { return 42; };
+    return h.await;
+}
+
+print(bad());

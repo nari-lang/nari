@@ -1,0 +1,6 @@
+func takeInt(h: Handle<int>) -> int {
+    return h.await;
+}
+
+let h: Handle<string> = spawn { return "nope"; };
+print(takeInt(h));

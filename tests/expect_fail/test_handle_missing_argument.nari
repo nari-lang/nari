@@ -1,0 +1,2 @@
+let h: Handle = spawn { return 1 };
+print(h.await);

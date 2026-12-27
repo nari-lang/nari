@@ -189,14 +189,20 @@ TypeCheckerImpl::builtin_return_for_single(const TypeAnnotation *resolved, const
                 return TypeAnnotation::make_named("object");
             }
         }
-        if (name == "handle") {
+        if (name == "handle" || name == "Handle") {
             if (member == "ready" || member == "failed") {
                 return TypeAnnotation::make_named("bool");
             }
             if (member == "status_code" || member == "duration") {
                 return TypeAnnotation::make_named("int");
             }
-            if (member == "await" || member == "error") {
+            if (member == "await") {
+                if (auto inner = handle_element_type(resolved)) {
+                    return inner;
+                }
+                return TypeAnnotation::make_named("any");
+            }
+            if (member == "error") {
                 return TypeAnnotation::make_named("any");
             }
         }
@@ -366,13 +372,13 @@ MemberLookup TypeCheckerImpl::member_lookup_single(const TypeAnnotation *resolve
         }
         return missing("regex");
     }
-    if (name == "handle") {
+    if (name == "handle" || name == "Handle") {
         if (is_one_of(member, {"await", "ready", "failed", "error", "status_code", "duration"})) {
             out.kind = MemberLookup::Kind::Field;
             out.type = builtin_return_type(resolved, member, nullptr);
             return out;
         }
-        return missing("handle");
+        return missing(name == "handle" ? "handle" : resolved->to_string());
     }
     if (classes_.count(name)) {
         auto cf = class_fields_.find(name);

@@ -1,0 +1,3 @@
+let dyn: any = spawn { return "nope"; };
+let h: Handle<int> = dyn;
+print(h.await);

@@ -262,13 +262,13 @@ The forms are:
 
 | Form | Meaning | Example |
 | --- | --- | --- |
-| Named | primitives (`int`, `float`, `number`, `string`, `bool`, `boolean`, `null`, `bytes`, `regex`, `handle`), classes, enums, `type` declarations, generic type parameters | `string`, `Point`, `T` |
+| Named | primitives (`int`, `float`, `number`, `string`, `bool`, `boolean`, `null`, `bytes`, `regex`), classes, enums, `type` declarations, generic type parameters | `string`, `Point`, `T` |
 | Union / optional | `A \| B`, and `T?` as sugar for `T \| null` | `int \| string`, `string?` |
 | Array | postfix `[]`, fixed-size `[N]` (FFI fields), `Array<T>` | `int[]`, `u8[16]`, `Array<int>` |
 | Tuple | fixed-length, positional element types | `[int, string]` |
 | Object | structural shape; `?` marks an optional field | `{ x: int, y?: string }` |
 | Function | parameter types (named, `b?: T`, `...rest: T[]`) and result | `(a: int, b?: string) => bool` |
-| Generic | `Name<Arg, ...>`: `Array<T>`, `Map<K, V>`, `Result<T, E>`, user classes/types | `Map<string, int>` |
+| Generic | `Name<Arg, ...>`: `Array<T>`, `Map<K, V>`, `Result<T, E>`, `Handle<T>`, user classes/types | `Map<string, int>`, `Handle<Result<string[], string>>` |
 | Special | `void` (no value), `any` (unchecked), `unknown` (must narrow first), `never` (unreachable) | `-> void`, `x: unknown` |
 
 Parenthesized types group as usual: `(int | string)[]` is an array of unions.
@@ -458,15 +458,34 @@ Refer to [Operators](04-operators.md) for the full rule and for `===`.
 
 ## Handles (Advanced)
 
-Handles represent asynchronous operations (spawn blocks):
+`spawn` blocks evaluate to `Handle<T>`, where `T` is the inferred type of the
+values returned by the spawn body. `.await` waits for completion and produces a
+value of type `T`:
 
 ```nari
-let handle = spawn {
-    return 42;
+func makeCounterHandle() -> Handle<int> {
+    return spawn {
+        return 42;
+    };
+}
+
+let handle: Handle<int> = makeCounterHandle();
+let value: int = handle.await;
+print(value);  // 42
+
+let resultHandle: Handle<Result<string[], string>> = spawn {
+    return Ok(["a", "b"]);
 };
+let result: Result<string[], string> = resultHandle.await;
 
 print(typeof(handle));  // "handle"
 ```
+
+If the spawn body can fall through without returning, its result type includes
+`null` (for example, `Handle<int | null>`). `Handle` requires exactly one type
+argument. A bare lowercase `handle` annotation is still accepted as an untyped
+handle (`Handle<any>`); library functions and native modules return typed handles,
+such as `Handle<Result<string[], string>>` for `fs.list_dir`.
 
 See [Asynchronous Programming](08-async.md) for details.
 

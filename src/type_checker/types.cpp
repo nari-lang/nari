@@ -87,7 +87,7 @@ bool TypeCheckerImpl::is_known_type_name(const std::string &name) const {
     if (is_primitive_name(name) || is_type_param(name)) {
         return true;
     }
-    if (is_one_of(name, {"Array", "Map", "Record", "Promise", "Result", "Option", "error", "Error"})) {
+    if (is_one_of(name, {"Array", "Map", "Record", "Promise", "Result", "Option", "Handle", "error", "Error"})) {
         return true;
     }
     if (starts_with(name, "__builtin_")) {
@@ -104,6 +104,9 @@ void TypeCheckerImpl::validate_type_annotation(const TypeAnnotation *t, const st
         case TypeKind::Named: {
             if (!is_known_type_name(t->name)) {
                 report("unknown type '" + t->name + "'", file, line, col);
+            }
+            if (t->name == "Handle" && t->generic_args.size() != 1) {
+                report("type 'Handle' requires exactly one type argument", file, line, col);
             }
             for (const auto &ga : t->generic_args) {
                 validate_type_annotation(ga.get(), file, line, col);
@@ -226,6 +229,24 @@ TypeAnnotationPtr TypeCheckerImpl::array_element_type(const TypeAnnotation *t) c
     return nullptr;
 }
 
+// Extract the awaited value type of Handle<T> / handle (untyped handle => any).
+TypeAnnotationPtr TypeCheckerImpl::handle_element_type(const TypeAnnotation *t) const {
+    if (!t) {
+        return nullptr;
+    }
+    auto r = resolve_type(t);
+    if (!r || r->kind != TypeKind::Named || r->is_array || r->fixed_array_count > 0) {
+        return nullptr;
+    }
+    if (r->name != "Handle" && r->name != "handle") {
+        return nullptr;
+    }
+    if (!r->generic_args.empty() && r->generic_args[0]) {
+        return r->generic_args[0]->clone();
+    }
+    return TypeAnnotation::make_named("any");
+}
+
 bool TypeCheckerImpl::is_array_like(const TypeAnnotation *t) const {
     if (!t) {
         return false;
@@ -299,6 +320,24 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
             }
         }
         return false;
+    }
+
+    // Handle<T> is a container of its awaited value type. Bare `handle` is
+    // treated as an untyped Handle<any> for compatibility.
+    auto is_handle_named = [](const TypeAnnotation *t) {
+        return t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && (t->name == "handle" || t->name == "Handle");
+    };
+    if (is_handle_named(expected) || is_handle_named(actual)) {
+        if (!is_handle_named(expected) || !is_handle_named(actual)) {
+            return false;
+        }
+        if (actual->generic_args.empty() || expected->generic_args.empty()) {
+            return true;
+        }
+        if (!actual->generic_args[0] || !expected->generic_args[0]) {
+            return true;
+        }
+        return is_assignable(actual->generic_args[0].get(), expected->generic_args[0].get(), depth + 1);
     }
 
     // Expected is 'void': accepts void or null

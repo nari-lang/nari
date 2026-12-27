@@ -119,6 +119,16 @@ struct TypeAnnotation {
         return a;
     }
 
+    static TypeAnnotationPtr make_handle(TypeAnnotationPtr inner) {
+        auto h = make_named("Handle");
+        if (!inner) {
+            inner = make_named("any");
+        }
+        h->generic_params.push_back(inner->to_string());
+        h->generic_args.push_back(std::move(inner));
+        return h;
+    }
+
     static TypeAnnotationPtr make_union(std::vector<TypeAnnotationPtr> members) {
         std::vector<TypeAnnotationPtr> flat;
         auto push_unique = [&](TypeAnnotationPtr m) {

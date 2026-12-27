@@ -1,0 +1,66 @@
+// Handle<T> is a container for the type its .await produces.
+func makeNumber() -> Handle<int> {
+    return spawn {
+        return 42;
+    };
+}
+
+func makeListResult() -> Handle<Result<string[], string>> {
+    return spawn {
+        return Ok(["a", "b"]);
+    };
+}
+
+let h: Handle<int> = makeNumber();
+let n: int = h.await;
+if (n != 42) {
+    panic("Handle<int>.await lost its payload");
+}
+
+let inferred = spawn {
+    return "hello";
+};
+let s: string = inferred.await;
+if (s != "hello") {
+    panic("spawn inference should produce Handle<string>");
+}
+
+let maybe = spawn {
+    if (false) {
+        return 1;
+    }
+};
+let maybe_val: int | null = maybe.await;
+if (maybe_val != null) {
+    panic("spawn that can fall through should include null in Handle<T>");
+}
+
+let result_handle = makeListResult();
+let result: Result<string[], string> = result_handle.await;
+if (result.is_err()) {
+    panic("Handle<Result<string[], string>> awaited to Err");
+}
+
+let int_handle: Handle<int> = spawn { return 1; };
+let number_handle: Handle<number> = int_handle;
+let widened: number = number_handle.await;
+if (widened != 1) {
+    panic("Handle<T> should widen with its payload");
+}
+
+let nested: Handle<Handle<int>> = spawn {
+    return spawn { return 5; };
+};
+let inner: Handle<int> = nested.await;
+if (inner.await != 5) {
+    panic("nested Handle<T> payload failed");
+}
+
+// The legacy lowercase annotation remains an untyped handle.
+let raw: handle = spawn { return 7; };
+let raw_val: any = raw.await;
+if (raw_val != 7) {
+    panic("bare handle .await failed");
+}
+
+print("test_handle_types: PASS");

@@ -6,21 +6,25 @@ Nari provides built-in support for asynchronous operations through `spawn` block
 
 ### Basic spawn
 
-Execute code asynchronously and get a handle. Wait for the result with `.await`:
+Execute code asynchronously and get a `Handle<T>`, where `T` is inferred from
+the body's `return` expressions. Wait for the result with `.await`:
 
 ```nari
-let handle = spawn {
+let handle: Handle<int> = spawn {
     print("This runs asynchronously");
     return 42;
 };
 
-let result = handle.await;
+let result: int = handle.await;
 print(result);  // 42
 ```
 
 A handle recognizes exactly these members: `await`, `ready`, `failed`, `error`,
 `status_code` and `duration`. Anything else, **including `.value`**, silently
 gives `null` rather than raising an error. Always use `.await`.
+`Handle<Result<string, string>>`, for example, awaits to a
+`Result<string, string>`; if the spawn body can fall through without returning,
+`T` includes `null`.
 
 ### HTTP Requests
 
@@ -352,7 +356,7 @@ timer is needed.
 ### Promise-like Pattern
 
 ```nari
-func fetchData(url: string) -> handle {
+func fetchData(url: string) -> Handle<Result<{ status_code: int, body: string, headers: object }, string>> {
     return spawn {
         return http.fetch(url).await;
     };
@@ -399,7 +403,7 @@ let response = handle.await;
 ### Timeout Pattern
 
 ```nari
-func withTimeout(handle: handle, timeout_ms: number) -> any {
+func withTimeout(handle: Handle<any>, timeout_ms: number) -> any {
     let timeoutHandle = spawn {
         set_timeout(func() {}, timeout_ms);
         return null;

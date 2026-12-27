@@ -1,7 +1,7 @@
 // accepts a plain URL string and an optional options object:
 // { method?, headers?, body?, max_bytes?, timeout_ms?, follow_redirects? }
-// returns a handle resolving to Result<{status_code, body, headers}, string>
-export func fetch(url: string, options: object? = null) -> handle {
+// returns Handle<Result<{ status_code: int, body: string, headers: object }, string>>
+export func fetch(url: string, options: object? = null) -> Handle<Result<{ status_code: int, body: string, headers: object }, string>> {
     if (__platform_os() == "emscripten") {
         return spawn {
             return Err("HTTP requests not supported in Emscripten environment!");

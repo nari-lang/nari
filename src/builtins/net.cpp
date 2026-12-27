@@ -148,7 +148,8 @@ Value ScriptRuntime::build_conn_object(nari_socket_t fd, const std::string &remo
     return conn_obj;
 }
 
-// TCP client: net.connect(host, port) -> handle resolving to conn { fd, ip, port, read, write, close }
+// TCP client: net.connect(host, port) -> Handle<Result<{ fd: int, ip: string, port: int }, string>>
+// resolving to conn { fd, ip, port, read, write, close }.
 Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 2) {
         return Value::none();
@@ -178,7 +179,8 @@ Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari
 }
 
 // TCP listen:
-//  net.listen(port) -> handle resolving to server { fd, port, accept, close }
+//  net.listen(port) -> Handle<Result<{ fd: int, port: int }, string>>
+//  resolving to server { fd, port, accept, close }.
 //  port == 0 -> kernel-assigned ephemeral port (read back into server.port).
 Value ScriptRuntime::builtin_net_listen(Value *argvals, size_t argc, const nari::CallExpr *) {
     int port = 0;
@@ -210,7 +212,7 @@ Value ScriptRuntime::builtin_net_listen(Value *argvals, size_t argc, const nari:
     return Value::make_handle(handle);
 }
 
-// accept a single connection from a server. server.accept() -> handle resolving to conn.
+// accept a single connection from a server. server.accept() -> Handle<Result<{ fd: int, ip: string, port: int }, string>>.
 Value ScriptRuntime::builtin_net_accept(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 1 || !argvals[0].is_object()) {
         return Value::none();
@@ -268,7 +270,8 @@ Value ScriptRuntime::build_udp_socket_object(nari_socket_t fd, int port) {
     return sock_obj;
 }
 
-// UDP bind: net.udp_socket(port?) -> handle resolving to { fd, port, send, recv, close }
+// UDP bind: net.udp_socket(port?) -> Handle<Result<{ fd: int, port: int }, string>>
+// resolving to { fd, port, send, recv, close }.
 // port omitted or 0 -> ephemeral.
 Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::CallExpr *) {
     int port = 0;
@@ -296,7 +299,7 @@ Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::C
     return Value::make_handle(handle);
 }
 
-// UDP send: sock.send(host, port, data) -> handle resolving to none.
+// UDP send: sock.send(host, port, data) -> Handle<Result<int, string>> resolving to bytes sent.
 // argvals[0] is the socket object, argvals[1]=host, argvals[2]=port, argvals[3]=data.
 Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 4 || !argvals[0].is_object()) {
@@ -336,7 +339,8 @@ Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::C
     return Value::make_handle(handle);
 }
 
-// UDP recv: sock.recv(timeout_ms?) -> handle resolving to { data, ip, port }.
+// UDP recv: sock.recv(timeout_ms?) -> Handle<Result<{ data: string, ip: string, port: int }, string>>
+// resolving to { data, ip, port }.
 // timeout_ms omitted or <0 -> blocks until a datagram is received or shutdown.
 Value ScriptRuntime::builtin_udp_recv(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 1 || !argvals[0].is_object()) {

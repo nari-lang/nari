@@ -450,8 +450,19 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
     if (name == "regex") {
         return val.is_regex();
     }
-    if (name == "handle") {
-        return val.is_handle();
+    if (name == "handle" || name == "Handle") {
+        if (!val.is_handle()) {
+            return false;
+        }
+        // A completed handle can verify its awaited payload too. Running I/O
+        // handles have no result yet, so only the handle tag is checked now.
+        if (t.args.size() == 1) {
+            const auto &handle = val.get_handle();
+            if (handle && handle->state == HandleData::Completed) {
+                return runtime_type_matches(runtime, handle->result, t.args[0]);
+            }
+        }
+        return true;
     }
     if (name == "bytes") {
         return val.is_bytes();

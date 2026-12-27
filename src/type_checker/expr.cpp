@@ -456,6 +456,8 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                 bind_var(p.name, std::move(pt), p.type != nullptr);
             }
             const TypeAnnotation *saved_ret = this->current_return_type;
+            auto *saved_spawn_returns = this->current_spawn_return_types_;
+            this->current_spawn_return_types_ = nullptr;
             this->current_return_type = fe->return_type.get();
             if (fe->body) {
                 check_block_no_scope(fe->body.get());
@@ -465,6 +467,7 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                 }
             }
             this->current_return_type = saved_ret;
+            this->current_spawn_return_types_ = saved_spawn_returns;
             pop_scope();
             ft->return_type = fe->return_type ? fe->return_type->clone() : TypeAnnotation::make_named("any");
             return ft;
@@ -732,15 +735,27 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
         case ExprKind::Spawn: {
             const auto *sp = static_cast<const SpawnExpr *>(expr);
             // A spawn body is its own function: its `return`s (and `?`
-            // propagations) must not be checked against the enclosing
-            // function's return type.
+            // propagations) are collected into the awaited Handle<T> payload
+            // instead of being checked against the enclosing return type.
             const TypeAnnotation *saved_ret = this->current_return_type;
+            auto *saved_spawn_returns = this->current_spawn_return_types_;
+            std::vector<TypeAnnotationPtr> spawn_returns;
             this->current_return_type = nullptr;
+            this->current_spawn_return_types_ = &spawn_returns;
             if (sp->body) {
                 check_block(sp->body.get());
             }
+            this->current_spawn_return_types_ = saved_spawn_returns;
             this->current_return_type = saved_ret;
-            return TypeAnnotation::make_named("handle");
+
+            TypeAnnotationPtr awaited = spawn_returns.empty() ? TypeAnnotation::make_named("null") : union_of(spawn_returns);
+            if (sp->body && !block_definitely_returns(sp->body.get())) {
+                std::vector<TypeAnnotationPtr> with_null;
+                with_null.push_back(std::move(awaited));
+                with_null.push_back(TypeAnnotation::make_named("null"));
+                awaited = union_of(with_null);
+            }
+            return TypeAnnotation::make_handle(std::move(awaited));
         }
 
         case ExprKind::Spread: {

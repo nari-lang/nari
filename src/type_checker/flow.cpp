@@ -904,6 +904,8 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                     report_node(
                         "cannot return value of type '" + vt->to_string() + "' from function returning '" + this->current_return_type->to_string() + "'", ret
                     );
+                } else if (!this->current_return_type && this->current_spawn_return_types_ && vt) {
+                    this->current_spawn_return_types_->push_back(vt->clone());
                 }
             } else {
                 if (this->current_return_type) {
@@ -911,6 +913,8 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                     if (!is_assignable(void_t.get(), this->current_return_type)) {
                         report_node("empty return in function returning '" + this->current_return_type->to_string() + "'", ret);
                     }
+                } else if (this->current_spawn_return_types_) {
+                    this->current_spawn_return_types_->push_back(TypeAnnotation::make_named("null"));
                 }
             }
             return;

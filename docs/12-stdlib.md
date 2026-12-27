@@ -153,12 +153,12 @@ File system operations.
 
 | Call | Waiting gives |
 |---|---|
-| `fs.read_file(path)` | `Result<string, error>` |
-| `fs.read_file_bytes(path)` | `Result<bytes, error>` |
-| `fs.write_file(path, text)` | `Result` |
-| `fs.append_file(path, text)` | `Result` |
-| `fs.delete_file(path)` | `Result` |
-| `fs.list_dir(path)` | `Result<array, error>` |
+| `fs.read_file(path)` | `Result<string, string>` |
+| `fs.read_file_bytes(path)` | `Result<bytes, string>` |
+| `fs.write_file(path, text)` | `Result<null, string>` |
+| `fs.append_file(path, text)` | `Result<null, string>` |
+| `fs.delete_file(path)` | `Result<bool, string>` |
+| `fs.list_dir(path)` | `Result<string[], string>` |
 | `fs.file_exists(path)` / `fs.exists(path)` | `bool` |
 | `fs.is_directory(path)` | `bool`, synchronous |
 | `fs.is_symlink(path)` | `bool`, synchronous |
@@ -183,7 +183,7 @@ print(content);
 ```
 
 **Parameters:** `path` - File path
-**Returns:** Handle resolving to `Result<string, error>`
+**Returns:** `Handle<Result<string, string>>`
 
 ### fs.read_file_bytes
 
@@ -197,7 +197,7 @@ let back = fs.read_file_bytes("data.bin").await.unwrap();  // bytes([0, 255, 72]
 ```
 
 **Parameters:** `path` - File path
-**Returns:** Handle resolving to `Result<bytes, error>`
+**Returns:** `Handle<Result<bytes, string>>`
 
 ### fs.write_file
 
@@ -213,7 +213,7 @@ fs.write_file("output.txt", "Hello, World!").await.unwrap();
 - `path` - File path
 - `content` - Content to write
 
-**Returns:** Handle resolving to a `Result`
+**Returns:** `Handle<Result<null, string>>`
 
 ### fs.append_file
 
@@ -223,7 +223,7 @@ Append content to a file. Errors are reported in the same way as `fs.write_file`
 fs.append_file("log.txt", "New log entry\n").await?;
 ```
 
-**Returns:** Handle resolving to a `Result`
+**Returns:** `Handle<Result<null, string>>`
 
 ### fs.file_exists / fs.exists
 
@@ -237,7 +237,7 @@ if (fs.file_exists("config.json").await) {
 }
 ```
 
-**Returns:** Handle resolving to a boolean
+**Returns:** `Handle<bool>`
 
 ### fs.is_directory
 
@@ -283,7 +283,7 @@ Delete a file.
 fs.delete_file("temp.txt").await.unwrap();
 ```
 
-**Returns:** Handle resolving to a `Result`
+**Returns:** `Handle<Result<bool, string>>`
 
 ### fs.list_dir
 
@@ -297,7 +297,7 @@ for (file in files) {
 ```
 
 **Parameters:** `path` - Directory path
-**Returns:** Handle resolving to `Result<array, error>`
+**Returns:** `Handle<Result<string[], string>>`
 
 ## Standard Input
 
@@ -434,7 +434,7 @@ let posted = http.fetch("https://api.example.com/items", {
 ```
 
 **Parameters:** `url` - URL string, and an optional options object
-**Returns:** Handle resolving to `Result<response, error>`, where response has:
+**Returns:** `Handle<Result<{ status_code: int, body: string, headers: object }, string>>`, where the response has:
 - `status_code` - HTTP status code
 - `body` - Response body as string
 - `headers` - Response headers
@@ -472,24 +472,26 @@ TCP and UDP networking.
 The modern API is non-blocking and handle-based:
 
 **TCP client/server:**
-- `net.connect(host, port)` - Connect to a TCP server. Returns a handle
-  resolving to a connection `{ fd, ip, port }`.
+- `net.connect(host, port)` - Connect to a TCP server. Returns
+  `Handle<Result<{ fd: int, ip: string, port: int }, string>>`.
 - `net.listen(port)` - Create a TCP listener (pass `null`/`0` for an ephemeral
-  port). Returns a handle resolving to `{ fd, port }`.
-- `net.accept(server)` - Wait for one inbound connection. Returns a handle
-  resolving to a connection object. Loop to keep accepting.
+  port). Returns `Handle<Result<{ fd: int, port: int }, string>>`.
+- `net.accept(server)` - Wait for one inbound connection. Returns
+  `Handle<Result<{ fd: int, ip: string, port: int }, string>>`. Loop to keep accepting.
 - `net.read(conn, cb)` - Read one chunk; `cb(err, data)`.
-- `net.write(conn, data)` - Write data. Returns a handle; wait on it to be sure
-  the write finished.
+- `net.write(conn, data)` - Write data. Returns `Handle<Result<null, string>>`;
+  await it to be sure the write finished.
 - `net.close(conn)` - Close a connection.
 - `net.close_server(server)` - Close a listener.
 
 **UDP:**
 - `net.udp_socket(port)` - Bind a UDP socket (`null`/`0` for ephemeral). Returns
-  a handle resolving to `{ fd, port }`.
-- `net.udp_send(sock, host, port, data)` - Send a datagram. Resolves to bytes sent.
-- `net.udp_recv(sock, timeout_ms)` - Receive one datagram. Resolves to
-  `{ data, ip, port }`. `timeout_ms` is optional (`null`/`0` blocks until shutdown).
+  `Handle<Result<{ fd: int, port: int }, string>>`.
+- `net.udp_send(sock, host, port, data)` - Send a datagram. Returns
+  `Handle<Result<int, string>>`, the bytes sent.
+- `net.udp_recv(sock, timeout_ms)` - Receive one datagram. Returns
+  `Handle<Result<{ data: string, ip: string, port: int }, string>>`. `timeout_ms`
+  is optional (`null`/`0` blocks until shutdown).
 - `net.udp_close(sock)` - Close a UDP socket.
 
 ### net.create_server

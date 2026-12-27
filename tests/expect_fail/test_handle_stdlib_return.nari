@@ -1,0 +1,7 @@
+import http from "std/http";
+
+func bad(url: string) -> Result<string, string> {
+    return http.fetch(url).await;
+}
+
+print(bad("http://localhost"));
