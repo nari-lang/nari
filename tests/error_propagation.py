@@ -33,7 +33,7 @@ def main():
         return result.stdout
 
     diagnostics = {
-        "test_propagation_top_level.nari": "Error: SyntaxError: JSON.parse failed",
+        "test_propagation_top_level.nari": 'Error: ParseError("SyntaxError: JSON.parse failed',
         "test_propagation_interpolation_top_level.nari": "Error: boom",
         "test_propagation_wrong_type.nari": "postfix '?' requires a Result",
         "test_propagation_option.nari": "postfix '?' requires a Result",

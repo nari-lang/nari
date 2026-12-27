@@ -6,13 +6,13 @@
 //  import { Archive } from "std/archive";
 
 export let Archive = {
-    // Archive.list(path) -> Result<[{ name, size, type, mtime }, ...], string>
-    // type: "file" | "dir" | "symlink" | "other"
+    // Archive.list(path) -> Result<[{ name, size, type, mtime }, ...], Error>
+    // type: EntryType enum (EntryType::FileEntry | EntryType::DirEntry | EntryType::SymlinkEntry | EntryType::OtherEntry)
     list: func(path) {
         return __archive_list(path);
     },
 
-    // Archive.extract(archive_path, dest_dir, opts?) -> Result<{ files, bytes }, string>
+    // Archive.extract(archive_path, dest_dir, opts?) -> Result<{ files, bytes }, Error>
     // opts: { max_files?: int=10000, max_bytes?: int=1<<30, allow_links?: bool=false }
     // max_bytes and returned bytes count logical file sizes, including sparse holes.
     // Rejects entries with absolute or escaping paths, and links
@@ -22,7 +22,7 @@ export let Archive = {
         return __archive_extract(archive_path, dest_dir, opts);
     },
 
-    // Archive.create(archive_path, files, opts?) -> Result<{ files, bytes }, string>
+    // Archive.create(archive_path, files, opts?) -> Result<{ files, bytes }, Error>
     // Format inferred from extension: .tar / .tar.gz / .tgz / .zip.
     // `files`: array of either string (source path) or { src, dest }.
     // opts: { base_dir?: string }, when set, string sources are stored relative to base_dir, otherwise the basename is used.

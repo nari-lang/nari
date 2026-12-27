@@ -72,5 +72,10 @@ assert(yearStart.millis == 0, "rollover ms");
 // errors are returned properly
 assert(Date.parse_iso("not a date").is_err(), "parse_iso Err on garbage");
 assert(Date.parse_iso("2025-13-01T00:00:00Z").is_err(), "parse_iso rejects month 13");
+let date_err = match Date.parse_iso("not a date").unwrap_err() {
+    Error::ParseError(_) => true,
+    _ => false
+};
+assert(date_err, "parse_iso garbage is ParseError");
 
 print("All Date tests passed.");

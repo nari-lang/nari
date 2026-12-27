@@ -237,7 +237,7 @@ let inferred_box = new Box("text");
 assert(inferred_box.get() == "text", "generic class inferred field");
 
 // Imported module exports are statically typed
-let parsed: Result<any, string> = JSON.parse("{\"a\": 1}");
+let parsed: Result<any, Error> = JSON.parse("{\"a\": 1}");
 assert(parsed.is_ok(), "imported JSON.parse typed call");
 
 print("test_type_system: PASS");

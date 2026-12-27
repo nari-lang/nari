@@ -19,7 +19,7 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
     }
     const std::string src = argvals[0].get_string();
 
-    static std::atomic<size_t> eval_counter{ 0 };
+    static std::atomic<size_t> eval_counter{0};
     const std::string wrapper_name = "__eval_fn_" + std::to_string(eval_counter.fetch_add(1, std::memory_order_relaxed));
     const std::string eval_toplevel = "__top_level__@<eval>";
     const std::string saved_filename = (call && !call->filename.empty()) ? call->filename : "<eval>";
@@ -254,7 +254,7 @@ Value ScriptRuntime::builtin_setTimeout(Value *argvals, size_t argc, const nari:
         };
 
         if (io_pool) {
-            async_root_set(io_op.get(), { callback_val });
+            async_root_set(io_op.get(), {callback_val});
             pending_timeouts++;
             io_pool->submit(io_op);
         }
@@ -420,7 +420,7 @@ Value ScriptRuntime::builtin_fs_readFile(Value *argvals, size_t argc, const nari
                 handle->result = ScriptRuntime::make_ok(Value::make_string(std::move(io_op->result_string)));
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };
@@ -449,7 +449,7 @@ Value ScriptRuntime::builtin_fs_readFileBytes(Value *argvals, size_t argc, const
                 handle->result = ScriptRuntime::make_ok(Value::make_bytes(reinterpret_cast<const uint8_t *>(raw.data()), raw.size()));
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };
@@ -484,7 +484,7 @@ Value ScriptRuntime::builtin_fs_writeFile(Value *argvals, size_t argc, const nar
                 handle->result = ScriptRuntime::make_ok(Value::none());
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };
@@ -519,7 +519,7 @@ Value ScriptRuntime::builtin_fs_appendFile(Value *argvals, size_t argc, const na
                 handle->result = ScriptRuntime::make_ok(Value::none());
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };
@@ -573,11 +573,11 @@ Value ScriptRuntime::builtin_fs_isSymlink(Value *argvals, size_t argc, const nar
 
 Value ScriptRuntime::builtin_fs_rename(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 2) {
-        return make_err(Value::make_string("rename requires source and destination"));
+        return make_error_result("InvalidInputError", "rename requires source and destination");
     }
     std::error_code error;
     if (!nari::fs::rename(nari::fs::Path(argvals[0].to_string()), nari::fs::Path(argvals[1].to_string()), error)) {
-        return make_err(Value::make_string("rename: " + error.message()));
+        return make_error_result(std_error_kind(error), "rename: " + error.message());
     }
     return make_ok(Value::none());
 }
@@ -615,7 +615,7 @@ Value ScriptRuntime::builtin_fs_deleteFile(Value *argvals, size_t argc, const na
                 handle->result = ScriptRuntime::make_ok(Value::make_bool(io_op->result_bool));
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };
@@ -647,7 +647,7 @@ Value ScriptRuntime::builtin_fs_listDir(Value *argvals, size_t argc, const nari:
                 handle->result = ScriptRuntime::make_ok(Value::make_array(std::move(arr)));
                 handle->state = HandleData::Completed;
             } else {
-                handle->result = ScriptRuntime::make_err(Value::make_string(io_op->error_msg));
+                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
                 handle->state = HandleData::Completed;
             }
         };

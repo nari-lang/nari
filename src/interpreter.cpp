@@ -78,10 +78,10 @@ int main(int argc, char **argv) {
         return nari::fmt::run_fmt(argc - 1, argv + 1);
     }
 
-    const char *usage = { "Usage: nari [--repl] [--dap] "
-                          "[--trace-level=<none|error|info|debug>] "
-                          "<script.nari | compiled.naric> [script args...]\n"
-                          "       nari fmt [options] <files...>  (format source code; see 'nari fmt --help')\n" };
+    const char *usage = {"Usage: nari [--repl] [--dap] "
+                         "[--trace-level=<none|error|info|debug>] "
+                         "<script.nari | compiled.naric> [script args...]\n"
+                         "       nari fmt [options] <files...>  (format source code; see 'nari fmt --help')\n"};
 
     // --dap: start as a Debug Adapter Protocol server on stdin/stdout.
     {

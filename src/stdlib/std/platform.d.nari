@@ -1,11 +1,11 @@
 // std/platform is a native module. This file is declarations for the LSP only.
 
-// CPU type, like "x86_64".
-export const arch = "";
-// OS name, like "linux".
-export const os = "";
-// Byte order: "little" or "big".
-export const endianness = "";
+// CPU type, returned as an Arch enum variant.
+export const arch: Arch = Arch::UnknownArch;
+// OS name, returned as an OS enum variant.
+export const os: OS = OS::UnknownOS;
+// Byte order, returned as an Endianness enum variant.
+export const endianness: Endianness = Endianness::LittleEndian;
 // True if the JIT is on.
 export const jit = false;
 // This machine's name.

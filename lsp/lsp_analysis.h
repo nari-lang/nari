@@ -11,6 +11,7 @@ using json = JsonValue;
 #include "ast.h"
 #include "core_types.h"
 #include "parser_api.h"
+#include "type_checker/checker.h"
 #endif
 
 #include <filesystem>
@@ -38,7 +39,7 @@ void collect_local_decls_stmts(const std::vector<nari::StmtPtr> &stmts, std::vec
 
 void collect_local_decls_stmt(const nari::Stmt *stmt, std::vector<LocalDecl> &out);
 
-void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics);
+void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics, nari::TypeCheckInfo *type_info = nullptr);
 
 void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics);
 
@@ -53,6 +54,12 @@ int resolve_identifier_col(const std::vector<std::string> &source_lines, const s
 std::string infer_annotation_type(const nari::TypeAnnotation *t);
 
 std::string normalize_method_receiver_type(std::string type_name);
+
+// Split "Base<A, B>" on top-level commas. Returns {} when not that generic.
+std::vector<std::string> split_generic_type_args(const std::string &type_name, const std::string &base);
+
+// Detail string for a member on system generic types like Handle<T>, Result<T, E>, Option<T>.
+std::string type_member_detail(const std::string &type_name, const std::string &member);
 
 std::string infer_expr_type(const nari::Expr *e);
 
@@ -104,12 +111,13 @@ const ObjectLiteralInfo *find_object_literal_info(
 void walk_stmts(
     const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path, const std::vector<std::string> &source_lines,
     int scope_fn_line = 0, std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr,
-    const std::string &source_file = ""
+    const std::string &source_file = "", const nari::TypeCheckInfo *type_info = nullptr
 );
 
 std::vector<SymInfo> collect_symbols(
     const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines,
-    std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr
+    std::vector<ObjectLiteralInfo> *object_literals = nullptr, std::vector<ClassInfo> *classes = nullptr,
+    const nari::TypeCheckInfo *type_info = nullptr
 );
 
 std::vector<ClassInfo> collect_classes();

@@ -104,11 +104,11 @@ enum Message {
     Image { url: string, width: number, height: number }
 }
 
-let msg = Image("photo.png", 640, 480);
+let msg = Message::Image("photo.png", 640, 480);
 
 match msg {
-    Text(data)  => print("text: " + data.content),
-    Image(data) => print("image: " + data.url + " " + to_string(data.width))
+    Message::Text(data)  => print("text: " + data.content),
+    Message::Image(data) => print("image: " + data.url + " " + to_string(data.width))
 }
 ```
 
@@ -117,8 +117,7 @@ in a match arm is an object with the named fields.
 
 ## Creating Enum Values
 
-Declaring an `enum` generates a constructor function for each variant, named
-after the variant:
+Refer to enum variants through their enum name using `::`:
 
 ```nari
 enum Direction {
@@ -126,20 +125,33 @@ enum Direction {
     South
 }
 
-let d = North();        // unit variants take no arguments
-let success = Ok(42);   // tuple variants take positional arguments
-let failure = Err("something went wrong");
+let d = Direction::North;          // unit variant: a value, no parentheses
+let success = Result::Ok(42);      // tuple variant: constructor call
+let failure = Result::Err(Error::ParseError("something went wrong"));
 ```
+
+Scoping makes variant ownership explicit and prevents collisions between
+enums. For example, two enums may both declare a `Pending` variant and they
+remain distinct as `First::Pending` and `Second::Pending`. An unscoped
+reference to a variant name shared by multiple enums is a compile-time error.
+
+Unit variants are values (`OS::Linux`, `Option::None`), while variants with
+data are called like functions (`Result::Ok(value)`,
+`Error::ParseError(message)`). The short prelude names `Ok`, `Err`, `Some`,
+and `None` are still accepted for compatibility, but scoped names are
+preferred.
+
+In the interactive REPL, typing an enum name by itself (for example `OS` or
+`Result`) prints its variants and their payload types.
 
 An enum value knows which variant it is without storing that in a visible
 field. `keys()` and printing only show real data and methods, for example,
-`print(Ok(42))` prints `Ok(42)`. There is no supported way to fake an enum
-value with a hand-made object: `match` and the `?` operator only recognize
+`print(Result::Ok(42))` prints `Ok(42)`. There is no supported way to fake an
+enum value with a hand-made object: `match` and the `?` operator only recognize
 values built by a variant constructor.
 
-The standard library provides `Ok`, `Err`, `Some`, and `None` constructors
-(from the `Result` and `Option` enums). Their values also come with helper
-methods:
+The standard library provides `Result` and `Option`, whose values also come
+with helper methods:
 
 - **Option:** `is_some()`, `is_none()`, `unwrap()`, `unwrap_or(default)`,
   `map(fn)`, `and_then(fn)`, `or_else(fn)`, `filter(fn)`
@@ -147,17 +159,14 @@ methods:
   `unwrap_err()`, `map(fn)`, `map_err(fn)`, `and_then(fn)`, `or_else(fn)`
 
 ```nari
-let x = Some(42);
+let x = Option::Some(42);
 print(x.unwrap());          // 42
 print(x.map(func(v) { return v * 2; }).unwrap());  // 84
 
-let r = Ok(10);
+let r = Result::Ok(10);
 print(r.is_ok());           // true
 print(r.unwrap_or(0));      // 10
 ```
-
-The same applies to enums you declare yourself: constructors are generated
-for every variant, so `Some(x)` and `Red()` work without defining anything.
 
 ## Pattern Matching
 
@@ -180,16 +189,22 @@ match expression {
 Match and destructure enum variants:
 
 ```nari
-let result = Ok(42);
+let result = Result::Ok(42);
 
 match result {
-    Ok(value) => print("Success: " + to_string(value)),
-    Err(error) => print("Error: " + error)
+    Result::Ok(value) => print("Success: " + to_string(value)),
+    Result::Err(error) => print("Error: " + error)
 }
 // Prints: "Success: 42"
 ```
 
-The pattern `Ok(value)` matches Ok variants and binds the data to `value`.
+The pattern `Result::Ok(value)` matches `Ok` variants and binds the data to
+`value`. Qualified patterns also check the owning enum, so `A::X` never
+matches a value of `B::X`.
+
+Unqualified patterns such as `Ok(value)`, `Err(error)`, or `None` still work
+when the variant name is unique across the enums in scope; qualification is
+only required to disambiguate colliding variant names.
 
 #### Literal Patterns
 
@@ -228,8 +243,8 @@ Match anything without binding:
 
 ```nari
 match someValue {
-    Ok(_) => print("Success (don't care about value)"),
-    Err(_) => print("Error (don't care about details)")
+    Result::Ok(_) => print("Success (don't care about value)"),
+    Result::Err(_) => print("Error (don't care about details)")
 }
 ```
 

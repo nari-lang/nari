@@ -725,10 +725,10 @@ global SHADER_LOC_MAP_DIFFUSE = SHADER_LOC_MAP_ALBEDO;
 global SHADER_LOC_MAP_SPECULAR = SHADER_LOC_MAP_METALNESS;
 
 func load_raylib() -> any {
-    if (platform.os == "windows") {
+    if (platform.os == OS::Windows) {
         import lib from "raylib.dll"
         return lib;
-    } else if (platform.os == "macos") {
+    } else if (platform.os == OS::MacOS) {
         import lib from "libraylib.dylib"
         return lib;
     } else {

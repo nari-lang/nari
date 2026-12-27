@@ -7,6 +7,7 @@
 #include "builtins/builtin_lists.h"
 #include "common_data.h"
 #include "module_origin.h"
+#include "prelude_enums.h"
 #include "type_checker/checker.h"
 
 #include <cctype>
@@ -262,9 +263,9 @@ void collect_local_decls_stmt(const nari::Stmt *stmt, std::vector<LocalDecl> &ou
 // Type-system diagnostics: run the same compile-time checker the compiler
 // uses (required annotations, assignability, arity, definite returns) over
 // the parsed document and surface its errors for this file.
-void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics) {
+void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics, nari::TypeCheckInfo *type_info) {
     std::vector<nari::TypeCheckError> errors;
-    nari::type_check_program(funcs, errors);
+    nari::type_check_program(funcs, errors, type_info);
     for (const auto &err : errors) {
         if (!err.filename.empty() && err.filename != doc_filename) {
             continue;
@@ -501,10 +502,7 @@ std::string infer_annotation_type(const nari::TypeAnnotation *t) {
     if (!t) {
         return "";
     }
-    if (t->is_array) {
-        return "array";
-    }
-    return t->name;
+    return t->to_string();
 }
 
 std::string normalize_method_receiver_type(std::string type_name) {
@@ -517,12 +515,194 @@ std::string normalize_method_receiver_type(std::string type_name) {
     if (type_name == "strings") {
         return "string";
     }
+    if (type_name.size() >= 2 && type_name.compare(type_name.size() - 2, 2, "[]") == 0) {
+        return "array";
+    }
+    if (starts_with(type_name, "Array<") || type_name == "Array") {
+        return "array";
+    }
     return type_name;
+}
+
+static std::string trim_lsp_type(std::string s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+}
+
+std::vector<std::string> split_generic_type_args(const std::string &type_name, const std::string &base) {
+    std::string t = trim_lsp_type(type_name);
+    if (t.size() <= base.size() + 2 || t.compare(0, base.size(), base) != 0 || t[base.size()] != '<' || t.back() != '>') {
+        return {};
+    }
+    std::vector<std::string> args;
+    int depth = 0;
+    bool in_str = false;
+    char quote = 0;
+    size_t start = base.size() + 1;
+    for (size_t i = start; i + 1 < t.size(); ++i) {
+        char c = t[i];
+        if (in_str) {
+            if (c == '\\') {
+                ++i;
+            } else if (c == quote) {
+                in_str = false;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            in_str = true;
+            quote = c;
+            continue;
+        }
+        if (c == '<' || c == '(' || c == '[' || c == '{') {
+            ++depth;
+        } else if (c == '>' || c == ')' || c == ']' || c == '}') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (c == ',' && depth == 0) {
+            args.push_back(trim_lsp_type(t.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    std::string last = trim_lsp_type(t.substr(start, t.size() - start - 1));
+    if (!last.empty()) {
+        args.push_back(std::move(last));
+    }
+    return args;
+}
+
+std::string type_member_detail(const std::string &type_name, const std::string &member) {
+    std::string t = trim_lsp_type(type_name);
+    if (starts_with(t, "Handle")) {
+        auto args = split_generic_type_args(t, "Handle");
+        std::string inner = args.empty() ? "any" : args[0];
+        if (member == "await") {
+            return "await: " + inner;
+        }
+        if (member == "ready" || member == "failed") {
+            return member + ": bool";
+        }
+        if (member == "error") {
+            return "error: any";
+        }
+        if (member == "status_code" || member == "duration") {
+            return member + ": int";
+        }
+        return "";
+    }
+    if (starts_with(t, "Result")) {
+        auto args = split_generic_type_args(t, "Result");
+        std::string ok_ty = args.size() > 0 ? args[0] : "any";
+        std::string err_ty = args.size() > 1 ? args[1] : "any";
+        if (member == "is_ok" || member == "is_err") {
+            return "func " + member + "() -> bool";
+        }
+        if (member == "unwrap") {
+            return "func unwrap() -> " + ok_ty;
+        }
+        if (member == "unwrap_err") {
+            return "func unwrap_err() -> " + err_ty;
+        }
+        if (member == "expect") {
+            return "func expect(msg: string) -> " + ok_ty;
+        }
+        if (member == "unwrap_or") {
+            return "func unwrap_or(default: " + ok_ty + ") -> " + ok_ty;
+        }
+        if (member == "map" || member == "map_err" || member == "and_then" || member == "or_else") {
+            return "func " + member + "(f: function)";
+        }
+        return "";
+    }
+    if (starts_with(t, "Option")) {
+        auto args = split_generic_type_args(t, "Option");
+        std::string val_ty = args.empty() ? "any" : args[0];
+        if (member == "is_some" || member == "is_none") {
+            return "func " + member + "() -> bool";
+        }
+        if (member == "unwrap") {
+            return "func unwrap() -> " + val_ty;
+        }
+        if (member == "expect") {
+            return "func expect(msg: string) -> " + val_ty;
+        }
+        if (member == "unwrap_or") {
+            return "func unwrap_or(default: " + val_ty + ") -> " + val_ty;
+        }
+        if (member == "map" || member == "and_then" || member == "or_else" || member == "filter") {
+            return "func " + member + "(f: function)";
+        }
+        return "";
+    }
+    return "";
+}
+
+static std::string unwrap_special_member_type(const std::string &type_name, const std::string &member) {
+    std::string t = trim_lsp_type(type_name);
+    if (starts_with(t, "Handle") && member == "await") {
+        auto args = split_generic_type_args(t, "Handle");
+        return args.empty() ? "any" : args[0];
+    }
+    if (starts_with(t, "Result")) {
+        auto args = split_generic_type_args(t, "Result");
+        std::string ok_ty = args.size() > 0 ? args[0] : "any";
+        std::string err_ty = args.size() > 1 ? args[1] : "any";
+        if (member == "unwrap" || member == "expect" || member == "unwrap_or" || member == "map" || member == "and_then" || member == "or_else") {
+            return ok_ty;
+        }
+        if (member == "unwrap_err") {
+            return err_ty;
+        }
+        if (member == "is_ok" || member == "is_err") {
+            return "bool";
+        }
+        return "";
+    }
+    if (starts_with(t, "Option")) {
+        auto args = split_generic_type_args(t, "Option");
+        std::string val_ty = args.empty() ? "any" : args[0];
+        if (member == "unwrap" || member == "expect" || member == "unwrap_or" || member == "map" || member == "and_then" || member == "or_else" ||
+            member == "filter") {
+            return val_ty;
+        }
+        if (member == "is_some" || member == "is_none") {
+            return "bool";
+        }
+        return "";
+    }
+    return "";
+}
+
+static std::string detail_return_type(const std::string &detail) {
+    size_t arrow = detail.rfind(" -> ");
+    if (arrow == std::string::npos) {
+        return "";
+    }
+    return trim_lsp_type(detail.substr(arrow + 4));
 }
 
 // The parser registry only holds the current document's enums (it is
 // cleared per parse), so the prelude enums also need a fallback entry.
 std::string variant_ctor_enum_name(const std::string &name) {
+    const size_t sep = name.find("::");
+    if (sep != std::string::npos) {
+        const std::string enum_name = name.substr(0, sep);
+        const std::string variant_name = name.substr(sep + 2);
+        auto it = Parser::get_all_registered_enums().find(enum_name);
+        if (it != Parser::get_all_registered_enums().end() && it->second) {
+            for (const auto &variant : it->second->variants) {
+                if (variant.name == variant_name) {
+                    return enum_name;
+                }
+            }
+        }
+        if (!nari::prelude_enums::enum_for_variant(enum_name, variant_name).empty()) {
+            return enum_name;
+        }
+        return "";
+    }
     for (const auto &[enum_name, decl] : Parser::get_all_registered_enums()) {
         if (!decl) {
             continue;
@@ -533,11 +713,8 @@ std::string variant_ctor_enum_name(const std::string &name) {
             }
         }
     }
-    if (name == "Ok" || name == "Err") {
-        return "Result";
-    }
-    if (name == "Some" || name == "None") {
-        return "Option";
+    if (std::string_view owner = nari::prelude_enums::enum_for_unscoped_variant(name); !owner.empty()) {
+        return std::string(owner);
     }
     return "";
 }
@@ -547,6 +724,14 @@ std::string infer_expr_type(const nari::Expr *e) {
         return "";
     }
     switch (e->kind) {
+        case nari::ExprKind::Ident: {
+            const auto *ident = static_cast<const nari::IdentExpr *>(e);
+            std::string en = variant_ctor_enum_name(ident->name);
+            if (!en.empty()) {
+                return en;
+            }
+            return "";
+        }
         case nari::ExprKind::Regex:
             return "regex";
         case nari::ExprKind::String:
@@ -938,6 +1123,10 @@ std::string infer_expr_type(const nari::Expr *e, const ExprInferContext &ctx) {
     if (e->kind == nari::ExprKind::Member) {
         const auto *member = static_cast<const nari::MemberExpr *>(e);
         std::string receiver_type = infer_expr_type(member->object.get(), ctx);
+        std::string special = unwrap_special_member_type(receiver_type, member->member);
+        if (!special.empty()) {
+            return special;
+        }
         if (const MemberInfo *info = find_class_member(ctx.classes, receiver_type, member->member)) {
             return info->return_type;
         }
@@ -961,8 +1150,47 @@ std::string infer_expr_type(const nari::Expr *e, const ExprInferContext &ctx) {
     if (call->callee && call->callee->kind == nari::ExprKind::Member) {
         const auto *member = static_cast<const nari::MemberExpr *>(call->callee.get());
         std::string receiver_type = infer_expr_type(member->object.get(), ctx);
+        std::string special = unwrap_special_member_type(receiver_type, member->member);
+        if (!special.empty()) {
+            return special;
+        }
         if (const MemberInfo *info = find_class_member(ctx.classes, receiver_type, member->member)) {
             return info->return_type;
+        }
+        if (member->object && member->object->kind == nari::ExprKind::Ident) {
+            const auto *obj_ident = static_cast<const nari::IdentExpr *>(member->object.get());
+            if (const SymInfo *obj_sym = find_symbol_in_scope(ctx.symbols, obj_ident->name, ctx.source_file, ctx.line);
+                obj_sym && obj_sym->kind == CK_Module) {
+                for (const auto &sym : ctx.symbols) {
+                    if (sym.source_file == obj_sym->source_file && sym.name == member->member && sym.kind != CK_Module) {
+                        if (!sym.call_return_type.empty()) {
+                            return sym.call_return_type;
+                        }
+                        if (std::string rt = detail_return_type(sym.detail); !rt.empty()) {
+                            return rt;
+                        }
+                    }
+                }
+                if (starts_with(obj_sym->source_file, "<std>/")) {
+                    const std::string &src = nari_std_module_source(obj_sym->source_file.substr(6));
+                    std::istringstream ss(src);
+                    std::string line;
+                    const std::string prefix = "export func " + member->member + "(";
+                    while (std::getline(ss, line)) {
+                        line = trim_lsp_type(line);
+                        if (!starts_with(line, prefix)) {
+                            continue;
+                        }
+                        size_t brace = line.rfind('{');
+                        if (brace != std::string::npos) {
+                            line = trim_lsp_type(line.substr(0, brace));
+                        }
+                        if (std::string rt = detail_return_type(line); !rt.empty()) {
+                            return rt;
+                        }
+                    }
+                }
+            }
         }
     }
     return "";
@@ -1099,8 +1327,23 @@ const ObjectLiteralInfo *find_object_literal_info(
 
 void walk_stmts(
     const std::vector<nari::StmtPtr> &stmts, std::vector<SymInfo> &out, const StringMap &ns_to_path, const std::vector<std::string> &source_lines,
-    int scope_fn_line, std::vector<ObjectLiteralInfo> *object_literals, std::vector<ClassInfo> *classes, const std::string &source_file
+    int scope_fn_line, std::vector<ObjectLiteralInfo> *object_literals, std::vector<ClassInfo> *classes, const std::string &source_file,
+    const nari::TypeCheckInfo *type_info
 ) {
+    auto declared_type = [&](const nari::Stmt *node, const std::string &name) -> std::string {
+        if (!type_info || !node || name.empty()) {
+            return "";
+        }
+        auto sit = type_info->declarations.find(node);
+        if (sit == type_info->declarations.end()) {
+            return "";
+        }
+        auto nit = sit->second.find(name);
+        if (nit == sit->second.end()) {
+            return "";
+        }
+        return nit->second;
+    };
     for (const auto &sptr : stmts) {
         if (!sptr) {
             continue;
@@ -1157,7 +1400,7 @@ void walk_stmts(
                             out.push_back(std::move(param_info));
                         }
                         if (fn->body) {
-                            walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, fn->line, object_literals, classes, source_file);
+                            walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, fn->line, object_literals, classes, source_file, type_info);
                         }
                     }
                 }
@@ -1193,8 +1436,14 @@ void walk_stmts(
                     if (is_import) {
                         out.push_back({ vd->name, import_detail, CK_Module, s->line, decl_col, import_source_path });
                     } else {
-                        std::string itype = classes ? infer_expr_type(vd->initializerExpr.get(), ExprInferContext{ out, *classes, source_file, s->line })
-                                                    : infer_expr_type(vd->initializerExpr.get());
+                        std::string itype = vd->type ? vd->type->to_string() : declared_type(s, vd->name);
+                        if (!vd->type && (itype.empty() || itype == "any")) {
+                            std::string inferred = classes ? infer_expr_type(vd->initializerExpr.get(), ExprInferContext{ out, *classes, source_file, s->line })
+                                                           : infer_expr_type(vd->initializerExpr.get());
+                            if (!inferred.empty()) {
+                                itype = std::move(inferred);
+                            }
+                        }
                         std::string det;
                         if (!itype.empty()) {
                             det = (vd->is_global ? "global " : "") + itype + " " + vd->name;
@@ -1261,9 +1510,10 @@ void walk_stmts(
                 for (const auto &nm : vd->array_names) {
                     if (!nm.empty()) {
                         int decl_col = resolve_identifier_col(source_lines, nm, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
-
-                        SymInfo si{ nm, "variable", CK_Variable, s->line, decl_col, source_file };
+                        std::string itype = declared_type(s, nm);
+                        SymInfo si{ nm, itype.empty() ? "variable" : itype + " " + nm, CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
+                        si.inferred_type = itype;
                         out.push_back(std::move(si));
                     }
                 }
@@ -1272,9 +1522,10 @@ void walk_stmts(
                     (void)key;
                     if (!local.empty()) {
                         int decl_col = resolve_identifier_col(source_lines, local, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
-
-                        SymInfo si{ local, "variable", CK_Variable, s->line, decl_col, source_file };
+                        std::string itype = declared_type(s, local);
+                        SymInfo si{ local, itype.empty() ? "variable" : itype + " " + local, CK_Variable, s->line, decl_col, source_file };
                         si.scope_fn_line = scope_fn_line;
+                        si.inferred_type = itype;
                         out.push_back(std::move(si));
                     }
                 }
@@ -1284,40 +1535,42 @@ void walk_stmts(
             const auto *fe = static_cast<const nari::ForEachStmt *>(s);
             if (!fe->var.empty()) {
                 int decl_col = resolve_identifier_col(source_lines, fe->var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
-
-                SymInfo si{ fe->var, "variable", CK_Variable, s->line, decl_col, source_file };
+                std::string itype = declared_type(s, fe->var);
+                SymInfo si{ fe->var, itype.empty() ? "variable" : itype + " " + fe->var, CK_Variable, s->line, decl_col, source_file };
                 si.scope_fn_line = scope_fn_line;
+                si.inferred_type = itype;
                 out.push_back(std::move(si));
             }
             if (!fe->val_var.empty()) {
                 int decl_col = resolve_identifier_col(source_lines, fe->val_var, s->line, s->col, (s->col > 1) ? static_cast<size_t>(s->col - 1) : 0u);
-
-                SymInfo si{ fe->val_var, "variable", CK_Variable, s->line, decl_col, source_file };
+                std::string itype = declared_type(s, fe->val_var);
+                SymInfo si{ fe->val_var, itype.empty() ? "variable" : itype + " " + fe->val_var, CK_Variable, s->line, decl_col, source_file };
                 si.scope_fn_line = scope_fn_line;
+                si.inferred_type = itype;
                 out.push_back(std::move(si));
             }
             if (fe->body && fe->body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(fe->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
 
         } else if (s->stmt_kind == nari::StmtKind::Block) {
-            walk_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes, source_file);
+            walk_stmts(static_cast<const nari::BlockStmt *>(s)->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes, source_file, type_info);
 
         } else if (s->stmt_kind == nari::StmtKind::If) {
             const auto *is = static_cast<const nari::IfStmt *>(s);
             if (is->then_branch && is->then_branch->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(is->then_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
             if (is->else_branch && is->else_branch->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(is->else_branch.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
 
@@ -1326,7 +1579,7 @@ void walk_stmts(
             if (ws->body && ws->body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(ws->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
 
@@ -1336,15 +1589,17 @@ void walk_stmts(
                 const auto *vd = static_cast<const nari::VarDeclStmt *>(fs->init.get());
                 if (!vd->name.empty()) {
                     int decl_col = resolve_identifier_col(source_lines, vd->name, vd->line, vd->col, (vd->col > 1) ? static_cast<size_t>(vd->col - 1) : 0u);
-                    SymInfo si{ vd->name, "variable", CK_Variable, vd->line, decl_col, source_file };
+                    std::string itype = vd->type ? vd->type->to_string() : declared_type(fs->init.get(), vd->name);
+                    SymInfo si{ vd->name, itype.empty() ? "variable" : itype + " " + vd->name, CK_Variable, vd->line, decl_col, source_file };
                     si.scope_fn_line = scope_fn_line;
+                    si.inferred_type = itype;
                     out.push_back(std::move(si));
                 }
             }
             if (fs->body && fs->body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(fs->body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
         } else if (s->stmt_kind == nari::StmtKind::Switch) {
@@ -1353,14 +1608,14 @@ void walk_stmts(
                 if (c.body && c.body->stmt_kind == nari::StmtKind::Block) {
                     walk_stmts(
                         static_cast<const nari::BlockStmt *>(c.body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                        source_file
+                        source_file, type_info
                     );
                 }
             }
             if (ss->default_body && ss->default_body->stmt_kind == nari::StmtKind::Block) {
                 walk_stmts(
                     static_cast<const nari::BlockStmt *>(ss->default_body.get())->stmts, out, ns_to_path, source_lines, scope_fn_line, object_literals, classes,
-                    source_file
+                    source_file, type_info
                 );
             }
         }
@@ -1369,7 +1624,7 @@ void walk_stmts(
 
 std::vector<SymInfo> collect_symbols(
     const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, std::vector<ObjectLiteralInfo> *object_literals,
-    std::vector<ClassInfo> *classes
+    std::vector<ClassInfo> *classes, const nari::TypeCheckInfo *type_info
 ) {
     std::vector<SymInfo> out;
 
@@ -1391,7 +1646,7 @@ std::vector<SymInfo> collect_symbols(
             // their source file so goto-def can navigate to them.
             if (fn->body) {
                 size_t before = out.size();
-                walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, 0, object_literals, classes, fn->filename);
+                walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, 0, object_literals, classes, fn->filename, type_info);
                 for (size_t j = before; j < out.size(); ++j) {
                     if (out[j].source_file.empty()) {
                         out[j].source_file = fn->filename;
@@ -1467,7 +1722,7 @@ std::vector<SymInfo> collect_symbols(
                 out.push_back(std::move(paramInfo));
             }
             if (fn->body) {
-                walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, fn->line, object_literals, classes, fn->filename);
+                walk_stmts(fn->body->stmts, out, ns_to_path, source_lines, fn->line, object_literals, classes, fn->filename, type_info);
             }
         }
     }
@@ -1598,7 +1853,7 @@ std::vector<SymInfo> collect_symbols(
             if (method.body) {
                 walk_stmts(
                     method.body->stmts, out, ns_to_path, source_lines, method.line, object_literals, classes,
-                    method.filename.empty() ? cd->filename : method.filename
+                    method.filename.empty() ? cd->filename : method.filename, type_info
                 );
             }
         }

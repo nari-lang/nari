@@ -79,17 +79,19 @@ struct MemberLookup {
 
 class TypeCheckerImpl {
   public:
-    explicit TypeCheckerImpl(std::vector<TypeCheckError> &errs);
+    explicit TypeCheckerImpl(std::vector<TypeCheckError> &errs, TypeCheckInfo *info = nullptr);
     bool check(const std::vector<FunctionPtr> &functions);
 
   private:
     std::vector<TypeCheckError> &errors;
+    TypeCheckInfo *info = nullptr;
 
     // Declared symbols
     std::unordered_map<std::string, const TypeDecl *> types_;
     std::unordered_map<std::string, const ClassDecl *> classes_;
     std::unordered_map<std::string, const EnumDecl *> enums_;
     std::unordered_map<std::string, std::string> enum_variant_to_enum_;
+    std::unordered_set<std::string> ambiguous_enum_variants_;
     std::unordered_map<std::string, FuncSig> func_sigs_;
     std::unordered_map<std::string, std::unordered_map<std::string, FuncSig>> class_methods_;
     std::unordered_map<std::string, std::unordered_map<std::string, TypeAnnotationPtr>> class_fields_;
@@ -112,6 +114,8 @@ class TypeCheckerImpl {
     void pop_scope();
 
     void bind_var(const std::string &name, TypeAnnotationPtr ty, bool explicit_type = false);
+
+    void record_decl_type(const Stmt *stmt, const std::string &name, const TypeAnnotation *type);
 
     VarBinding *lookup_binding_mut(const std::string &name);
 
@@ -139,6 +143,10 @@ class TypeCheckerImpl {
     void validate_type_annotation(const TypeAnnotation *t, const ASTNode *site);
 
     void validate_registered_type_decls();
+
+    bool validate_enum_variant_path(const std::string &enum_name, const std::string &variant_name, const ASTNode *site);
+
+    TypeAnnotationPtr enum_variant_reference_type(const std::string &name, const ASTNode *site);
 
     bool is_subclass(const std::string &child, const std::string &parent) const;
 

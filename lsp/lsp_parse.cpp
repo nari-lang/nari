@@ -330,6 +330,7 @@ void NariLspServer::init_builtins() {
         int stdlib_no = 0;
         std::string cur_obj;
         int cur_depth = 0;
+        std::string pending_doc;
 
         while (std::getline(stdlib_ss, stdlib_ln)) {
             ++stdlib_no;
@@ -340,6 +341,40 @@ void NariLspServer::init_builtins() {
             }
 
             if (cur_depth == 0) {
+                // Collect leading doc comments for prelude enum declarations.
+                if (sv.empty()) {
+                    pending_doc.clear();
+                    continue;
+                }
+                if (starts_with(sv, "//")) {
+                    std::string_view cbody = sv.substr(2);
+                    if (!cbody.empty() && cbody[0] == ' ') {
+                        cbody.remove_prefix(1);
+                    }
+                    if (!pending_doc.empty()) {
+                        pending_doc += "\n";
+                    }
+                    pending_doc.append(cbody.data(), cbody.size());
+                    continue;
+                }
+                // Look for: enum NAME ... {
+                if (starts_with(sv, "enum ")) {
+                    size_t name_start = 5;
+                    while (name_start < sv.size() && (sv[name_start] == ' ' || sv[name_start] == '\t')) {
+                        name_start++;
+                    }
+                    size_t name_end = name_start;
+                    while (name_end < sv.size() && is_ident_c(sv[name_end])) {
+                        name_end++;
+                    }
+                    if (name_end > name_start) {
+                        std::string enum_name(sv.substr(name_start, name_end - name_start));
+                        new_syms[enum_name] = { enum_name, "enum " + enum_name, CK_Enum, stdlib_no, 1, stdlib_fs_path, pending_doc };
+                        cur_depth = 1;
+                        pending_doc.clear();
+                        continue;
+                    }
+                }
                 // Look for: global NAME = {
                 if (sv.size() > 7 && starts_with(sv, "global ")) {
                     size_t p = 7;
@@ -362,12 +397,14 @@ void NariLspServer::init_builtins() {
                                 cur_obj = obj_name;
                                 cur_depth = 1;
                                 // Register the object as a module-level symbol
-                                new_syms[obj_name] = { obj_name, obj_name, CK_Module, stdlib_no, 1 };
+                                new_syms[obj_name] = { obj_name, obj_name, CK_Module, stdlib_no, 1, stdlib_fs_path };
+                                pending_doc.clear();
                                 continue; // opening { already accounted for by depth=1
                             }
                         }
                     }
                 }
+                pending_doc.clear();
             } else {
                 // Inside an object literal.
                 // At depth==1 look for member definitions: ident ":" ...
@@ -647,119 +684,12 @@ void NariLspServer::parse_document(const std::string &uri, const std::string &co
         }
     }
     emit_unused_warnings(result.functions, filename, source_lines, diagnostics);
-    emit_type_check_diagnostics(result.functions, filename, diagnostics);
+    nari::TypeCheckInfo type_info;
+    emit_type_check_diagnostics(result.functions, filename, diagnostics, &type_info);
     new_classes = collect_classes();
-    new_symbols = collect_symbols(result.functions, filename, source_lines, &new_object_literals, &new_classes);
+    new_symbols = collect_symbols(result.functions, filename, source_lines, &new_object_literals, &new_classes, &type_info);
     result.functions.clear(); // free all AST unique_ptrs now
     result.functions.shrink_to_fit();
-
-    // Inferred-type method-mismatch warnings
-    // Build a name -> inferred_type map from the collected symbols.
-    // Then scan source lines for "name.method(" patterns to detect
-    // calls where the method doesn't exist for the inferred type.
-    if (builtins_ready_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(builtins_mutex_);
-        if (!method_type_syms_.empty()) {
-            // Build a lookup: variable name -> inferred type (for this doc)
-            std::unordered_map<std::string, std::string> var_types;
-            for (const auto &sym : new_symbols) {
-                if (!sym.inferred_type.empty()) {
-                    var_types[sym.name] = sym.inferred_type;
-                }
-            }
-
-            // for each line, scan for all `ident.ident(` patterns
-            for (int ln = 0; ln < static_cast<int>(source_lines.size()); ++ln) {
-                const std::string &sl = source_lines[ln];
-                for (size_t i = 0; i + 2 < sl.size(); ++i) {
-                    if (!std::isalpha(static_cast<unsigned char>(sl[i])) && sl[i] != '_') {
-                        continue;
-                    }
-                    size_t id_end = i + 1;
-                    while (id_end < sl.size() && (std::isalnum(static_cast<unsigned char>(sl[id_end])) || sl[id_end] == '_')) {
-                        id_end++;
-                    }
-                    if (id_end >= sl.size() || sl[id_end] != '.') {
-                        i = id_end - 1;
-                        continue;
-                    }
-                    std::string var_name = sl.substr(i, id_end - i);
-
-                    if (is_one_of(var_name, {"return", "if", "while", "for", "let", "func"})) {
-                        i = id_end - 1;
-                        continue;
-                    }
-
-                    auto varTps = var_types.find(var_name);
-                    if (varTps == var_types.end()) {
-                        i = id_end - 1;
-                        continue;
-                    }
-                    const std::string &var_type = varTps->second;
-
-                    // read the method name after the dot
-                    size_t dot_pos = id_end + 1; // character after '.'
-                    size_t mend = dot_pos;
-                    while (mend < sl.size() && (std::isalnum(static_cast<unsigned char>(sl[mend])) || sl[mend] == '_')) {
-                        mend++;
-                    }
-                    if (mend == dot_pos) {
-                        i = id_end - 1;
-                        continue;
-                    }
-                    std::string method_name = sl.substr(dot_pos, mend - dot_pos);
-
-                    // check if this method exists for var_type
-                    // look in the type-specific map
-                    auto tit = method_type_syms_.find(var_type);
-                    if (tit == method_type_syms_.end()) {
-                        i = id_end - 1;
-                        continue;
-                    }
-                    // method not found in this type's map?
-                    if (tit->second.count(method_name)) {
-                        i = id_end - 1;
-                        continue;
-                    }
-
-                    // check if the method exists for ANY other type
-                    bool found_elsewhere = false;
-                    for (const auto &[tname, tmap] : method_type_syms_) {
-                        if (tname == var_type) {
-                            continue;
-                        }
-                        if (tmap.count(method_name)) {
-                            found_elsewhere = true;
-                            break;
-                        }
-                    }
-                    if (!found_elsewhere) {
-                        i = id_end - 1;
-                        continue;
-                    }
-
-                    // Emit a warning
-                    int lsp_line = ln;
-                    int lsp_col = static_cast<int>(dot_pos);
-                    json rs, re, rng;
-                    rs["line"] = int64_t(lsp_line);
-                    rs["character"] = int64_t(lsp_col);
-                    re["line"] = int64_t(lsp_line);
-                    re["character"] = int64_t(lsp_col + static_cast<int>(method_name.size()));
-                    rng["start"] = std::move(rs);
-                    rng["end"] = std::move(re);
-                    json diag;
-                    diag["range"] = std::move(rng);
-                    diag["severity"] = int64_t(2); // Warning
-                    diag["message"] = "Method '" + method_name + "' does not exist on type '" + var_type + "'";
-                    diag["source"] = "nari";
-                    diagnostics.push_back(std::move(diag));
-
-                    i = mend - 1;
-                }
-            }
-        }
-    }
 
     lsp_log("parse_document: " + std::to_string(new_symbols.size()) + " symbols, " + std::to_string(new_classes.size()) + " classes");
 

@@ -42,7 +42,7 @@ enum {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((used, visibility("default")))
 #endif
-jit_descriptor __jit_debug_descriptor = { 1, JIT_NOACTION, nullptr, nullptr };
+jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline, used, visibility("default")))

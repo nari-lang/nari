@@ -97,7 +97,7 @@ static bool multiply_fits_int48(int64_t a, int64_t b, int64_t &out) {
     }
     const uint64_t magnitude_a = a < 0 ? static_cast<uint64_t>(-a) : static_cast<uint64_t>(a);
     const uint64_t magnitude_b = b < 0 ? static_cast<uint64_t>(-b) : static_cast<uint64_t>(b);
-    const uint64_t limit = (a < 0) != (b < 0) ? (uint64_t{ 1 } << 47) : ((uint64_t{ 1 } << 47) - 1);
+    const uint64_t limit = (a < 0) != (b < 0) ? (uint64_t{1} << 47) : ((uint64_t{1} << 47) - 1);
     if (magnitude_b != 0 && magnitude_a > limit / magnitude_b) {
         return false;
     }
@@ -116,7 +116,7 @@ static bool reaches_without(const Func &f, BlockId start, BlockId target, BlockI
         return false;
     }
     std::vector<uint8_t> seen(f.blocks.size());
-    std::vector<BlockId> pending{ start };
+    std::vector<BlockId> pending{start};
     while (!pending.empty()) {
         BlockId b = pending.back();
         pending.pop_back();
@@ -296,7 +296,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                     if (delta <= 0 || delta > INT32_MAX) {
                         c.bad = true;
                     } else {
-                        c.increments.push_back({ b.id, value, delta });
+                        c.increments.push_back({b.id, value, delta});
                     }
                 }
             } else if (in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot) {
@@ -373,7 +373,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                         if (!leaf_body) {
                             leaf_body = true;
                             std::vector<uint8_t> vis(f.blocks.size(), 0);
-                            std::vector<BlockId> q{ true_target };
+                            std::vector<BlockId> q{true_target};
                             while (!q.empty() && leaf_body) {
                                 BlockId cur = q.back();
                                 q.pop_back();
@@ -411,7 +411,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
         if (safe) {
-            slot_ranges[slot] = Range{ c.init_value, c.max_value };
+            slot_ranges[slot] = Range{c.init_value, c.max_value};
             for (const Increment &inc : c.increments) {
                 f.inst(inc.value).proven_int48 = true;
             }
@@ -425,7 +425,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
         }
         const Inst &in = f.inst(id);
         if (in.op == Op::IConst) {
-            return fits_int48_i64(in.imm_int) ? std::optional<Range>(Range{ in.imm_int, in.imm_int }) : std::nullopt;
+            return fits_int48_i64(in.imm_int) ? std::optional<Range>(Range{in.imm_int, in.imm_int}) : std::nullopt;
         }
         if (in.op == Op::LoadSlot) {
             if (in.imm_u32 >= slot_ranges.size()) {
@@ -436,19 +436,19 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
             if (fixed_lengths[in.imm_u32]) {
                 const int64_t n = *fixed_lengths[in.imm_u32];
-                return Range{ n, n };
+                return Range{n, n};
             }
             return std::nullopt;
         }
         if (in.op == Op::CallMethod) {
             auto length = fresh_lengths.find(id);
             if (length != fresh_lengths.end()) {
-                return Range{ length->second, length->second };
+                return Range{length->second, length->second};
             }
         }
         if (in.op == Op::LoadGlobal) {
             auto global = global_ints.find(in.imm_u32);
-            return global != global_ints.end() ? std::optional<Range>(Range{ global->second, global->second }) : std::nullopt;
+            return global != global_ints.end() ? std::optional<Range>(Range{global->second, global->second}) : std::nullopt;
         }
         if (in.op == Op::Dup && in.operands.size() == 1) {
             return range_of(in.operands[0], depth + 1);
@@ -468,7 +468,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             const int64_t bound = rhs->lo < 0 ? -rhs->lo : rhs->lo;
             // Integer remainder has the dividend's sign and magnitude below
             // the divisor's. This holds for either divisor sign.
-            return Range{ lhs->lo >= 0 ? 0 : std::max(lhs->lo, 1 - bound), lhs->hi <= 0 ? 0 : std::min(lhs->hi, bound - 1) };
+            return Range{lhs->lo >= 0 ? 0 : std::max(lhs->lo, 1 - bound), lhs->hi <= 0 ? 0 : std::min(lhs->hi, bound - 1)};
         }
         int64_t lo = 0, hi = 0;
         if (in.op == Op::DynAdd) {
@@ -489,7 +489,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
         if (lo < kInt48Min || hi > kInt48Max) {
             return std::nullopt;
         }
-        return Range{ lo, hi };
+        return Range{lo, hi};
     };
     struct Write {
         BlockId block = InvalidBlock;
@@ -560,7 +560,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
         if (initialized) {
-            slot_ranges[slot] = Range{ 0, *modulus - 1 };
+            slot_ranges[slot] = Range{0, *modulus - 1};
             mul.proven_int48 = true;
             mod.proven_int48 = true;
         }
@@ -575,7 +575,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             const Inst &store = f.inst(w.value);
             std::optional<Range> value;
             if (store.op == Op::StoreImmSlot && fits_int48_i64(store.imm_int)) {
-                value = Range{ store.imm_int, store.imm_int };
+                value = Range{store.imm_int, store.imm_int};
             } else if (store.op == Op::StoreSlot && store.operands.size() == 1) {
                 value = range_of(store.operands[0], 0);
             }
@@ -619,7 +619,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             const Inst &in = f.inst(b.insts[pos]);
             if (in.imm_u32 < all_writes.size() && (in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::CopySlot || in.op == Op::StoreBImmSlot ||
                                                    in.op == Op::StoreNSlot || in.op == Op::StoreCSlot)) {
-                all_writes[in.imm_u32].push_back({ b.id, pos, b.insts[pos] });
+                all_writes[in.imm_u32].push_back({b.id, pos, b.insts[pos]});
             }
         }
     }
@@ -638,7 +638,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 const Inst &store = f.inst(w.id);
                 std::optional<Range> value;
                 if (store.op == Op::StoreImmSlot && fits_int48_i64(store.imm_int)) {
-                    value = Range{ store.imm_int, store.imm_int };
+                    value = Range{store.imm_int, store.imm_int};
                 } else if (store.op == Op::CopySlot && store.imm_int >= 0 && static_cast<size_t>(store.imm_int) < slot_ranges.size()) {
                     value = slot_ranges[static_cast<size_t>(store.imm_int)];
                 } else if (store.op == Op::StoreSlot && store.operands.size() == 1) {
@@ -860,7 +860,7 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 }
             }
             if (valid) {
-                slot_ranges[slot] = Range{ initial->lo, upper };
+                slot_ranges[slot] = Range{initial->lo, upper};
                 for (const LocatedWrite &update : updates) {
                     f.inst(f.inst(update.id).operands[0]).proven_int48 = true;
                 }
@@ -1002,7 +1002,7 @@ void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slot
             }
         }
         if (private_array) {
-            arrays[slot] = ArrayInfo{ maker, static_cast<int64_t>(array.imm_u32) };
+            arrays[slot] = ArrayInfo{maker, static_cast<int64_t>(array.imm_u32)};
         }
     }
     struct LengthInfo {
@@ -1028,7 +1028,7 @@ void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slot
             }
             const Inst &receiver = f.inst(call.operands[0]);
             if (call.operands[0] == arrays[array_slot]->maker || (receiver.op == Op::LoadSlot && receiver.imm_u32 == array_slot)) {
-                lengths[slot] = LengthInfo{ array_slot, arrays[array_slot]->length };
+                lengths[slot] = LengthInfo{array_slot, arrays[array_slot]->length};
                 break;
             }
         }
@@ -1329,7 +1329,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                 reaches_without(f, f.entry, push_block, guard.id)) {
                 continue;
             }
-            filled[slot] = Filled{ limit, branch.target1 };
+            filled[slot] = Filled{limit, branch.target1};
             break;
         }
     }
@@ -1905,7 +1905,7 @@ void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const Inst &in = f.inst(b.insts[pos]);
             if (is_write(in.op) && in.imm_u32 < writes.size()) {
-                writes[in.imm_u32].push_back({ b.id, pos, b.insts[pos] });
+                writes[in.imm_u32].push_back({b.id, pos, b.insts[pos]});
             }
         }
     }
@@ -2053,7 +2053,7 @@ void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array
                 reaches_without(f, branch.target0, b.id, increment)) {
                 continue;
             }
-            counters.push_back({ slot, init, b.id, branch.target0 });
+            counters.push_back({slot, init, b.id, branch.target0});
             break;
         }
     }
@@ -2125,7 +2125,7 @@ void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array
                     int additions;
                     bool first;
                 };
-                std::vector<State> pending{ { reset->block, 100, 100, 0, true } };
+                std::vector<State> pending{{reset->block, 100, 100, 0, true}};
                 std::set<std::tuple<BlockId, int, int, int, bool>> seen;
                 bool safe = true;
                 while (!pending.empty() && safe) {
@@ -2177,7 +2177,7 @@ void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array
                     }
                     const Inst &term = f.inst(b.terminator);
                     if (term.op == Op::Jump) {
-                        pending.push_back({ term.target0, s.outer, s.inner, s.additions, false });
+                        pending.push_back({term.target0, s.outer, s.inner, s.additions, false});
                     } else if (term.op == Op::Branch) {
                         int decision = -1;
                         if (s.block == outer.guard || s.block == inner.guard) {
@@ -2191,10 +2191,10 @@ void mark_bounded_binary_accumulators(Func &f, const IntArraySlots &filled_array
                             decision = cmp.op == Op::DynCmpLe ? value <= limit : value < limit;
                         }
                         if (decision != 0) {
-                            pending.push_back({ term.target0, s.outer, s.inner, s.additions, false });
+                            pending.push_back({term.target0, s.outer, s.inner, s.additions, false});
                         }
                         if (decision != 1) {
-                            pending.push_back({ term.target1, s.outer, s.inner, s.additions, false });
+                            pending.push_back({term.target1, s.outer, s.inner, s.additions, false});
                         }
                     } else if (term.op != Op::Return) {
                         safe = false;
@@ -2512,7 +2512,7 @@ bool simplify_block(Func &f, Block &b) {
 
     auto push_existing = [&](ValueId v, bool removable) {
         body.push_back(v);
-        stack.push_back({ v, removable });
+        stack.push_back({v, removable});
     };
     auto clear_removable = [&]() {
         for (StackEntry &e : stack) {
@@ -2548,7 +2548,7 @@ bool simplify_block(Func &f, Block &b) {
                     break;
                 }
                 body.push_back(v);
-                stack.push_back({ v, true });
+                stack.push_back({v, true});
                 break;
             case Op::Pop:
                 if (stack.empty()) {
@@ -3143,17 +3143,17 @@ bool local_value_numbering(Func &f, Block &b) {
         if (!st.empty() && st.back().vn == vn) {
             Inst dup;
             dup.op = Op::Dup;
-            dup.operands = { st.back().vid };
+            dup.operands = {st.back().vid};
             dup.bytecode_pc = f.inst(v).bytecode_pc;
             dup.type = f.inst(v).type;
             dup.result = v;
             f.inst(v) = std::move(dup);
             body.push_back(v);
-            st.push_back({ vn, v, body.size() - 1 });
+            st.push_back({vn, v, body.size() - 1});
             changed = true;
         } else {
             body.push_back(v);
-            st.push_back({ vn, v, body.size() - 1 });
+            st.push_back({vn, v, body.size() - 1});
         }
     };
 
@@ -3196,7 +3196,7 @@ bool local_value_numbering(Func &f, Block &b) {
                 if (st.empty()) {
                     st.clear();
                 } else {
-                    st.push_back({ st.back().vn, v, body.size() - 1 });
+                    st.push_back({st.back().vn, v, body.size() - 1});
                 }
                 break;
             case Op::StoreSlot:
@@ -3213,8 +3213,8 @@ bool local_value_numbering(Func &f, Block &b) {
                 } else {
                     E rhs = st.back();
                     st.pop_back();
-                    in.operands = { rhs.vid };
-                    st.push_back({ getvn("strapp:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    in.operands = {rhs.vid};
+                    st.push_back({getvn("strapp:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             case Op::StoreGlobal:
@@ -3241,10 +3241,10 @@ bool local_value_numbering(Func &f, Block &b) {
                 }
                 E a = st.back();
                 st.pop_back();
-                in.operands = { a.vid };
+                in.operands = {a.vid};
                 int vn = getvn(std::to_string(static_cast<int>(in.op)) + ":" + std::to_string(a.vn));
                 body.push_back(v);
-                st.push_back({ vn, v, a.body_pos });
+                st.push_back({vn, v, a.body_pos});
                 break;
             }
             case Op::Pop:
@@ -3275,7 +3275,7 @@ bool local_value_numbering(Func &f, Block &b) {
                 st.pop_back();
                 E lhs = st.back();
                 st.pop_back();
-                in.operands = { lhs.vid, rhs.vid }; // keep operands consistent with CSE
+                in.operands = {lhs.vid, rhs.vid}; // keep operands consistent with CSE
                 int o1 = lhs.vn, o2 = rhs.vn;
                 if ((in.op == Op::DynAdd || in.op == Op::DynMul || in.op == Op::DynStrictCmpEq || in.op == Op::DynStrictCmpNe) && o1 > o2) {
                     std::swap(o1, o2); // commutative: normalize operand order
@@ -3287,18 +3287,18 @@ bool local_value_numbering(Func &f, Block &b) {
                     ValueId below = st.back().vid;
                     Inst dup;
                     dup.op = Op::Dup;
-                    dup.operands = { below };
+                    dup.operands = {below};
                     dup.bytecode_pc = in.bytecode_pc;
                     dup.type = in.type;
                     dup.result = v;
                     f.inst(v) = std::move(dup);
                     body.resize(span_start);
                     body.push_back(v);
-                    st.push_back({ vn, v, span_start });
+                    st.push_back({vn, v, span_start});
                     changed = true;
                 } else {
                     body.push_back(v);
-                    st.push_back({ vn, v, span_start });
+                    st.push_back({vn, v, span_start});
                 }
                 break;
             }
@@ -3319,14 +3319,14 @@ bool local_value_numbering(Func &f, Block &b) {
                 st.pop_back();
                 E lhs = st.back();
                 st.pop_back();
-                in.operands = { lhs.vid, rhs.vid };
+                in.operands = {lhs.vid, rhs.vid};
                 int o1 = lhs.vn, o2 = rhs.vn;
                 if ((in.op == Op::IAnd || in.op == Op::IOr || in.op == Op::IXor) && o1 > o2) {
                     std::swap(o1, o2);
                 }
                 int vn = getvn(std::to_string(static_cast<int>(in.op)) + ":" + std::to_string(o1) + ":" + std::to_string(o2));
                 body.push_back(v);
-                st.push_back({ vn, v, lhs.body_pos });
+                st.push_back({vn, v, lhs.body_pos});
                 break;
             }
             case Op::Call: {
@@ -3344,7 +3344,7 @@ bool local_value_numbering(Func &f, Block &b) {
                     for (size_t i = 0; i < n; i++) {
                         st.pop_back();
                     }
-                    st.push_back({ getvn("call:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("call:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             }
@@ -3362,9 +3362,9 @@ bool local_value_numbering(Func &f, Block &b) {
                     st.pop_back();
                     E callee = st.back();
                     st.pop_back();
-                    in.operands = { callee.vid, args.vid };
+                    in.operands = {callee.vid, args.vid};
                     vnmap.clear();
-                    st.push_back({ getvn("calls:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("calls:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             case Op::CallMethod: {
@@ -3382,7 +3382,7 @@ bool local_value_numbering(Func &f, Block &b) {
                     for (size_t i = 0; i < n; i++) {
                         st.pop_back();
                     }
-                    st.push_back({ getvn("callm:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("callm:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             }
@@ -3393,7 +3393,7 @@ bool local_value_numbering(Func &f, Block &b) {
                 } else {
                     st.pop_back();
                     st.pop_back();
-                    st.push_back({ getvn("idx:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("idx:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             case Op::ArrayPush:
@@ -3406,9 +3406,9 @@ bool local_value_numbering(Func &f, Block &b) {
                     st.pop_back();
                     E target = st.back();
                     st.pop_back();
-                    in.operands = { target.vid, iterable.vid };
+                    in.operands = {target.vid, iterable.vid};
                     vnmap.clear();
-                    st.push_back({ getvn("arraymut:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("arraymut:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             case Op::StoreIndex:
@@ -3432,13 +3432,13 @@ bool local_value_numbering(Func &f, Block &b) {
                     for (size_t i = 0; i < n; i++) {
                         st.pop_back();
                     }
-                    st.push_back({ getvn("agg:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    st.push_back({getvn("agg:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             }
             case Op::MakeClosure:
                 body.push_back(v);
-                st.push_back({ getvn("closure:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                st.push_back({getvn("closure:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 break;
             case Op::IterArray: {
                 // Pop 1 / push 1. Use a per-instruction unique value number so it
@@ -3450,8 +3450,8 @@ bool local_value_numbering(Func &f, Block &b) {
                 } else {
                     E a = st.back();
                     st.pop_back();
-                    in.operands = { a.vid };
-                    st.push_back({ getvn("iter:" + std::to_string(static_cast<int>(v))), v, body.size() - 1 });
+                    in.operands = {a.vid};
+                    st.push_back({getvn("iter:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
                 }
                 break;
             }
@@ -3570,7 +3570,7 @@ bool thread_phi_branches(Func &f) {
                 Block &P = f.blocks[B.preds[i]];
                 Inst &pt = f.inst(P.terminator);
                 pt.op = Op::Branch;
-                pt.operands = { phi.operands[i] };
+                pt.operands = {phi.operands[i]};
                 pt.target0 = T;
                 pt.target1 = F;
                 P.succs.clear();
@@ -3781,7 +3781,7 @@ bool unroll_tiny_loops(Func &f) {
         // collect loop body blocks reachable from body_id without passing through H or exit_id.
         std::vector<uint8_t> in_loop(f.blocks.size(), 0);
         std::vector<BlockId> loop_blocks;
-        std::vector<BlockId> work{ body_id };
+        std::vector<BlockId> work{body_id};
         in_loop[body_id] = 1;
         while (!work.empty()) {
             BlockId cur = work.back();

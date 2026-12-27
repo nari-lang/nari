@@ -1,5 +1,10 @@
 #include "internal.h"
 
+#include "prelude_enums.h"
+
+#include <map>
+#include <string>
+
 namespace nari {
 namespace type_checker_detail {
 
@@ -20,9 +25,31 @@ static bool is_synthetic_function(const Function *fn) {
     return false;
 }
 
+// The prelude enums are parsed on the normal compiler path, but editor
+// analysis checks a single document without re-parsing the prelude. Keep a
+// fallback declaration table generated from prelude.nari for those enums.
+static const std::map<std::string, EnumDecl> &fallback_prelude_enums() {
+    static const std::map<std::string, EnumDecl> declarations = [] {
+        std::map<std::string, EnumDecl> out;
+        size_t count = 0;
+        const prelude_enums::EnumSpec *specs = prelude_enums::all(count);
+        for (size_t i = 0; i < count; ++i) {
+            const prelude_enums::EnumSpec &spec = specs[i];
+            std::string name(spec.name);
+            EnumDecl decl(name);
+            for (size_t vi = 0; vi < spec.variant_count; ++vi) {
+                decl.variants.emplace_back(std::string(spec.variants[vi]));
+            }
+            out.emplace(std::move(name), std::move(decl));
+        }
+        return out;
+    }();
+    return declarations;
+}
+
 } // namespace
 
-TypeCheckerImpl::TypeCheckerImpl(std::vector<TypeCheckError> &errs) : errors(errs) {
+TypeCheckerImpl::TypeCheckerImpl(std::vector<TypeCheckError> &errs, TypeCheckInfo *info) : errors(errs), info(info) {
 }
 
 bool TypeCheckerImpl::check(const std::vector<FunctionPtr> &functions) {
@@ -37,7 +64,7 @@ void TypeCheckerImpl::report(const std::string &msg, const std::string &file, in
     if (this->errors.size() >= MAX_ERRORS) {
         return;
     }
-    this->errors.push_back(TypeCheckError{ msg, file, line, col });
+    this->errors.push_back(TypeCheckError{msg, file, line, col});
 }
 
 void TypeCheckerImpl::report_node(const std::string &msg, const ASTNode *node) {
@@ -152,10 +179,34 @@ void TypeCheckerImpl::collect_declarations(const std::vector<FunctionPtr> &funct
             parent = pit->second->parent_name;
         }
     }
+    enum_variant_to_enum_.clear();
+    ambiguous_enum_variants_.clear();
     for (const auto &[name, ed] : Parser::get_all_registered_enums()) {
         enums_[name] = ed;
+    }
+    for (const auto &[name, decl] : fallback_prelude_enums()) {
+        if (!enums_.count(name)) {
+            enums_[name] = &decl;
+        }
+    }
+    std::unordered_map<std::string, std::string> unscoped_variants;
+    for (const auto &[name, ed] : enums_) {
+        if (!ed) {
+            continue;
+        }
         for (const auto &v : ed->variants) {
-            enum_variant_to_enum_[v.name] = name;
+            enum_variant_to_enum_[name + "::" + v.name] = name;
+            auto it = unscoped_variants.find(v.name);
+            if (it == unscoped_variants.end()) {
+                unscoped_variants[v.name] = name;
+            } else if (it->second != name) {
+                ambiguous_enum_variants_.insert(v.name);
+            }
+        }
+    }
+    for (const auto &[variant_name, enum_name] : unscoped_variants) {
+        if (!ambiguous_enum_variants_.count(variant_name)) {
+            enum_variant_to_enum_[variant_name] = enum_name;
         }
     }
     for (const auto &fn : functions) {
@@ -190,7 +241,9 @@ void TypeCheckerImpl::check_classes() {
                 if (!is_assignable(dt.get(), field.type.get())) {
                     report(
                         "cannot assign '" + dt->to_string() + "' to field '" + cname + "." + field.name + "' of type '" + field.type->to_string() + "'",
-                        field.filename, field.line, field.col
+                        field.filename,
+                        field.line,
+                        field.col
                     );
                 }
             }
@@ -234,7 +287,9 @@ void TypeCheckerImpl::check_classes() {
                                 report(
                                     "default value of type '" + dt->to_string() + "' is not assignable to parameter '" + p.name + "' of type '" +
                                         p.type->to_string() + "'",
-                                    m.filename, m.line, m.col
+                                    m.filename,
+                                    m.line,
+                                    m.col
                                 );
                             }
                         } else if (p.is_optional) {
@@ -250,7 +305,9 @@ void TypeCheckerImpl::check_classes() {
                     !block_definitely_returns(m.body.get())) {
                     report(
                         "method '" + cname + "." + m.name + "' may reach the end without returning a value of type '" + m.return_type->to_string() + "'",
-                        m.filename, m.line, m.col
+                        m.filename,
+                        m.line,
+                        m.col
                     );
                 }
                 this->current_return_type = saved_ret;
@@ -339,9 +396,7 @@ void TypeCheckerImpl::check_functions(const std::vector<FunctionPtr> &functions)
             this->current_return_type = fn->return_type.get();
             check_block_no_scope(fn->body.get());
             if (fn->return_type && !fn->body->stmts.empty() && !fallthrough_return_ok(fn->return_type.get()) && !block_definitely_returns(fn->body.get())) {
-                report_node(
-                    "function '" + fn->name + "' may reach the end without returning a value of type '" + fn->return_type->to_string() + "'", fn.get()
-                );
+                report_node("function '" + fn->name + "' may reach the end without returning a value of type '" + fn->return_type->to_string() + "'", fn.get());
             }
             this->current_return_type = saved_ret;
             pop_scope();
@@ -356,8 +411,8 @@ void TypeCheckerImpl::check_functions(const std::vector<FunctionPtr> &functions)
 
 namespace nari {
 
-bool type_check_program(const std::vector<FunctionPtr> &functions, std::vector<TypeCheckError> &errors) {
-    type_checker_detail::TypeCheckerImpl checker(errors);
+bool type_check_program(const std::vector<FunctionPtr> &functions, std::vector<TypeCheckError> &errors, TypeCheckInfo *info) {
+    type_checker_detail::TypeCheckerImpl checker(errors, info);
     return checker.check(functions);
 }
 

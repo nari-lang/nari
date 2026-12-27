@@ -78,6 +78,45 @@ TypeAnnotationPtr TypeCheckerImpl::infer_construction(
     return make_parameterized_class_type(class_name, gparams, subs);
 }
 
+bool TypeCheckerImpl::validate_enum_variant_path(const std::string &enum_name, const std::string &variant_name, const ASTNode *site) {
+    auto it = enums_.find(enum_name);
+    if (it == enums_.end() || !it->second) {
+        report_node("unknown enum '" + enum_name + "'", site);
+        return false;
+    }
+    for (const auto &variant : it->second->variants) {
+        if (variant.name == variant_name) {
+            return true;
+        }
+    }
+    report_node("enum '" + enum_name + "' has no variant '" + variant_name + "'", site);
+    return false;
+}
+
+// Resolve an identifier that refers to an enum variant. Returns nullptr when
+// the name is not enum-related at all, so ordinary variables/functions keep
+// their existing lookup behavior.
+TypeAnnotationPtr TypeCheckerImpl::enum_variant_reference_type(const std::string &name, const ASTNode *site) {
+    const size_t sep = name.find("::");
+    if (sep != std::string::npos) {
+        const std::string enum_name = name.substr(0, sep);
+        const std::string variant_name = name.substr(sep + 2);
+        if (!validate_enum_variant_path(enum_name, variant_name, site)) {
+            return TypeAnnotation::make_named("any");
+        }
+        return TypeAnnotation::make_named(enum_name);
+    }
+    if (ambiguous_enum_variants_.count(name)) {
+        report_node("enum variant '" + name + "' is ambiguous! Use Enum::Variant", site);
+        return TypeAnnotation::make_named("any");
+    }
+    auto it = enum_variant_to_enum_.find(name);
+    if (it != enum_variant_to_enum_.end()) {
+        return TypeAnnotation::make_named(it->second);
+    }
+    return nullptr;
+}
+
 TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnotation *expected_ctx) {
     if (!expr) {
         return TypeAnnotation::make_named("any");
@@ -126,9 +165,8 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                 ft->return_type = fit->second.return_type ? fit->second.return_type->clone() : TypeAnnotation::make_named("any");
                 return ft;
             }
-            auto evit = enum_variant_to_enum_.find(id->name);
-            if (evit != enum_variant_to_enum_.end()) {
-                return TypeAnnotation::make_named(evit->second);
+            if (auto enum_type = enum_variant_reference_type(id->name, expr)) {
+                return enum_type;
             }
             return TypeAnnotation::make_named("any");
         }
@@ -461,8 +499,7 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
             this->current_return_type = fe->return_type.get();
             if (fe->body) {
                 check_block_no_scope(fe->body.get());
-                if (fe->return_type && !fe->body->stmts.empty() && !fallthrough_return_ok(fe->return_type.get()) &&
-                    !block_definitely_returns(fe->body.get())) {
+                if (fe->return_type && !fe->body->stmts.empty() && !fallthrough_return_ok(fe->return_type.get()) && !block_definitely_returns(fe->body.get())) {
                     report_node("function may reach the end without returning a value of type '" + fe->return_type->to_string() + "'", fe);
                 }
             }
@@ -501,13 +538,14 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                 if (classes_.count(id->name)) {
                     return infer_construction(id->name, call->args, call->has_spread, call, expected_ctx);
                 }
-                // Enum variant constructor call
-                auto evit = enum_variant_to_enum_.find(id->name);
-                if (evit != enum_variant_to_enum_.end() && !lookup_var(id->name)) {
-                    for (const auto &a : call->args) {
-                        infer_expr(a.get());
+                // Enum variant constructor call / scoped enum value
+                if (!lookup_var(id->name)) {
+                    if (auto enum_type = enum_variant_reference_type(id->name, call)) {
+                        for (const auto &a : call->args) {
+                            infer_expr(a.get());
+                        }
+                        return enum_type;
                     }
-                    return TypeAnnotation::make_named(evit->second);
                 }
                 // Builtin functions
                 if (auto g = global_builtin_return_type(id->name)) {
@@ -597,8 +635,7 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                         result = TypeAnnotation::make_named("any");
                     } else if (lookup.kind == MemberLookup::Kind::Field && lookup.type) {
                         auto lr = resolve_type(lookup.type.get());
-                        bool dyn = has_top_dynamic_member(lr.get()) ||
-                                   (lr->kind == TypeKind::Named && is_one_of(lr->name, {"object", "Object", "Record"}));
+                        bool dyn = has_top_dynamic_member(lr.get()) || (lr->kind == TypeKind::Named && is_one_of(lr->name, {"object", "Object", "Record"}));
                         if (!dyn) {
                             report_node("member '" + mem->member + "' of type '" + lookup.type->to_string() + "' is not callable", call);
                         }
@@ -778,6 +815,9 @@ void TypeCheckerImpl::bind_pattern(const Pattern *pat) {
         bind_var(bp->name, TypeAnnotation::make_named("any"));
     } else if (pat->pattern_kind == PatternKind::Variant) {
         const auto *vp = static_cast<const VariantPattern *>(pat);
+        if (!vp->enum_name.empty()) {
+            validate_enum_variant_path(vp->enum_name, vp->variant_name, pat);
+        }
         for (const auto &sub : vp->fields) {
             bind_pattern(sub.get());
         }
@@ -793,7 +833,12 @@ void TypeCheckerImpl::bind_pattern(const Pattern *pat) {
 // null and extras are ignored, so only the types of supplied arguments are
 // checked statically and the runtime parameter checks police the rest.
 void TypeCheckerImpl::check_call_args(
-    const std::string &callee_name, const FuncSig &sig, const std::vector<ExprPtr> &args, bool has_spread, const ASTNode *site, bool enforce_arity,
+    const std::string &callee_name,
+    const FuncSig &sig,
+    const std::vector<ExprPtr> &args,
+    bool has_spread,
+    const ASTNode *site,
+    bool enforce_arity,
     const std::vector<TypeAnnotationPtr> *pre_types
 ) {
     if (enforce_arity && !has_spread) {

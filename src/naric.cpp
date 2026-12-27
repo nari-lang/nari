@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
             chunk->module_namespace_global = namespace_global;
             for (const auto &binding : exports) {
                 std::string internal = Parser::get_module_function_internal_name(input_path, binding.local_name);
-                chunk->module_exports.push_back(Parser::ModuleExportBinding{ binding.export_name, binding.local_name, internal, !internal.empty() });
+                chunk->module_exports.push_back(Parser::ModuleExportBinding{binding.export_name, binding.local_name, internal, !internal.empty()});
             }
         }
     }

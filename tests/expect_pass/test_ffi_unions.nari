@@ -42,9 +42,9 @@ if (value.word == 0 || value.wide == 0 || value.bytes[0] != 1 || value.bytes[11]
 // libffi has no union type and a layout-equivalent carrier does not preserve
 // every platform's register classification, by value use should be rejected!
 let libc_name = "libc.so.6"
-if (platform.os == "macos") {
+if (platform.os == OS::MacOS) {
     libc_name = "libSystem.B.dylib"
-} else if (platform.os == "windows") {
+} else if (platform.os == OS::Windows) {
     libc_name = "msvcrt.dll"
 }
 let libc = ffi.load_library(libc_name)

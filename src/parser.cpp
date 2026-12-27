@@ -50,15 +50,15 @@ static ParseResult parse(const std::string &src, bool create_aggregator, bool re
         std::vector<ParseError> errors;
         errors.reserve(lex_errors.size());
         for (auto &error : lex_errors) {
-            errors.push_back({ std::move(error.filename), error.line, error.col, std::move(error.message) });
+            errors.push_back({std::move(error.filename), error.line, error.col, std::move(error.message)});
         }
-        return ParseResult{ {}, std::move(errors) };
+        return ParseResult{{}, std::move(errors)};
     }
 
     // invoke parser with the specified aggregator creation flag
     Parser parser(tokens_out, recover_mode);
     auto funcs = parser.parse_program(create_aggregator);
-    return ParseResult{ std::move(funcs), parser.take_errors() };
+    return ParseResult{std::move(funcs), parser.take_errors()};
 }
 
 std::vector<FunctionPtr> parse_program_from_source(const std::string &src, bool create_aggregator) {

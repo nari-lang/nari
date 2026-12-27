@@ -86,6 +86,7 @@ FIFO cancellation, bytecode validation, and FFI binding generation.
   runtime error and latches the runtime error flag. Callers must propagate the
   failure immediately. Recoverable failures should use `Result` or `Option`.
   Script tests use `panic(...)` for failed assertions.
+- **Prelude enums:** `src/stdlib/std/prelude.nari` is the single source for standard enums (`Result`, `Option`, `Error`, `Arch`, `OS`, `Endianness`, `EntryType`). `tools/gen_prelude_enums.py` generates their C++ metadata for the type checker and LSP.
 
 ## Tests
 

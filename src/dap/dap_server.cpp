@@ -37,7 +37,7 @@ using json = JsonValue;
 namespace nari {
 namespace dap {
 
-static std::atomic<bytecode::VM *> g_current_vm{ nullptr };
+static std::atomic<bytecode::VM *> g_current_vm{nullptr};
 static std::mutex g_server_state_mtx;
 
 namespace {
@@ -945,7 +945,7 @@ static void handle_variables(Server &server, int seq, const json &args) {
     int idx = ref - 1000;
     bytecode::VM *vm = g_current_vm.load();
     if (!dbg::DebugController::instance().is_stopped() || idx < 0 || idx >= static_cast<int>(server.scope_refs.size()) || vm == nullptr) {
-        send_response(seq, "variables", true, json::object({ { "variables", json::array() } }));
+        send_response(seq, "variables", true, json::object({{"variables", json::array()}}));
         return;
     }
     const auto scope = server.scope_refs[idx];
@@ -953,7 +953,7 @@ static void handle_variables(Server &server, int seq, const json &args) {
     if (scope.kind == Server::ScopeRef::Kind::FrameLocals) {
         auto snap = dbg::DebugController::instance().last_snapshot();
         if (scope.frame_index < 0 || scope.frame_index >= static_cast<int>(snap.frames.size())) {
-            send_response(seq, "variables", true, json::object({ { "variables", json::array() } }));
+            send_response(seq, "variables", true, json::object({{"variables", json::array()}}));
             return;
         }
         const auto &frame = snap.frames[scope.frame_index];
@@ -993,7 +993,7 @@ static void handle_variables(Server &server, int seq, const json &args) {
             }
         }
     }
-    send_response(seq, "variables", true, json::object({ { "variables", vars } }));
+    send_response(seq, "variables", true, json::object({{"variables", vars}}));
 }
 
 // Main dispatch loop.
@@ -1025,7 +1025,7 @@ static void dispatch(Server &server, const json &msg) {
         handle_evaluate(server, seq, args);
     } else if (cmd == "continue") {
         dbg::DebugController::instance().cmd_continue();
-        send_response(seq, "continue", true, json::object({ { "allThreadsContinued", true } }));
+        send_response(seq, "continue", true, json::object({{"allThreadsContinued", true}}));
     } else if (cmd == "next") {
         dbg::DebugController::instance().cmd_next();
         send_response(seq, "next", true);

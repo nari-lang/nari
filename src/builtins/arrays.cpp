@@ -343,7 +343,7 @@ Value ScriptRuntime::builtin_sort(Value *argvals, size_t argc, const nari::CallE
         temp_root.add(&cmp);
         temp_root.add(&arr_val);
         std::stable_sort(arr.begin(), arr.end(), [&](const Value &a, const Value &b) {
-            Value r = call_function_value(cmp, { a, b });
+            Value r = call_function_value(cmp, {a, b});
             return r.is_int() ? r.get_int() < 0 : r.as_number() < 0.0;
         });
     } else {
@@ -387,7 +387,7 @@ Value ScriptRuntime::builtin_map(Value *argvals, size_t argc, const nari::CallEx
     temp_root.add(&arr_val);
     temp_root.add_vec(&result);
     for (size_t i = 0; i < arr.size(); i++) {
-        result.push_back(call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val }));
+        result.push_back(call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val}));
     }
     return Value::make_array(std::move(result));
 }
@@ -405,7 +405,7 @@ Value ScriptRuntime::builtin_filter(Value *argvals, size_t argc, const nari::Cal
     temp_root.add(&arr_val);
     temp_root.add_vec(&result);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value keep = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value keep = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (keep.as_bool()) {
             result.push_back(arr[i]);
         }
@@ -436,7 +436,7 @@ Value ScriptRuntime::builtin_reduce(Value *argvals, size_t argc, const nari::Cal
     temp_root.add(&arr_val);
     temp_root.add(&acc);
     for (size_t i = start; i < arr.size(); i++) {
-        acc = call_function_value(fn, { acc, arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        acc = call_function_value(fn, {acc, arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
     }
     return acc;
 }
@@ -452,7 +452,7 @@ Value ScriptRuntime::builtin_find(Value *argvals, size_t argc, const nari::CallE
     temp_root.add(&fn);
     temp_root.add(&arr_val);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (r.as_bool()) {
             return arr[i];
         }
@@ -471,7 +471,7 @@ Value ScriptRuntime::builtin_find_index(Value *argvals, size_t argc, const nari:
     temp_root.add(&fn);
     temp_root.add(&arr_val);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (r.as_bool()) {
             return Value::make_int(static_cast<int64_t>(i));
         }
@@ -533,7 +533,7 @@ Value ScriptRuntime::builtin_every(Value *argvals, size_t argc, const nari::Call
     temp_root.add(&fn);
     temp_root.add(&arr_val);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (!r.as_bool()) {
             return Value::make_bool(false);
         }
@@ -552,7 +552,7 @@ Value ScriptRuntime::builtin_some(Value *argvals, size_t argc, const nari::CallE
     temp_root.add(&fn);
     temp_root.add(&arr_val);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (r.as_bool()) {
             return Value::make_bool(true);
         }
@@ -571,7 +571,7 @@ Value ScriptRuntime::builtin_for_each(Value *argvals, size_t argc, const nari::C
     temp_root.add(&fn);
     temp_root.add(&arr_val);
     for (size_t i = 0; i < arr.size(); i++) {
-        call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
     }
     return Value::none();
 }
@@ -708,7 +708,7 @@ Value ScriptRuntime::builtin_flat_map(Value *argvals, size_t argc, const nari::C
     temp_root.add(&arr_val);
     temp_root.add_vec(&result);
     for (size_t i = 0; i < arr.size(); i++) {
-        Value mapped = call_function_value(fn, { arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val });
+        Value mapped = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
         if (mapped.is_array()) {
             const auto &inner = mapped.get_array();
             result.insert(result.end(), inner.begin(), inner.end());

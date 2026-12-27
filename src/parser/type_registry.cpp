@@ -59,12 +59,13 @@ void register_enum(nari::EnumDeclPtr enum_decl) {
 std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &decl) {
     std::vector<nari::FunctionPtr> result;
     for (const auto &variant : decl.variants) {
-        auto fn = std::make_unique<nari::Function>(variant.name);
+        auto fn = std::make_unique<nari::Function>(decl.name + "::" + variant.name);
         fn->filename = decl.filename;
         fn->line = decl.line;
         fn->col = decl.col;
         fn->is_enum_ctor = true;
         fn->enum_name = decl.name;
+        fn->variant_name = variant.name;
         if (variant.is_struct()) {
             fn->variant_payload_kind = 3;
             for (const auto &tf : variant.named_fields) {
@@ -79,8 +80,8 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
 
         // build the return object: { __variant: "VariantName", __enum: "EnumName", ... }
         auto obj = std::make_unique<nari::ObjectLiteralExpr>();
-        obj->entries.push_back({ "__variant", std::make_unique<nari::StringExpr>(variant.name) });
-        obj->entries.push_back({ "__enum", std::make_unique<nari::StringExpr>(decl.name) });
+        obj->entries.push_back({"__variant", std::make_unique<nari::StringExpr>(variant.name)});
+        obj->entries.push_back({"__enum", std::make_unique<nari::StringExpr>(decl.name)});
 
         if (variant.is_struct()) {
             // struct variant: params are the named fields, __data is an object
@@ -93,14 +94,14 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
             for (const auto &tf : variant.named_fields) {
                 const auto &field_name = tf.name;
                 const auto &field_type = tf.type;
-                data_obj->entries.push_back({ field_name, std::make_unique<nari::IdentExpr>(field_name) });
+                data_obj->entries.push_back({field_name, std::make_unique<nari::IdentExpr>(field_name)});
             }
-            obj->entries.push_back({ "__data", std::move(data_obj) });
+            obj->entries.push_back({"__data", std::move(data_obj)});
         } else if (variant.is_tuple()) {
             // Tuple variant: params named _0, _1, etc. or "value" for single-field
             if (variant.tuple_fields.size() == 1) {
                 fn->params.push_back(nari::Param("value"));
-                obj->entries.push_back({ "__data", std::make_unique<nari::IdentExpr>("value") });
+                obj->entries.push_back({"__data", std::make_unique<nari::IdentExpr>("value")});
             } else {
                 auto data_arr = std::make_unique<nari::ArrayLiteralExpr>();
                 for (size_t i = 0; i < variant.tuple_fields.size(); i++) {
@@ -108,7 +109,7 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
                     fn->params.push_back(nari::Param(pname));
                     data_arr->elements.push_back(std::make_unique<nari::IdentExpr>(pname));
                 }
-                obj->entries.push_back({ "__data", std::move(data_arr) });
+                obj->entries.push_back({"__data", std::move(data_arr)});
             }
         }
         // unit variant: no params, no __data
@@ -138,6 +139,21 @@ bool is_registered_enum(const std::string &name) {
 }
 
 bool is_registered_unit_variant(const std::string &name) {
+    size_t sep = name.find("::");
+    if (sep != std::string::npos) {
+        const std::string enum_name = name.substr(0, sep);
+        const std::string variant_name = name.substr(sep + 2);
+        auto it = enum_registry.find(enum_name);
+        if (it == enum_registry.end() || !it->second) {
+            return false;
+        }
+        for (const auto &v : it->second->variants) {
+            if (v.name == variant_name && v.is_unit()) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (name == "None") {
         return true;
     }

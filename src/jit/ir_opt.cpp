@@ -49,8 +49,9 @@ enum GvnClass {
     GC_N
 };
 static const char *gc_name(int c) {
-    static const char *name[GC_N] = { "divmod", "fdiv",   "lglobal", "lprop", "lindex", "lslot", "lcap",
-                                      "strcat", "farith", "iarith",  "cmp",   "dyn",    "box",   "other" };
+    static const char *name[GC_N] = {
+        "divmod", "fdiv", "lglobal", "lprop", "lindex", "lslot", "lcap", "strcat", "farith", "iarith", "cmp", "dyn", "box", "other"
+    };
     return (c >= 0 && c < GC_N) ? name[c] : "?";
 }
 static bool gc_expensive(int c) {
@@ -180,8 +181,8 @@ struct Deps {
 // Program-wide accumulator; its destructor prints the aggregate at process exit
 struct GvnTotals {
     long xred = 0, xred_loop = 0, part = 0;
-    long cls[GC_N] = { 0 };
-    long cls_loop[GC_N] = { 0 };
+    long cls[GC_N] = {0};
+    long cls_loop[GC_N] = {0};
     int funcs = 0, funcs_hit = 0;
     ~GvnTotals() {
         if (funcs == 0) {
@@ -222,7 +223,7 @@ void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
     {
         std::vector<char> seen(NB, 0);
         std::vector<std::pair<BlockId, size_t>> stk;
-        stk.push_back({ f.entry, 0 });
+        stk.push_back({f.entry, 0});
         seen[f.entry] = 1;
         while (!stk.empty()) {
             BlockId b = stk.back().first;
@@ -232,7 +233,7 @@ void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
                 BlockId s = B.succs[i++];
                 if (s >= 0 && static_cast<size_t>(s) < NB && !seen[s]) {
                     seen[s] = 1;
-                    stk.push_back({ s, 0 });
+                    stk.push_back({s, 0});
                 }
             } else {
                 order.push_back(b);
@@ -621,7 +622,7 @@ void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
 
     // count fully/partially redundant cross-block uses
     long fx = 0, fx_loop = 0, part = 0;
-    long lc[GC_N] = { 0 }, lc_loop[GC_N] = { 0 };
+    long lc[GC_N] = {0}, lc_loop[GC_N] = {0};
     for (BlockId b : rpo) {
         std::vector<char> avail = IN_ALL[b]; // available on ALL paths into b
         std::vector<char> anyav = IN_ANY[b]; // available on SOME path
@@ -757,7 +758,7 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
     {
         std::vector<char> seen(NB, 0);
         std::vector<std::pair<BlockId, size_t>> stk;
-        stk.push_back({ f.entry, 0 });
+        stk.push_back({f.entry, 0});
         seen[f.entry] = 1;
         while (!stk.empty()) {
             BlockId b = stk.back().first;
@@ -767,7 +768,7 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
                 BlockId s = B.succs[i++];
                 if (s >= 0 && static_cast<size_t>(s) < NB && !seen[s]) {
                     seen[s] = 1;
-                    stk.push_back({ s, 0 });
+                    stk.push_back({s, 0});
                 }
             } else {
                 order.push_back(b);
@@ -849,7 +850,7 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
             body[h] = 1;
             if (!body[n]) {
                 body[n] = 1;
-                std::vector<BlockId> work{ n };
+                std::vector<BlockId> work{n};
                 while (!work.empty()) {
                     BlockId x = work.back();
                     work.pop_back();
@@ -1601,7 +1602,11 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
 }
 
 void infer_types(
-    Func &func, std::vector<Ty> &slot_ty, const GlobalTypeMap *global_types, const IntArraySlots *int_array_slots, bool int48_params,
+    Func &func,
+    std::vector<Ty> &slot_ty,
+    const GlobalTypeMap *global_types,
+    const IntArraySlots *int_array_slots,
+    bool int48_params,
     const IntArraySlots *readonly_int_array_slots
 ) {
     // Optimistic init: non-param slots start Bottom (refined upward by their

@@ -29,7 +29,14 @@ bool is_keyword(const std::string &s) {
 // keywords followed by a space before `(`: `if (x)` but `foo(x)`, `func(x)`
 bool is_paren_space_keyword(const std::string &s) {
     static const std::unordered_set<std::string> kws = {
-        "if", "while", "for", "foreach", "switch", "match", "return", "new",
+        "if",
+        "while",
+        "for",
+        "foreach",
+        "switch",
+        "match",
+        "return",
+        "new",
     };
     return kws.count(s) > 0;
 }

@@ -22,8 +22,8 @@ print(result);  // 42
 A handle recognizes exactly these members: `await`, `ready`, `failed`, `error`,
 `status_code` and `duration`. Anything else, **including `.value`**, silently
 gives `null` rather than raising an error. Always use `.await`.
-`Handle<Result<string, string>>`, for example, awaits to a
-`Result<string, string>`; if the spawn body can fall through without returning,
+`Handle<Result<string, Error>>`, for example, awaits to a
+`Result<string, Error>`; if the spawn body can fall through without returning,
 `T` includes `null`.
 
 ### HTTP Requests
@@ -356,7 +356,7 @@ timer is needed.
 ### Promise-like Pattern
 
 ```nari
-func fetchData(url: string) -> Handle<Result<{ status_code: int, body: string, headers: object }, string>> {
+func fetchData(url: string) -> Handle<Result<{ status_code: int, body: string, headers: object }, Error>> {
     return spawn {
         return http.fetch(url).await;
     };

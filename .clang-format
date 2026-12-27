@@ -6,11 +6,15 @@ Language: Cpp
 DerivePointerAlignment: false
 PointerAlignment: Right
 InsertBraces: true
+Cpp11BracedListStyle: true
+BinPackArguments: false
+BinPackParameters: false
 AlignAfterOpenBracket: BlockIndent
 AlwaysBreakTemplateDeclarations: Yes
 
 ColumnLimit: 160
-Cpp11BracedListStyle: false
+# For clang-format 21+, uncomment to disable bin-packing braced lists with 20+ items:
+# BinPackLongBracedList: false
 AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: None
 AllowShortEnumsOnASingleLine: false

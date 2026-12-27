@@ -14,8 +14,13 @@ enum Result<T, E> { Ok(T), Err(E) }
 enum Option<T>    { Some(T), None }
 ```
 
-`Ok`, `Err`, `Some` and `None` are all constructor **functions**. Call `None()`
-with parentheses. A bare `None` is the function itself, not an empty `Option`.
+Enum variants are referenced with their enum name: `Result::Ok(value)`,
+`Result::Err(error)`, `Option::Some(value)`, and `Option::None`. Unit variants
+such as `Option::None` are values, so they do not need parentheses.
+
+The short forms `Ok`, `Err`, `Some`, and `None` remain available for
+compatibility, but scoped names are preferred and are required when different
+enums share a variant name.
 
 Fallible operations return a `Result`. You inspect it instead of catching an exception:
 
@@ -26,7 +31,7 @@ if (result.is_ok()) {
     let data = result.unwrap();
     print(data);
 } else {
-    print("Parse error: " + result.unwrap_err());
+    print("Parse error: " + result.unwrap_err().message());
 }
 ```
 
@@ -63,6 +68,51 @@ if (r.is_err()) {
 | `and_then(f)`     | Chains another `Result`-returning operation on the `Ok` value      |
 | `or_else(f)`      | Provides a fallback `Result` when `Err`                            |
 
+### Standard Error enum
+
+Fallible standard library APIs return `Result<T, Error>`. `Error` is an enum
+with a human-readable message attached to each variant:
+
+```nari
+enum Error {
+    IoError(string),
+    NotFoundError(string),
+    PermissionDeniedError(string),
+    AlreadyExistsError(string),
+    InvalidInputError(string),
+    ParseError(string),
+    NetworkError(string),
+    TimeoutError(string),
+    UnsupportedError(string),
+    OtherError(string)
+}
+```
+
+Match on the variant to handle failures by category, or call `.message()` to
+get the message string:
+
+```nari
+let parsed = JSON.parse("{");
+if (parsed.is_err()) {
+    let err = parsed.unwrap_err();
+    if (err == Error::ParseError(err.message())) {
+        print("Bad JSON: " + err.message());
+    }
+}
+```
+
+```nari
+match JSON.parse("{") {
+    Result::Ok(value) => print(value),
+    Result::Err(Error::ParseError(message)) => print("Parse error: " + message),
+    Result::Err(other) => print("Other error: " + other.message())
+}
+```
+
+Build `Error` values with scoped constructors: `Err(Error::ParseError("unexpected token"))`,
+`Err(Error::NotFoundError("missing file"))`, and so on. Payload variants take
+parentheses; unit variants such as `OS::Linux` are values.
+
 ### Option
 
 `Option` represents a value that may be absent:
@@ -90,7 +140,7 @@ Attach `?` to a `Result` expression to unwrap `Ok(value)` or return the original
 error skips the rest of the current expression and function.
 
 ```nari
-func loadConfig(path: string) -> Result<any, string> {
+func loadConfig(path: string) -> Result<any, Error> {
     let text = fs.read_file(path).await?;
     let config = JSON.parse(text)?;
     return Ok(config);
@@ -164,7 +214,7 @@ Use `?` to forward errors and let the caller decide how to handle them.
 The explicit equivalent is:
 
 ```nari
-func loadConfig(path: string) -> Result<any, string> {
+func loadConfig(path: string) -> Result<any, Error> {
     let raw = fs.read_file(path).await;   // gives a Result
     if (raw.is_err()) {
         return raw;                       // propagate the Err
@@ -174,14 +224,14 @@ func loadConfig(path: string) -> Result<any, string> {
 
 let cfg = loadConfig("config.json");
 if (cfg.is_err()) {
-    print("Could not load config: " + cfg.unwrap_err());
+    print("Could not load config: " + cfg.unwrap_err().message());
 }
 ```
 
 `and_then` expresses the same chaining more compactly:
 
 ```nari
-func loadConfig(path: string) -> Result<any, string> {
+func loadConfig(path: string) -> Result<any, Error> {
     return fs.read_file(path).await.and_then(func(raw) {
         return JSON.parse(raw);
     });

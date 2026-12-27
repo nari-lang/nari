@@ -1,7 +1,7 @@
 import platform from "std/platform";
 import ffi from "std/ffi";
-if (platform.os != "windows") {
-    panic("This example is only for Windows! Current OS: " + platform.os);
+if (platform.os != OS::Windows) {
+    panic("This example is only for Windows! Current OS: " + to_string(platform.os));
 }
 
 import user32_lib from "user32.dll";

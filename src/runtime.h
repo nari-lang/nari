@@ -275,6 +275,15 @@ class ScriptRuntime {
     Value make_err(const Value &error) {
         return construct_variant("Err", "Result", { error }, true);
     }
+    Value make_enum_variant(const std::string &enum_name, const std::string &variant_name, std::vector<Value> args = {}) {
+        uint8_t kind = args.empty() ? 0 : (args.size() > 1 ? 2 : 1);
+        uint16_t desc = find_or_create_variant_descriptor(enum_name, variant_name, kind, {});
+        return make_variant_value(desc, args.empty() ? nullptr : args.data(), args.size());
+    }
+    Value make_error_result(const char *kind, const std::string &message) {
+        Value error = make_enum_variant("Error", kind ? kind : "OtherError", { Value::make_string(message) });
+        return make_err(error);
+    }
     // Enum variant descriptors, built from Parser enum decls at VM start.
     // Ids are 1-based indices into this table, 0 means "not a variant".
     struct VariantDescriptor {

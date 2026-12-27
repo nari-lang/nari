@@ -29,9 +29,9 @@ export let Date = {
             }, true).unwrap();
     },
 
-    // Parse an ISO-8601 / RFC-3339 string -> Result<int ms, string>.
+    // Parse an ISO-8601 / RFC-3339 string -> Result<int ms, Error>.
     // Ok(ms) on success
-    // Err(message) on malformed input.
+    // Err(Error::ParseError(message)) on malformed input.
     parse_iso: func(s) { return __time_parse_iso(s); },
 
     // strftime-style format -> string. utc defaults to true.

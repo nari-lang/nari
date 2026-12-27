@@ -348,7 +348,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
             vstk.pop_back();
             Inst instruction;
             instruction.op = op;
-            instruction.operands = { lhs, rhs };
+            instruction.operands = {lhs, rhs};
             instruction.bytecode_pc = op_pc;
             emit_push(block, vstk, std::move(instruction));
             return true;
@@ -360,7 +360,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
             }
             Inst instruction;
             instruction.op = op;
-            instruction.operands = { vstk.back() };
+            instruction.operands = {vstk.back()};
             instruction.bytecode_pc = op_pc;
             ValueId val_id = out.add_inst(std::move(instruction));
             block.insts.push_back(val_id);
@@ -453,7 +453,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::StoreSlot;
                     instruction.imm_u32 = slot;
-                    instruction.operands = { vstk.back() }; // peek, no pop
+                    instruction.operands = {vstk.back()}; // peek, no pop
                     instruction.bytecode_pc = op_pc;
                     ValueId val_id = out.add_inst(std::move(instruction));
                     block.insts.push_back(val_id);
@@ -468,7 +468,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::StoreGlobal;
                     instruction.imm_u32 = name;
-                    instruction.operands = { vstk.back() }; // peek, no pop
+                    instruction.operands = {vstk.back()}; // peek, no pop
                     instruction.bytecode_pc = op_pc;
                     ValueId val_id = out.add_inst(std::move(instruction));
                     block.insts.push_back(val_id);
@@ -493,7 +493,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::StoreCapture;
                     instruction.imm_u32 = idx;
-                    instruction.operands = { vstk.back() }; // peek, no pop
+                    instruction.operands = {vstk.back()}; // peek, no pop
                     instruction.bytecode_pc = op_pc;
                     ValueId val_id = out.add_inst(std::move(instruction));
                     block.insts.push_back(val_id);
@@ -505,7 +505,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     }
                     Inst instruction;
                     instruction.op = Op::Pop;
-                    instruction.operands = { vstk.back() };
+                    instruction.operands = {vstk.back()};
                     instruction.bytecode_pc = op_pc;
                     ValueId val_id = out.add_inst(std::move(instruction));
                     block.insts.push_back(val_id);
@@ -518,7 +518,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     }
                     Inst instruction;
                     instruction.op = Op::Dup;
-                    instruction.operands = { vstk.back() };
+                    instruction.operands = {vstk.back()};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -576,7 +576,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::StrAppendSlot;
                     instruction.imm_u32 = slot;
-                    instruction.operands = { rhs };
+                    instruction.operands = {rhs};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -711,7 +711,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     vstk.pop_back();
                     Inst instruction;
                     instruction.op = Op::LoadIndex;
-                    instruction.operands = { obj, idx };
+                    instruction.operands = {obj, idx};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -728,7 +728,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     vstk.pop_back();
                     Inst instruction;
                     instruction.op = Op::StoreIndex;
-                    instruction.operands = { obj, idx, val };
+                    instruction.operands = {obj, idx, val};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -744,7 +744,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::LoadProperty;
                     instruction.imm_u32 = name;
-                    instruction.operands = { obj };
+                    instruction.operands = {obj};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -771,7 +771,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = op == OpCode::OP_JS_POSTINC ? Op::JsPostinc : Op::JsGetPropStatic;
                     instruction.imm_u32 = name;
-                    instruction.operands = { obj };
+                    instruction.operands = {obj};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -790,7 +790,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = op == OpCode::OP_JS_SET_PROP_STATIC ? Op::JsSetPropStatic : Op::StoreProperty;
                     instruction.imm_u32 = name;
-                    instruction.operands = { obj, val };
+                    instruction.operands = {obj, val};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -826,7 +826,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     vstk.pop_back();
                     Inst instruction;
                     instruction.op = Op::ArrayPush;
-                    instruction.operands = { target, value };
+                    instruction.operands = {target, value};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -841,7 +841,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     vstk.pop_back();
                     Inst instruction;
                     instruction.op = Op::ArraySpread;
-                    instruction.operands = { target, iterable };
+                    instruction.operands = {target, iterable};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -859,7 +859,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::CallSpread;
                     instruction.imm_u32 = callee_label_idx;
-                    instruction.operands = { callee, args };
+                    instruction.operands = {callee, args};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
                     break;
@@ -1024,7 +1024,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     if (op == OpCode::OP_JUMP_IF_NONE) {
                         Inst test;
                         test.op = Op::IsNone;
-                        test.operands = { cond };
+                        test.operands = {cond};
                         test.bytecode_pc = op_pc;
                         cond = out.add_inst(std::move(test));
                         block.insts.push_back(cond);
@@ -1036,7 +1036,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     }
                     Inst instruction;
                     instruction.op = Op::Branch;
-                    instruction.operands = { cond };
+                    instruction.operands = {cond};
                     instruction.bytecode_pc = op_pc;
                     // target0 = taken when truthy, target1 = taken when falsy
                     if (op == OpCode::OP_JUMP_IF_FALSE) {
@@ -1055,7 +1055,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     instruction.op = Op::Return;
                     instruction.bytecode_pc = op_pc;
                     if (!vstk.empty()) {
-                        instruction.operands = { vstk.back() };
+                        instruction.operands = {vstk.back()};
                         vstk.pop_back();
                     }
                     block.terminator = out.add_inst(std::move(instruction));

@@ -49,9 +49,14 @@ let ci = Regex.new("foo", "i").unwrap();
 check("ci flag hit", ci.test("FOO bar"));
 check("ci flag literal", ci.test("foo bar"));
 
-// Bad pattern -> Err(RegexError). Regex.new returns Result<regex, string>.
+// Bad pattern -> Err(ParseError). Regex.new returns Result<regex, Error>.
 let bad = Regex.new("[unclosed", "");
 check("bad pattern is_err", bad.is_err());
+let bad_is_parse = match bad.unwrap_err() {
+    Error::ParseError(_) => true,
+    _ => false
+};
+check("bad pattern is ParseError", bad_is_parse);
 
 // Good pattern -> Ok(regex).
 let good = Regex.new("\\d+", "");

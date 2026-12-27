@@ -226,7 +226,7 @@ struct ObjectDict {
             }
             if (bf == kEmpty) {
                 const uint32_t slot = static_cast<uint32_t>(values.size());
-                b[idx] = Bucket{ fid, slot };
+                b[idx] = Bucket{fid, slot};
                 values.push_back(std::move(val));
                 key_fids.push_back(fid);
                 return true;
@@ -288,7 +288,7 @@ Value *ObjectObj::materialize_lazy_field(uint32_t slot) const {
     if (slot >= fields.size()) {
         return nullptr;
     }
-    const uint64_t bit = slot < 64 ? uint64_t{ 1 } << slot : 0;
+    const uint64_t bit = slot < 64 ? uint64_t{1} << slot : 0;
     if (bit && (lazy_field_mask & bit) && extras && extras->lazy_field_factory) {
         fields[slot] = extras->lazy_field_factory(extras->lazy_field_context, this, slot);
         lazy_field_mask &= ~bit;
@@ -306,7 +306,7 @@ Value *ObjectObj::materialize_lazy_field(uint32_t slot) const {
 
 void ObjectObj::clear_lazy_field(uint32_t slot) noexcept {
     if (slot < 64) {
-        lazy_field_mask &= ~(uint64_t{ 1 } << slot);
+        lazy_field_mask &= ~(uint64_t{1} << slot);
     }
     if (lazy_field_mask == 0 && extras && extras->variant_desc == 0) {
         // variant objects keep their payload in lazy_payload; never reset it
@@ -319,7 +319,7 @@ void ObjectObj::clear_lazy_field(uint32_t slot) noexcept {
 }
 
 bool ObjectObj::invoke_lazy_field(uint32_t slot, const Value *args, size_t argc, Value &result) {
-    const uint64_t bit = slot < 64 ? uint64_t{ 1 } << slot : 0;
+    const uint64_t bit = slot < 64 ? uint64_t{1} << slot : 0;
     return bit && (lazy_field_mask & bit) && extras && extras->lazy_field_invoker &&
            extras->lazy_field_invoker(extras->lazy_field_context, this, slot, args, argc, result);
 }

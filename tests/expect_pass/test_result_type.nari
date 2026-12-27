@@ -103,7 +103,11 @@ func test_overridden_result_constructors() -> void {
     let parsed = JSON.parse("42");
     let failed = JSON.parse("{");
     assert(parsed.custom_ok == 42, "builtin bypassed overridden Ok constructor");
-    assert(typeof(failed.custom_err) == "string", "builtin bypassed overridden Err constructor");
+    let failed_is_parse_error = match failed.custom_err {
+        Error::ParseError(_) => true,
+        _ => false
+    };
+    assert(failed_is_parse_error, "builtin bypassed overridden Err constructor");
     Ok = original_ok;
     Err = original_err;
 }
@@ -127,7 +131,12 @@ func test_builtin_result_surface() -> void {
     let err = JSON.parse("{");
     assert(!err.is_ok() && err.is_err(), "fast Err predicates differ");
     assert(err.unwrap_or(12) == 12, "fast Err unwrap_or differs");
-    assert(typeof(err.unwrap_err()) == "string", "fast Err unwrap_err differs");
+    let parse_failed = match err.unwrap_err() {
+        Error::ParseError(msg) => msg.length() > 0,
+        _ => false
+    };
+    assert(parse_failed, "fast Err unwrap_err differs");
+    assert(err.unwrap_err().message().length() > 0, "Error.message() differs");
     assert(err.map(func(x) { return x; }).is_err(), "fast Err map differs");
     assert(err.map_err(func(x) { return "changed"; }).unwrap_err() == "changed", "fast Err map_err differs");
     assert(err.and_then(func(x) { return Ok(x); }).is_err(), "fast Err and_then differs");

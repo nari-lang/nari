@@ -7,14 +7,87 @@
 //
 //  import { Foo } from "std/<name>";
 
+// Represents either a success (Ok) or a failure (Err).
 enum Result<T, E> {
     Ok(T),
     Err(E)
 }
 
+// Represents a value that may be present (Some) or absent (None).
 enum Option<T> {
     Some(T),
     None
+}
+
+// Standard error payload used by fallible stdlib functions. Each variant
+// carries a human-readable message while giving callers a stable category to
+// match on.
+enum Error {
+    IoError(string),
+    NotFoundError(string),
+    PermissionDeniedError(string),
+    AlreadyExistsError(string),
+    InvalidInputError(string),
+    ParseError(string),
+    NetworkError(string),
+    TimeoutError(string),
+    UnsupportedError(string),
+    OtherError(string)
+}
+
+// Host facts returned by std/platform.
+enum Arch {
+    X86_64,
+    X86,
+    Arm64,
+    Arm,
+    Ppc64,
+    Ppc,
+    Mips64,
+    Mips,
+    Riscv64,
+    Riscv32,
+    Riscv,
+    Loongarch64,
+    Loongarch32,
+    Loongarch,
+    Xtensa,
+    S390x,
+    S390,
+    Sparc64,
+    Sparc,
+    Superh,
+    Avr,
+    M68k,
+    PaRisc,
+    Wasm32,
+    Wasm64,
+    UnknownArch
+}
+
+// Operating system returned by platform.os.
+enum OS {
+    Linux,
+    MacOS,
+    Windows,
+    Android,
+    Emscripten,
+    Unix,
+    UnknownOS
+}
+
+// Byte order returned by platform.endianness.
+enum Endianness {
+    LittleEndian,
+    BigEndian
+}
+
+// Entry kinds returned by Archive.list().
+enum EntryType {
+    FileEntry,
+    DirEntry,
+    SymlinkEntry,
+    OtherEntry
 }
 
 func __stdlib_init__() -> void {
@@ -138,6 +211,23 @@ func __stdlib_init__() -> void {
             return match (this) {
                 Some(v) => pred(v) ? Some(v) : None(),
                 None => None()
+            };
+        }
+    });
+
+    __register_variant_methods("Error", {
+        message: func() {
+            return match (this) {
+                Error::IoError(msg) => msg,
+                Error::NotFoundError(msg) => msg,
+                Error::PermissionDeniedError(msg) => msg,
+                Error::AlreadyExistsError(msg) => msg,
+                Error::InvalidInputError(msg) => msg,
+                Error::ParseError(msg) => msg,
+                Error::NetworkError(msg) => msg,
+                Error::TimeoutError(msg) => msg,
+                Error::UnsupportedError(msg) => msg,
+                Error::OtherError(msg) => msg
             };
         }
     });

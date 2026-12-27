@@ -1,6 +1,6 @@
 /*
   lsp_handlers.cpp
-  NariLspServer request handlers split from lsp/lsp_server.cpp.
+  NariLspServer request handlers
 */
 
 #include "common_data.h"
@@ -665,16 +665,14 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 result["items"] = std::move(items);
                 send_response(id, std::move(result));
             };
+            #define RESULT_METHODS { "is_ok", "is_err", "expect", "unwrap", "unwrap_or", "unwrap_err", "map", "map_err", "and_then", "or_else" }
             if (starts_with(rtype, "Result")) {
-                static const std::pair<std::string, std::string> result_members[] = {
-                    { "is_ok", "func is_ok() -> bool" },          { "is_err", "func is_err() -> bool" },
-                    { "expect", "func expect(msg: string)" },     { "unwrap", "func unwrap()" },
-                    { "unwrap_or", "func unwrap_or(default)" },   { "unwrap_err", "func unwrap_err()" },
-                    { "map", "func map(f: function)" },           { "map_err", "func map_err(f: function)" },
-                    { "and_then", "func and_then(f: function)" }, { "or_else", "func or_else(f: function)" },
-                };
-                for (const auto &[mname, mdetail] : result_members) {
+                for (const char *mname : RESULT_METHODS) {
                     if (!starts_with(mname, prefix)) {
+                        continue;
+                    }
+                    std::string mdetail = type_member_detail(rtype, mname);
+                    if (mdetail.empty()) {
                         continue;
                     }
                     json item;
@@ -686,22 +684,39 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 send_items();
                 return;
             }
+            #define OPTION_METHODS { "is_some", "is_none", "expect", "unwrap", "unwrap_or", "map", "and_then", "or_else", "filter" }
             if (starts_with(rtype, "Option")) {
-                static const std::pair<std::string, std::string> option_members[] = {
-                    { "is_some", "func is_some() -> bool" }, { "is_none", "func is_none() -> bool" },
-                    { "expect", "func expect(msg: string)" }, { "unwrap", "func unwrap()" },
-                    { "unwrap_or", "func unwrap_or(default)" }, { "map", "func map(f: function)" },
-                    { "and_then", "func and_then(f: function)" }, { "or_else", "func or_else(f: function)" },
-                    { "filter", "func filter(pred: function)" },
-                };
-                for (const auto &[mname, mdetail] : option_members) {
+                for (const char *mname : OPTION_METHODS) {
                     if (!starts_with(mname, prefix)) {
+                        continue;
+                    }
+                    std::string mdetail = type_member_detail(rtype, mname);
+                    if (mdetail.empty()) {
                         continue;
                     }
                     json item;
                     item["label"] = mname;
                     item["detail"] = mdetail;
                     item["kind"] = starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
+                    items.push_back(std::move(item));
+                }
+                send_items();
+                return;
+            }
+            #define HANDLE_METHODS { "await", "ready", "failed", "error", "status_code", "duration" }
+            if (starts_with(rtype, "Handle")) {
+                for (const char *mname : HANDLE_METHODS) {
+                    if (!starts_with(mname, prefix)) {
+                        continue;
+                    }
+                    std::string mdetail = type_member_detail(rtype, mname);
+                    if (mdetail.empty()) {
+                        continue;
+                    }
+                    json item;
+                    item["label"] = mname;
+                    item["detail"] = mdetail;
+                    item["kind"] = static_cast<int>(CK_Property);
                     items.push_back(std::move(item));
                 }
                 send_items();
@@ -777,14 +792,10 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 }
             }
 
-            // Regex literals typed inline (e.g. /foo/.| -> receiver based on
-            // the literal text) won't match a symbol; detect the common case
-            // where the source token before the dot is 'TK_REGEX'-shaped.
-            // (Leave resolved_type empty; we handle it below via a special path.)
+            // Regex literals typed inline (e.g. /foo/.| -> receiver based on the literal text) won't match a symbol.
+            // Detect the common case where the source token before the dot is 'TK_REGEX'-like
 
-            // If we have a known type, serve only that type's methods from
-            // the type-specific map.  Fall back to the full method_syms_ list
-            // for unknown types so we never show nothing.
+            // If we have a known type, serve only that type's methods from the type-specific map.
             bool served_from_type = false;
             if (!resolved_type.empty()) {
                 auto tit = method_type_syms_.find(normalize_method_receiver_type(resolved_type));
@@ -997,7 +1008,7 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
     // search in document symbols, keep a pointer so we can pull doc_comment
     const SymInfo *found_sym = nullptr;
 
-    // Dot-access receiver: check for "receiver.word" pattern (e.g. math.add)
+    // Dot-access receiver: check for "receiver.word" pattern (e.g. Math.pow)
     {
         std::string receiver = receiver_at(docs[uri].content, line, word_start);
         if (!receiver.empty()) {
@@ -1058,6 +1069,13 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
                         detail = mit->second.detail;
                         comment = mit->second.doc_comment;
                     }
+                }
+            }
+            if (!found_sym && detail.empty()) {
+                std::string doc_fs_path_h = uri_to_path(uri);
+                int cursor_line_1h = line + 1;
+                if (const SymInfo *rsym = find_symbol_in_scope(docs[uri].symbols, receiver, doc_fs_path_h, cursor_line_1h)) {
+                    detail = type_member_detail(rsym->inferred_type, word);
                 }
             }
         }
@@ -1868,7 +1886,7 @@ void NariLspServer::handle_type_definition(const json &id, const json &params) {
             rng["start"] = std::move(sp);
             rng["end"] = std::move(ep);
             loc["range"] = std::move(rng);
-            loc["uri"] = builtin_decls_uri_;
+            loc["uri"] = bit->second.source_file.empty() ? builtin_decls_uri_ : path_to_uri(std::filesystem::path(bit->second.source_file));
             send_response(id, std::move(loc));
             return;
         }

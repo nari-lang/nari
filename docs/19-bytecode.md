@@ -126,7 +126,7 @@ at compile time so the output `.naric` is self-contained.
 
 Planned improvements include:
 
-- centralizing opcode metadata so the VM, verifier, disassembler, JIT scanner, and compiled-module merger share one source of truth,
+- centralizing opcode metadata so the VM, verifier, disassembler, JIT scanner, and compiled-module merger share one source,
 - stronger exception-flow verification,
 - stable bytecode compatibility policy once the language/runtime settles,
 - richer disassembly output,

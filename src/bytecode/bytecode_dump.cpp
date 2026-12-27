@@ -23,7 +23,10 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
         const auto &func = chunk.functions[func_idx];
         printf("\n--- Function #%zu: %s ---\n", func_idx, func.name.c_str());
         printf(
-            "  params: %u, captures: %u, rest_param: %d, lambda: %s\n", func.param_count, func.capture_count, func.rest_param_index,
+            "  params: %u, captures: %u, rest_param: %d, lambda: %s\n",
+            func.param_count,
+            func.capture_count,
+            func.rest_param_index,
             func.is_lambda ? "yes" : "no"
         );
         printf("  locals: %zu [", func.var_names.size());
@@ -56,7 +59,8 @@ static void dump_chunk_impl(const Chunk &chunk, int64_t selected_func, size_t be
                     break;
                 case CType::STRING:
                     printf(
-                        "string(%u) \"%s\"\n", constant.string_idx,
+                        "string(%u) \"%s\"\n",
+                        constant.string_idx,
                         constant.string_idx < chunk.strings.size() ? chunk.strings[constant.string_idx].c_str() : "???"
                     );
                     break;

@@ -71,17 +71,17 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             }
             TraceType t = vtype(peek());
             if (t == TraceType::Int) {
-                jit::TraceStep s = { Kind::LoadIntVar };
+                jit::TraceStep s = {Kind::LoadIntVar};
                 s.slot = slot;
                 rec.steps.push_back(s);
                 rec.type_vstack.push_back(TraceType::Int);
             } else if (t == TraceType::Float) {
-                jit::TraceStep s = { Kind::LoadFloatVar };
+                jit::TraceStep s = {Kind::LoadFloatVar};
                 s.slot = slot;
                 rec.steps.push_back(s);
                 rec.type_vstack.push_back(TraceType::Float);
             } else if (peek().is_object()) {
-                jit::TraceStep s = { Kind::LoadObjVar };
+                jit::TraceStep s = {Kind::LoadObjVar};
                 s.slot = slot;
                 ObjectObj *oobj = static_cast<ObjectObj *>(peek().heap_ptr());
                 s.obj_ptr = oobj;
@@ -94,7 +94,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 // Trace body can access elements via ArrayGetIdx / ArraySetIdx.
                 // Any op that could grow the array (push, spread, OOB store) aborts recording
                 ArrayObj *aobj = static_cast<ArrayObj *>(peek().heap_ptr());
-                jit::TraceStep s = { Kind::LoadArrayVar };
+                jit::TraceStep s = {Kind::LoadArrayVar};
                 s.slot = slot;
                 s.obj_ptr = aobj;
                 s.int_val = static_cast<int64_t>(aobj->v.size() * sizeof(Value));
@@ -127,11 +127,11 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             }
             TraceType t = rec.type_vstack.back(); // type of stored value (remains on stack)
             if (t == TraceType::Int) {
-                jit::TraceStep s = { Kind::StoreIntVar };
+                jit::TraceStep s = {Kind::StoreIntVar};
                 s.slot = slot;
                 rec.steps.push_back(s);
             } else if (t == TraceType::Float) {
-                jit::TraceStep s = { Kind::StoreFloatVar };
+                jit::TraceStep s = {Kind::StoreFloatVar};
                 s.slot = slot;
                 rec.steps.push_back(s);
             } else {
@@ -147,7 +147,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 break;
             }
             rec.type_vstack.pop_back();
-            rec.steps.push_back({ Kind::Pop });
+            rec.steps.push_back({Kind::Pop});
             break;
 
         case OpCode::OP_DUP:
@@ -156,19 +156,19 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 break;
             }
             rec.type_vstack.push_back(rec.type_vstack.back());
-            rec.steps.push_back({ Kind::Dup });
+            rec.steps.push_back({Kind::Dup});
             break;
 
         case OpCode::OP_LOAD_CONST: {
             uint16_t idx = op16();
             const auto &c = current_function()->constants[idx];
             if (c.type == Constant::Type::INT) {
-                jit::TraceStep s{ Kind::LoadIntConst };
+                jit::TraceStep s{Kind::LoadIntConst};
                 s.int_val = c.as_int;
                 rec.steps.push_back(s);
                 rec.type_vstack.push_back(TraceType::Int);
             } else if (c.type == Constant::Type::FLOAT) {
-                jit::TraceStep s{ Kind::LoadFloatConst };
+                jit::TraceStep s{Kind::LoadFloatConst};
                 s.dbl_val = c.as_float;
                 rec.steps.push_back(s);
                 rec.type_vstack.push_back(TraceType::Float);
@@ -179,12 +179,12 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
         }
 
         case OpCode::OP_LOAD_ZERO:
-            rec.steps.push_back({ Kind::LoadZeroConst });
+            rec.steps.push_back({Kind::LoadZeroConst});
             rec.type_vstack.push_back(TraceType::Int);
             break;
 
         case OpCode::OP_LOAD_ONE:
-            rec.steps.push_back({ Kind::LoadOneConst });
+            rec.steps.push_back({Kind::LoadOneConst});
             rec.type_vstack.push_back(TraceType::Int);
             break;
 
@@ -315,7 +315,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             size_t pc = insn_pc;
             size_t target = static_cast<size_t>(static_cast<int64_t>(pc) + 3 + offset);
             bool taken = ip() == chunk->functions[func_idx].code.data() + target;
-            jit::TraceStep step{ Kind::CondExitIfFalse };
+            jit::TraceStep step{Kind::CondExitIfFalse};
             if (!taken && target > rec.anchor_pc && rec.exit_pc == 0) {
                 rec.exit_pc = target;
             } else if (taken) {
@@ -331,7 +331,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             uint16_t name_idx = op16();
             const std::string &name = chunk->strings[name_idx];
             if (name == "Math") {
-                rec.steps.push_back({ Kind::LoadMathGlobal });
+                rec.steps.push_back({Kind::LoadMathGlobal});
                 rec.type_vstack.push_back(TraceType::MathObject);
             } else if (rec.pending_inline_func == nullptr) {
                 // try to defer as an inline call target for a subsequent OP_CALL,
@@ -473,7 +473,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                         if (ok) {
                             rec.type_vstack.pop_back();
                             rec.type_vstack.pop_back();
-                            rec.steps.push_back({ kind });
+                            rec.steps.push_back({kind});
                             rec.type_vstack.push_back(result_type);
                             rec.inline_depth = 1; // skip the inlined function's body
                             break;                // success
@@ -521,7 +521,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
                 abort_recording();
                 break;
             }
-            rec.steps.push_back({ kind });
+            rec.steps.push_back({kind});
             rec.type_vstack.push_back(TraceType::Float);
             break;
         }
@@ -625,7 +625,7 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             rec.type_vstack.pop_back(); // value
             rec.type_vstack.pop_back(); // object
 
-            jit::TraceStep s = { Kind::ObjSetProp };
+            jit::TraceStep s = {Kind::ObjSetProp};
             s.prop_slot_index = trace_prop_slot;
             s.prop_val_type = vt;
             rec.steps.push_back(s);

@@ -478,7 +478,9 @@ void AsmJITMethodCompiler::emit_ir_call_value(IrEmitContext &ctx, uint32_t argc,
             arch::Gp cp_result = cc.new_gp64("ir_cv_cp_result");
             InvokeNode *cp_inv;
             arch::invoke_imm(
-                cc, &cp_inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_string_code_point_at)),
+                cc,
+                &cp_inv,
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jit_string_code_point_at)),
                 FuncSignature::build<uint64_t, void *, void *, int64_t>()
             );
             cp_inv->set_arg(0, vm_arg0(ctx));

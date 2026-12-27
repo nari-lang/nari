@@ -81,7 +81,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 return;
             }
         }
-        bindings.push_back(ModuleExportBinding{ export_name, local_name });
+        bindings.push_back(ModuleExportBinding{export_name, local_name});
     };
 
     auto ensure_exported_function_alias = [&](const std::string &local_name) {
@@ -108,18 +108,18 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         }
     };
 
-    auto append_named_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name,
-                                           const Token &src_tok) {
-        auto member_expr = std::make_unique<nari::MemberExpr>(std::make_unique<nari::IdentExpr>(namespace_global_name), export_name);
-        member_expr->line = src_tok.line;
-        member_expr->col = src_tok.col;
-        member_expr->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
-        auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(member_expr), VarDeclCtrl::LOCAL);
-        var_decl->line = src_tok.line;
-        var_decl->col = src_tok.col;
-        var_decl->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
-        top_block->stmts.push_back(std::move(var_decl));
-    };
+    auto append_named_import_binding =
+        [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name, const Token &src_tok) {
+            auto member_expr = std::make_unique<nari::MemberExpr>(std::make_unique<nari::IdentExpr>(namespace_global_name), export_name);
+            member_expr->line = src_tok.line;
+            member_expr->col = src_tok.col;
+            member_expr->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
+            auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(member_expr), VarDeclCtrl::LOCAL);
+            var_decl->line = src_tok.line;
+            var_decl->col = src_tok.col;
+            var_decl->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
+            top_block->stmts.push_back(std::move(var_decl));
+        };
 
     auto append_namespace_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const Token &src_tok) {
         auto ident_expr = std::make_unique<nari::IdentExpr>(namespace_global_name);
@@ -178,13 +178,13 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 if (!stored_exports.empty()) {
                     std::string fresh_namespace = "__module_namespace_" + std::to_string(g_module_namespace_counter++) + "__";
                     module_namespace_registry[inc_path] = fresh_namespace;
-                    import.renames.push_back({ stored_namespace, fresh_namespace });
+                    import.renames.push_back({stored_namespace, fresh_namespace});
                     for (const auto &binding : stored_exports) {
                         module_export_registry[inc_path].push_back(binding);
                         if (binding.is_function && !binding.internal_name.empty()) {
                             std::string fresh_internal = "__module_export_" + std::to_string(g_module_export_counter++) + "__" + binding.local_name;
                             module_function_alias_registry[inc_path][binding.local_name] = fresh_internal;
-                            import.renames.push_back({ binding.internal_name, fresh_internal });
+                            import.renames.push_back({binding.internal_name, fresh_internal});
                         }
                     }
                 }
@@ -213,7 +213,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                     // Native module: no source to parse.
                     // Register the exports, the namespace object is built at runtime.
                     for (const auto &e : exports) {
-                        module_export_registry[inc_path].push_back(ModuleExportBinding{ e.name, e.name });
+                        module_export_registry[inc_path].push_back(ModuleExportBinding{e.name, e.name});
                     }
                     std::string ns_global = "__module_namespace_" + std::to_string(g_module_namespace_counter++) + "__";
                     module_namespace_registry[inc_path] = ns_global;
@@ -441,7 +441,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                         local_name = next().text;
                     }
 
-                    named_imports.push_back({ export_name, local_name });
+                    named_imports.push_back({export_name, local_name});
 
                     if (peek().kind == TokenKind::TK_COMMA) {
                         next();
@@ -621,7 +621,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
             std::string internal_name = get_module_function_internal_name(module_name, binding.local_name);
             auto value_expr = std::make_unique<nari::IdentExpr>(internal_name.empty() ? binding.local_name : internal_name);
             value_expr->filename = module_name;
-            obj_expr->entries.push_back({ binding.export_name, std::move(value_expr) });
+            obj_expr->entries.push_back({binding.export_name, std::move(value_expr)});
         }
 
         auto namespace_decl = std::make_unique<nari::VarDeclStmt>(namespace_global, std::move(obj_expr), VarDeclCtrl::GLOBAL);
@@ -715,8 +715,9 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
 // advance past tokens until a likely statement boundary so that the
 // top-level loop can attempt to parse the next construct cleanly.
 void Parser::synchronize() {
-    static const std::unordered_set<std::string> boundaryKeywords = { "func",     "let",   "const",  "if",     "while", "for",  "foreach", "return",
-                                                                      "continue", "break", "import", "export", "type",  "enum", "class",   "match" };
+    static const std::unordered_set<std::string> boundaryKeywords = {
+        "func", "let", "const", "if", "while", "for", "foreach", "return", "continue", "break", "import", "export", "type", "enum", "class", "match"
+    };
     while (!is_eof()) {
         TokenKind kind = peek().kind;
 
@@ -786,7 +787,7 @@ void Parser::error_and_exit(const std::string &msg) {
     // Recovery mode: record the diagnostic and bail out.
     if (this->recover_mode) {
         if (!recover_failed_) {
-            this->errors.push_back({ use_fname, line, col, msg });
+            this->errors.push_back({use_fname, line, col, msg});
         }
         recover_failed_ = true;
         return;

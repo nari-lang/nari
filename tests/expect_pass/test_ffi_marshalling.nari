@@ -1,9 +1,9 @@
 import ffi from "std/ffi";
 import platform from "std/platform";
 let libc_name = "libc.so.6"
-if (platform.os == "macos") {
+if (platform.os == OS::MacOS) {
     libc_name = "libSystem.B.dylib"
-} else if (platform.os == "windows") {
+} else if (platform.os == OS::Windows) {
     libc_name = "msvcrt.dll"
 }
 let libc = ffi.load_library(libc_name)

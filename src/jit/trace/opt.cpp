@@ -48,7 +48,7 @@ std::vector<AsmLiveVar> asm_collect_live_vars(const std::vector<TraceStep> &step
     std::vector<AsmLiveVar> result;
     result.reserve(seen.size());
     for (auto &[slot, type] : seen) {
-        result.push_back({ slot, type });
+        result.push_back({slot, type});
     }
     std::sort(result.begin(), result.end(), [](const AsmLiveVar &a, const AsmLiveVar &b) { return a.slot < b.slot; });
     return result;
@@ -67,7 +67,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 4].kind == TraceStep::Kind::IntAdd && steps[i + 5].kind == TraceStep::Kind::ObjSetProp && steps[i + 6].kind == TraceStep::Kind::Pop &&
             steps[i + 0].slot == steps[i + 1].slot && steps[i + 2].prop_slot_index == steps[i + 5].prop_slot_index &&
             steps[i + 2].prop_val_type == TraceType::Int && steps[i + 5].prop_val_type == TraceType::Int) {
-            TraceStep fused{ TraceStep::Kind::ObjAddConstInPlace };
+            TraceStep fused{TraceStep::Kind::ObjAddConstInPlace};
             fused.slot = steps[i + 0].slot;
             fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;
@@ -91,7 +91,7 @@ std::vector<TraceStep> optimize_object_update_traces(const std::vector<TraceStep
             steps[i + 6].kind == TraceStep::Kind::ObjSetProp && steps[i + 7].kind == TraceStep::Kind::Pop && steps[i + 0].slot == steps[i + 1].slot &&
             steps[i + 0].slot == steps[i + 3].slot && steps[i + 2].prop_slot_index == steps[i + 6].prop_slot_index &&
             steps[i + 2].prop_val_type == TraceType::Int && steps[i + 4].prop_val_type == TraceType::Int && steps[i + 6].prop_val_type == TraceType::Int) {
-            TraceStep fused{ TraceStep::Kind::ObjAddPropInPlace };
+            TraceStep fused{TraceStep::Kind::ObjAddPropInPlace};
             fused.slot = steps[i + 0].slot;
             fused.resume_pc = steps[i + 2].resume_pc;
             fused.prop_slot_index = steps[i + 2].prop_slot_index;

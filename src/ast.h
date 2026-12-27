@@ -941,6 +941,7 @@ struct Function : ASTNode {
     std::vector<std::string> generic_params; // function-level generic params: func id<T>(...)
     bool is_enum_ctor = false;               // synthesized from an enum variant, not written by the user
     std::string enum_name;                   // owning enum when is_enum_ctor
+    std::string variant_name;                // unqualified variant name when is_enum_ctor
     uint8_t variant_payload_kind = 0;        // 0 none, 1 single, 2 tuple, 3 struct
     std::vector<std::string> variant_struct_fields;
     ModuleOrigin origin_module = ModuleOrigin::None;

@@ -223,6 +223,7 @@ add_project_arguments('-DNARI_VERSION_STR="' + meson.project_version() + '"',
 python3 = find_program('python3', required: true)
 embed_script = meson.current_source_dir() / 'tools' / 'embed_resource.py'
 embed_std_modules_script = meson.current_source_dir() / 'tools' / 'embed_std_modules.py'
+prelude_enums_script = meson.current_source_dir() / 'tools' / 'gen_prelude_enums.py'
 stdlib_dir = meson.current_source_dir() / 'src' / 'stdlib'
 prelude_input = stdlib_dir / 'std' / 'prelude.nari'
 generated_dir = meson.current_build_dir() / 'generated'
@@ -269,6 +270,14 @@ embed_target = custom_target(
     output: generated_cpp_name,
     command: [python3, embed_std_modules_script, '@OUTPUT@', prelude_input]
     + std_module_specs,
+    build_by_default: true,
+)
+
+prelude_enums_target = custom_target(
+    'gen-prelude-enums',
+    input: prelude_input,
+    output: 'prelude_enum_data.cpp',
+    command: [python3, prelude_enums_script, '@INPUT@', '@OUTPUT@'],
     build_by_default: true,
 )
 
@@ -684,6 +693,8 @@ nari_common_sources = [
     'src/type_checker/expr.cpp',
     'src/bytecode/bytecode_compiler.cpp',
 ]
+
+nari_common_sources += [prelude_enums_target]
 
 if not target_mcu and not bytecode_only
     nari_common_sources += [

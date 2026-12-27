@@ -1,31 +1,34 @@
 #include "internal.h"
 
+#include "prelude_enums.h"
+
 namespace nari {
 namespace type_checker_detail {
 
 bool TypeCheckerImpl::is_object_builtin_method(const std::string &m) {
-    static const std::unordered_set<std::string> names = { "keys", "values", "has_key", "entries", "assign", "freeze", "is_frozen" };
+    static const std::unordered_set<std::string> names = {"keys", "values", "has_key", "entries", "assign", "freeze", "is_frozen"};
     return names.count(m) != 0;
 }
 
 bool TypeCheckerImpl::is_string_builtin_method(const std::string &m) {
-    static const std::unordered_set<std::string> names = { "substr",        "last_index_of", "split",     "replace",  "replace_all", "trim",
-                                                           "trim_start",    "trim_end",      "to_upper",  "to_lower", "starts_with", "ends_with",
-                                                           "char_at",       "char_code_at",  "pad_start", "pad_end",  "repeat",      "at",
-                                                           "to_char_array", "length",        "includes",  "index_of" };
+    static const std::unordered_set<std::string> names = {"substr",        "last_index_of", "split",     "replace",  "replace_all", "trim",
+                                                          "trim_start",    "trim_end",      "to_upper",  "to_lower", "starts_with", "ends_with",
+                                                          "char_at",       "char_code_at",  "pad_start", "pad_end",  "repeat",      "at",
+                                                          "to_char_array", "length",        "includes",  "index_of"};
     return names.count(m) != 0;
 }
 
 bool TypeCheckerImpl::is_array_builtin_method(const std::string &m) {
-    static const std::unordered_set<std::string> names = { "push",   "pop",  "slice",      "concat",  "join",          "sort",   "map",      "filter",
-                                                           "reduce", "find", "find_index", "reverse", "every",         "some",   "for_each", "splice",
-                                                           "fill",   "flat", "flat_map",   "at",      "last_index_of", "length", "includes", "index_of" };
+    static const std::unordered_set<std::string> names = {"push",   "pop",  "slice",      "concat",  "join",          "sort",   "map",      "filter",
+                                                          "reduce", "find", "find_index", "reverse", "every",         "some",   "for_each", "splice",
+                                                          "fill",   "flat", "flat_map",   "at",      "last_index_of", "length", "includes", "index_of"};
     return names.count(m) != 0;
 }
 
 bool TypeCheckerImpl::is_bytes_builtin_method(const std::string &m) {
-    static const std::unordered_set<std::string> names = { "to_array", "pop",      "push",     "slice", "concat", "fill",
-                                                           "reverse",  "includes", "index_of", "at",    "length" };
+    static const std::unordered_set<std::string> names = {
+        "to_array", "pop", "push", "slice", "concat", "fill", "reverse", "includes", "index_of", "at", "length"
+    };
     return names.count(m) != 0;
 }
 
@@ -43,8 +46,20 @@ TypeAnnotationPtr TypeCheckerImpl::global_builtin_return_type(const std::string 
     if (name == "to_number" || name == "__js_to_number") {
         return TypeAnnotation::make_named("number");
     }
-    if (is_one_of(name, {"to_bool", "is_number", "is_string", "is_bool", "is_array", "is_bytes", "is_object", "is_function", "is_delegate",
-                         "contains", "__shutdown_requested"})) {
+    if (is_one_of(
+            name,
+            {"to_bool",
+             "is_number",
+             "is_string",
+             "is_bool",
+             "is_array",
+             "is_bytes",
+             "is_object",
+             "is_function",
+             "is_delegate",
+             "contains",
+             "__shutdown_requested"}
+        )) {
         return TypeAnnotation::make_named("bool");
     }
     if (is_one_of(name, {"parse_int", "time", "__gc_collect", "__gc_stats", "master"})) {
@@ -159,8 +174,22 @@ TypeCheckerImpl::builtin_return_for_single(const TypeAnnotation *resolved, const
             if (is_one_of(member, {"starts_with", "ends_with", "includes"})) {
                 return TypeAnnotation::make_named("bool");
             }
-            if (is_one_of(member, {"substr", "replace", "replace_all", "trim", "trim_start", "trim_end", "to_upper", "to_lower", "char_at",
-                                   "pad_start", "pad_end", "repeat", "at"})) {
+            if (is_one_of(
+                    member,
+                    {"substr",
+                     "replace",
+                     "replace_all",
+                     "trim",
+                     "trim_start",
+                     "trim_end",
+                     "to_upper",
+                     "to_lower",
+                     "char_at",
+                     "pad_start",
+                     "pad_end",
+                     "repeat",
+                     "at"}
+                )) {
                 return TypeAnnotation::make_named("string");
             }
         }
@@ -230,7 +259,8 @@ TypeCheckerImpl::builtin_return_for_single(const TypeAnnotation *resolved, const
     return nullptr;
 }
 
-TypeAnnotationPtr TypeCheckerImpl::builtin_return_type(const TypeAnnotation *recv_raw, const std::string &member, const std::vector<TypeAnnotationPtr> *arg_types) const {
+TypeAnnotationPtr
+TypeCheckerImpl::builtin_return_type(const TypeAnnotation *recv_raw, const std::string &member, const std::vector<TypeAnnotationPtr> *arg_types) const {
     auto r = resolve_type(recv_raw);
     if (r->kind == TypeKind::Union) {
         std::vector<TypeAnnotationPtr> parts;
@@ -407,8 +437,17 @@ MemberLookup TypeCheckerImpl::member_lookup_single(const TypeAnnotation *resolve
         return missing(name);
     }
     if (enums_.count(name)) {
-        static const std::unordered_set<std::string> variant_methods = { "is_ok",   "is_err",   "expect",  "unwrap",  "unwrap_or", "unwrap_err", "map",
-                                                                         "map_err", "and_then", "or_else", "is_some", "is_none",   "filter" };
+        if (name == "Error" && member == "message") {
+            out.kind = MemberLookup::Kind::EnumMethod;
+            auto ft = std::make_unique<TypeAnnotation>();
+            ft->kind = TypeKind::Function;
+            ft->return_type = TypeAnnotation::make_named("string");
+            out.type = std::move(ft);
+            return out;
+        }
+        static const std::unordered_set<std::string> variant_methods = {
+            "is_ok", "is_err", "expect", "unwrap", "unwrap_or", "unwrap_err", "map", "map_err", "and_then", "or_else", "is_some", "is_none", "filter"
+        };
         if (variant_methods.count(member)) {
             out.kind = MemberLookup::Kind::EnumMethod;
             if (is_one_of(member, {"is_ok", "is_err", "is_some", "is_none"})) {
@@ -418,12 +457,15 @@ MemberLookup TypeCheckerImpl::member_lookup_single(const TypeAnnotation *resolve
             }
             return out;
         }
+        if (global_builtin_return_type(member)) {
+            return for_call ? builtin() : function_any();
+        }
         if (name == "Result" || name == "Option") {
             return dynamic_any();
         }
         return missing(name);
     }
-    if (is_one_of(name, {"Promise", "error", "Error", "Option", "Result"}) || starts_with(name, "__builtin_")) {
+    if (is_one_of(name, {"Promise", "error"}) || prelude_enums::has_enum(name) || starts_with(name, "__builtin_")) {
         return dynamic_any();
     }
     // Unknown/external named type (e.g. FFI handle registered at runtime):
@@ -431,7 +473,8 @@ MemberLookup TypeCheckerImpl::member_lookup_single(const TypeAnnotation *resolve
     return dynamic_any();
 }
 
-MemberLookup TypeCheckerImpl::member_lookup(const TypeAnnotation *obj_raw, const std::string &member, const ASTNode *site, bool for_call, bool optional_access) {
+MemberLookup
+TypeCheckerImpl::member_lookup(const TypeAnnotation *obj_raw, const std::string &member, const ASTNode *site, bool for_call, bool optional_access) {
     auto resolved = resolve_type(obj_raw);
     if (resolved->kind != TypeKind::Union) {
         if (is_named_shape(resolved.get(), "null")) {
@@ -570,8 +613,7 @@ TypeAnnotationPtr TypeCheckerImpl::index_access_type(const TypeAnnotation *obj_r
                         report_node("tuple index " + std::to_string(ne->i) + " is out of bounds for tuple type '" + t->to_string() + "'", site);
                         return TypeAnnotation::make_named("any");
                     }
-                    return t->tuple_types[static_cast<size_t>(ne->i)] ? t->tuple_types[static_cast<size_t>(ne->i)]->clone()
-                                                                      : TypeAnnotation::make_named("any");
+                    return t->tuple_types[static_cast<size_t>(ne->i)] ? t->tuple_types[static_cast<size_t>(ne->i)]->clone() : TypeAnnotation::make_named("any");
                 }
             }
             if (idx_ty && (is_named_shape(resolve_type(idx_ty.get()).get(), "string") || is_named_shape(resolve_type(idx_ty.get()).get(), "bool"))) {

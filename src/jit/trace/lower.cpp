@@ -118,7 +118,7 @@ static SignedDivMagic sdiv_magic(int64_t d) {
         }
         break;
     }
-    return { static_cast<int64_t>((q2 + 1)), p - 64 };
+    return {static_cast<int64_t>((q2 + 1)), p - 64};
 }
 
 // layout constants
@@ -390,7 +390,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     std::unordered_map<uint16_t, ObjGuard> obj_guards;
     for (const auto &s : rec.steps) {
         if (s.kind == TraceStep::Kind::LoadObjVar && obj_guards.find(s.slot) == obj_guards.end()) {
-            obj_guards[s.slot] = { s.shape_ptr, s.shape_ver };
+            obj_guards[s.slot] = {s.shape_ptr, s.shape_ver};
         }
     }
 
@@ -403,7 +403,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     std::unordered_map<uint16_t, ArrGuard> arr_guards;
     for (const auto &s : rec.steps) {
         if (s.kind == TraceStep::Kind::LoadArrayVar && arr_guards.find(s.slot) == arr_guards.end()) {
-            arr_guards[s.slot] = { s.obj_ptr, s.int_val };
+            arr_guards[s.slot] = {s.obj_ptr, s.int_val};
         }
     }
 
@@ -812,7 +812,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             }
             arch::Gp raw_v = cc.new_gp64();
             arch::load(cc, raw_v, arch::ptr(raw_it->second, 0));
-            se.push_args.push_back({ raw_v, value.type, /*has_raw_ptr_tag=*/true });
+            se.push_args.push_back({raw_v, value.type, /*has_raw_ptr_tag=*/true});
             return true;
         }
         if (value.type != TraceType::Int && value.type != TraceType::Bool && value.type != TraceType::Float) {
@@ -1430,7 +1430,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
 
                 // create a side-exit label + record its IP for epilogue emission.
                 Label lbl_side = cc.new_label();
-                side_exits.push_back({ lbl_side, code_base + step.resume_pc.value() });
+                side_exits.push_back({lbl_side, code_base + step.resume_pc.value()});
 
                 if (cond.is_lazy_cmp) {
                     if (!cond.is_float_cmp) {
@@ -1568,8 +1568,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                             goto done;
                         }
                     }
-                    se.push_args.push_back({ arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true });
-                    se.push_args.push_back({ idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
+                    se.push_args.push_back({arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true});
+                    se.push_args.push_back({idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
                     side_exits.push_back(std::move(se));
                 }
 
@@ -1637,9 +1637,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                             goto done;
                         }
                     }
-                    se.push_args.push_back({ arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true });
-                    se.push_args.push_back({ idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
-                    se.push_args.push_back({ val_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false });
+                    se.push_args.push_back({arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true});
+                    se.push_args.push_back({idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
+                    se.push_args.push_back({val_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
                     side_exits.push_back(std::move(se));
                 }
 
@@ -1812,7 +1812,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     }
                     arch::Gp obj_raw = cc.new_gp64();
                     arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
-                    se.push_args.push_back({ obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true });
+                    se.push_args.push_back({obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true});
                     side_exits.push_back(std::move(se));
                 }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
@@ -1854,7 +1854,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     }
                     arch::Gp obj_raw = cc.new_gp64();
                     arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
-                    se.push_args.push_back({ obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true });
+                    se.push_args.push_back({obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true});
                     side_exits.push_back(std::move(se));
                 }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
@@ -1887,7 +1887,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                         goto done;
                     }
                 }
-                se.push_args.push_back({ fn_raw, TraceType::Function, true });
+                se.push_args.push_back({fn_raw, TraceType::Function, true});
                 Label fallback = se.label;
                 side_exits.push_back(std::move(se));
                 arch::Gp fn_tag = cc.new_gp64("cic_fn_tag");
@@ -1917,8 +1917,11 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 arch::Gp inline_kind = cc.new_gp64("cic_ik");
                 arch::load32_zx_mem(cc, inline_kind, arch::ptr(fn_ptr, static_cast<int>(FDInlineKindOff)));
                 arch::cmp_imm_jcc(
-                    cc, inline_kind, static_cast<int32_t>((step.kind == Kind::ClosureAddConst ? JitInlineKind::ClosureAddConst : JitInlineKind::ClosureInc)),
-                    arch::CC::kNE, fallback
+                    cc,
+                    inline_kind,
+                    static_cast<int32_t>((step.kind == Kind::ClosureAddConst ? JitInlineKind::ClosureAddConst : JitInlineKind::ClosureInc)),
+                    arch::CC::kNE,
+                    fallback
                 );
 
                 if (step.kind == Kind::ClosureAddConst) {

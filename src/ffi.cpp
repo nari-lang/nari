@@ -764,8 +764,9 @@ static Value read_ffi_struct(const char *buffer, const FFIStructDef &def) {
         const size_t stride = element_type ? element_type->size : 0;
         if (field.count == 1) {
             obj->set_field(
-                field.name, field.aggregate_def ? read_ffi_struct(buffer + def.ffi_field_offsets[field_index], *field.aggregate_def)
-                                                : read_ffi_scalar(buffer + def.ffi_field_offsets[field_index], field.type)
+                field.name,
+                field.aggregate_def ? read_ffi_struct(buffer + def.ffi_field_offsets[field_index], *field.aggregate_def)
+                                    : read_ffi_scalar(buffer + def.ffi_field_offsets[field_index], field.type)
             );
             continue;
         }
@@ -1020,7 +1021,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
     switch (type) {
         case nari::FFIType::Int8:
             store_ffi_argument(
-                storage.int8_storage, storage.arg_pointers,
+                storage.int8_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<int8_t>(arg.get_int())
                 : arg.is_float() ? static_cast<int8_t>(arg.get_float())
                                  : (int8_t)0
@@ -1028,7 +1030,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::UInt8:
             store_ffi_argument(
-                storage.uint8_storage, storage.arg_pointers,
+                storage.uint8_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<uint8_t>(arg.get_int())
                 : arg.is_float() ? static_cast<uint8_t>(arg.get_float())
                 : arg.is_bool()  ? static_cast<uint8_t>((arg.get_bool() ? 1 : 0))
@@ -1037,7 +1040,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Int16:
             store_ffi_argument(
-                storage.int16_storage, storage.arg_pointers,
+                storage.int16_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<int16_t>(arg.get_int())
                 : arg.is_float() ? static_cast<int16_t>(arg.get_float())
                                  : (int16_t)0
@@ -1045,7 +1049,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::UInt16:
             store_ffi_argument(
-                storage.uint16_storage, storage.arg_pointers,
+                storage.uint16_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<uint16_t>(arg.get_int())
                 : arg.is_float() ? static_cast<uint16_t>(arg.get_float())
                 : arg.is_bool()  ? static_cast<uint16_t>((arg.get_bool() ? 1 : 0))
@@ -1054,7 +1059,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Int32:
             store_ffi_argument(
-                storage.int32_storage, storage.arg_pointers,
+                storage.int32_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<int32_t>(arg.get_int())
                 : arg.is_float() ? static_cast<int32_t>(arg.get_float())
                                  : (int32_t)0
@@ -1062,7 +1068,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Int64:
             store_ffi_argument(
-                storage.int64_storage, storage.arg_pointers,
+                storage.int64_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? arg.get_int()
                 : arg.is_float() ? static_cast<int64_t>((arg.get_float()))
                                  : static_cast<int64_t>(0)
@@ -1070,7 +1077,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::UInt32:
             store_ffi_argument(
-                storage.uint32_storage, storage.arg_pointers,
+                storage.uint32_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<uint32_t>(arg.get_int())
                 : arg.is_float() ? static_cast<uint32_t>(arg.get_float())
                 : arg.is_bool()  ? static_cast<uint32_t>((arg.get_bool() ? 1 : 0))
@@ -1079,7 +1087,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::UInt64:
             store_ffi_argument(
-                storage.uint64_storage, storage.arg_pointers,
+                storage.uint64_storage,
+                storage.arg_pointers,
                 arg.is_int()     ? static_cast<uint64_t>(arg.get_int())
                 : arg.is_float() ? static_cast<uint64_t>(arg.get_float())
                 : arg.is_bool()  ? static_cast<uint64_t>((arg.get_bool() ? 1 : 0))
@@ -1088,7 +1097,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Float:
             store_ffi_argument(
-                storage.float_storage, storage.arg_pointers,
+                storage.float_storage,
+                storage.arg_pointers,
                 arg.is_float() ? static_cast<float>(arg.get_float())
                 : arg.is_int() ? static_cast<float>(arg.get_int())
                                : 0.0f
@@ -1096,7 +1106,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Double:
             store_ffi_argument(
-                storage.double_storage, storage.arg_pointers,
+                storage.double_storage,
+                storage.arg_pointers,
                 arg.is_float() ? arg.get_float()
                 : arg.is_int() ? static_cast<double>(arg.get_int())
                                : 0.0
@@ -1104,7 +1115,8 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return true;
         case nari::FFIType::Bool:
             store_ffi_argument(
-                storage.bool_storage, storage.arg_pointers,
+                storage.bool_storage,
+                storage.arg_pointers,
                 arg.is_bool()  ? static_cast<uint8_t>((arg.get_bool() ? 1 : 0))
                 : arg.is_int() ? static_cast<uint8_t>((arg.get_int() != 0 ? 1 : 0))
                                : (uint8_t)0
@@ -1138,8 +1150,9 @@ Value nari::FFICaller::call_function(void *func_ptr, const nari::FFISignature &s
     if (contains_union(sig.return_struct_def) ||
         std::any_of(sig.param_struct_defs.begin(), sig.param_struct_defs.end(), [](const auto &def) { return contains_union(def); })) {
         fprintf(
-            stderr, "ERROR: Passing unions or aggregates containing unions by value is not supported portably; "
-                    "pass a pointer instead\n"
+            stderr,
+            "ERROR: Passing unions or aggregates containing unions by value is not supported portably; "
+            "pass a pointer instead\n"
         );
         return Value::none();
     }
@@ -1284,8 +1297,9 @@ Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISig
     if (contains_union(sig.return_struct_def) ||
         std::any_of(sig.param_struct_defs.begin(), sig.param_struct_defs.end(), [](const auto &def) { return contains_union(def); })) {
         fprintf(
-            stderr, "ERROR: Passing unions or aggregates containing unions by value is not supported portably; "
-                    "pass a pointer instead\n"
+            stderr,
+            "ERROR: Passing unions or aggregates containing unions by value is not supported portably; "
+            "pass a pointer instead\n"
         );
         return Value::none();
     }
@@ -1890,7 +1904,9 @@ void *FFICallbackManager::create_callback(const nari::FFISignature &sig, const V
     }
 
     status = ffi_prep_closure_loc(
-        callback->closure, &callback->cif, &callback_trampoline,
+        callback->closure,
+        &callback->cif,
+        &callback_trampoline,
         callback.get(), // user_data passed to trampoline
         callback->executable_code
     );

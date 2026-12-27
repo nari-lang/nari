@@ -23,7 +23,7 @@ Value ScriptRuntime::builtin_net_createServer(Value *argvals, size_t argc, const
             queue_server_accept(id, callback_val);
         };
 
-        async_root_set(listen_op.get(), { callback_val });
+        async_root_set(listen_op.get(), {callback_val});
         io_pool->submit(listen_op);
     }
     return Value::none();
@@ -56,9 +56,9 @@ void ScriptRuntime::queue_server_accept(int64_t id, Value callback) {
         obj->set_field("write", make_internal_function(static_cast<uint16_t>(InternalBuiltin::builtin_net_conn_write)));
         obj->set_field("close", make_internal_function(static_cast<uint16_t>(InternalBuiltin::builtin_net_conn_close)));
         queue_server_accept(id, callback);
-        call_function_value(callback, { conn });
+        call_function_value(callback, {conn});
     };
-    async_root_set(op.get(), { callback });
+    async_root_set(op.get(), {callback});
     io_pool->submit(op);
 }
 
@@ -77,15 +77,18 @@ Value ScriptRuntime::builtin_net_conn_read(Value *argvals, size_t argc, const na
             read_op->callback = [this, callback_val, read_op = read_op.get()]() {
                 if (callback_val.is_function()) {
                     if (read_op->success) {
-                        call_function_value(callback_val, { Value::none(), Value::make_string(read_op->result_string) });
+                        call_function_value(callback_val, {Value::none(), Value::make_string(read_op->result_string)});
                     } else {
-                        call_function_value(callback_val, { Value::make_string(read_op->error_msg), Value::none() });
+                        call_function_value(
+                            callback_val,
+                            {make_enum_variant("Error", network_error_kind(read_op->error_msg), {Value::make_string(read_op->error_msg)}), Value::none()}
+                        );
                     }
                 }
             };
 
             if (io_pool) {
-                async_root_set(read_op.get(), { callback_val });
+                async_root_set(read_op.get(), {callback_val});
                 io_pool->submit(read_op);
             }
         }
@@ -113,7 +116,7 @@ Value ScriptRuntime::builtin_net_conn_write(Value *argvals, size_t argc, const n
                     handle->result = ScriptRuntime::make_ok(Value::none());
                     handle->state = HandleData::Completed;
                 } else {
-                    handle->result = ScriptRuntime::make_err(Value::make_string(write_op->error_msg));
+                    handle->result = ScriptRuntime::make_error_result(network_error_kind(write_op->error_msg), write_op->error_msg);
                     handle->state = HandleData::Completed;
                 }
             };
@@ -148,7 +151,7 @@ Value ScriptRuntime::build_conn_object(nari_socket_t fd, const std::string &remo
     return conn_obj;
 }
 
-// TCP client: net.connect(host, port) -> Handle<Result<{ fd: int, ip: string, port: int }, string>>
+// TCP client: net.connect(host, port) -> Handle<Result<{ fd: int, ip: string, port: int }, Error>>
 // resolving to conn { fd, ip, port, read, write, close }.
 Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 2) {
@@ -169,7 +172,7 @@ Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari
             handle->result = ScriptRuntime::make_ok(build_conn_object(std::exchange(connect_op->socket_fd, NARI_INVALID_SOCKET), host, port));
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(connect_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(connect_op->error_msg), connect_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };
@@ -179,7 +182,7 @@ Value ScriptRuntime::builtin_net_connect(Value *argvals, size_t argc, const nari
 }
 
 // TCP listen:
-//  net.listen(port) -> Handle<Result<{ fd: int, port: int }, string>>
+//  net.listen(port) -> Handle<Result<{ fd: int, port: int }, Error>>
 //  resolving to server { fd, port, accept, close }.
 //  port == 0 -> kernel-assigned ephemeral port (read back into server.port).
 Value ScriptRuntime::builtin_net_listen(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -203,7 +206,7 @@ Value ScriptRuntime::builtin_net_listen(Value *argvals, size_t argc, const nari:
             handle->result = ScriptRuntime::make_ok(server_obj);
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(listen_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(listen_op->error_msg), listen_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };
@@ -212,7 +215,7 @@ Value ScriptRuntime::builtin_net_listen(Value *argvals, size_t argc, const nari:
     return Value::make_handle(handle);
 }
 
-// accept a single connection from a server. server.accept() -> Handle<Result<{ fd: int, ip: string, port: int }, string>>.
+// accept a single connection from a server. server.accept() -> Handle<Result<{ fd: int, ip: string, port: int }, Error>>.
 Value ScriptRuntime::builtin_net_accept(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 1 || !argvals[0].is_object()) {
         return Value::none();
@@ -238,7 +241,7 @@ Value ScriptRuntime::builtin_net_accept(Value *argvals, size_t argc, const nari:
                 );
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(accept_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(accept_op->error_msg), accept_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };
@@ -270,7 +273,7 @@ Value ScriptRuntime::build_udp_socket_object(nari_socket_t fd, int port) {
     return sock_obj;
 }
 
-// UDP bind: net.udp_socket(port?) -> Handle<Result<{ fd: int, port: int }, string>>
+// UDP bind: net.udp_socket(port?) -> Handle<Result<{ fd: int, port: int }, Error>>
 // resolving to { fd, port, send, recv, close }.
 // port omitted or 0 -> ephemeral.
 Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -290,7 +293,7 @@ Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::C
             handle->result = ScriptRuntime::make_ok(build_udp_socket_object(std::exchange(bind_op->socket_fd, NARI_INVALID_SOCKET), bind_op->bound_port));
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(bind_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(bind_op->error_msg), bind_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };
@@ -299,7 +302,7 @@ Value ScriptRuntime::builtin_udp_bind(Value *argvals, size_t argc, const nari::C
     return Value::make_handle(handle);
 }
 
-// UDP send: sock.send(host, port, data) -> Handle<Result<int, string>> resolving to bytes sent.
+// UDP send: sock.send(host, port, data) -> Handle<Result<int, Error>> resolving to bytes sent.
 // argvals[0] is the socket object, argvals[1]=host, argvals[2]=port, argvals[3]=data.
 Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc < 4 || !argvals[0].is_object()) {
@@ -330,7 +333,7 @@ Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::C
             handle->result = ScriptRuntime::make_ok(Value::make_int(static_cast<int64_t>(send_op->data.size())));
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(send_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(send_op->error_msg), send_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };
@@ -339,7 +342,7 @@ Value ScriptRuntime::builtin_udp_send(Value *argvals, size_t argc, const nari::C
     return Value::make_handle(handle);
 }
 
-// UDP recv: sock.recv(timeout_ms?) -> Handle<Result<{ data: string, ip: string, port: int }, string>>
+// UDP recv: sock.recv(timeout_ms?) -> Handle<Result<{ data: string, ip: string, port: int }, Error>>
 // resolving to { data, ip, port }.
 // timeout_ms omitted or <0 -> blocks until a datagram is received or shutdown.
 Value ScriptRuntime::builtin_udp_recv(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -376,7 +379,7 @@ Value ScriptRuntime::builtin_udp_recv(Value *argvals, size_t argc, const nari::C
             handle->result = ScriptRuntime::make_ok(result);
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(recv_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(network_error_kind(recv_op->error_msg), recv_op->error_msg);
             handle->state = HandleData::Completed;
         }
     };

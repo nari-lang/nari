@@ -4,7 +4,8 @@ namespace nari {
 namespace type_checker_detail {
 
 // Recursively substitute generic type parameters in a type annotation.
-TypeAnnotationPtr TypeCheckerImpl::substitute_type_params(const TypeAnnotation *t, const std::unordered_map<std::string, TypeAnnotationPtr> &subs, int depth) const {
+TypeAnnotationPtr
+TypeCheckerImpl::substitute_type_params(const TypeAnnotation *t, const std::unordered_map<std::string, TypeAnnotationPtr> &subs, int depth) const {
     if (!t) {
         return nullptr;
     }
@@ -112,7 +113,8 @@ bool TypeCheckerImpl::type_contains_generic_param(const TypeAnnotation *t, const
     return false;
 }
 
-void TypeCheckerImpl::bind_generic_inference(std::unordered_map<std::string, TypeAnnotationPtr> &subs, const std::string &name, const TypeAnnotation *actual) const {
+void TypeCheckerImpl::bind_generic_inference(std::unordered_map<std::string, TypeAnnotationPtr> &subs, const std::string &name, const TypeAnnotation *actual)
+    const {
     auto it = subs.find(name);
     if (it == subs.end() || !it->second) {
         subs[name] = actual ? actual->clone() : TypeAnnotation::make_named("any");
@@ -129,8 +131,11 @@ void TypeCheckerImpl::bind_generic_inference(std::unordered_map<std::string, Typ
 }
 
 bool TypeCheckerImpl::unify_type_pattern(
-    const TypeAnnotation *pattern_raw, const TypeAnnotation *actual_raw, const std::vector<std::string> &gparams,
-    std::unordered_map<std::string, TypeAnnotationPtr> &subs, int depth
+    const TypeAnnotation *pattern_raw,
+    const TypeAnnotation *actual_raw,
+    const std::vector<std::string> &gparams,
+    std::unordered_map<std::string, TypeAnnotationPtr> &subs,
+    int depth
 ) const {
     if (!pattern_raw || !actual_raw || depth > 16) {
         return true;

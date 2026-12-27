@@ -42,6 +42,7 @@ struct IOOperation {
     std::function<void()> callback;
     bool success = false;
     std::string error_msg;
+    std::string error_kind = "IoError";
 
     IOOperation(Type t) : type(t) {
     }

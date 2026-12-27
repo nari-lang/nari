@@ -27,7 +27,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     );
     // clang-format on
     if (!ok) {
-        return make_err(Value::make_string("RegexError: invalid pattern"));
+        return make_error_result("ParseError", "RegexError: invalid pattern");
     }
     return make_ok(Value::make_regex(std::move(pattern), std::move(flags)));
 }
@@ -164,7 +164,7 @@ static srell::regex_constants::syntax_option_type srell_flags_from_string(const 
     return opts;
 }
 
-// Regex.new(pattern, flags?) -> Result<regex, string>.
+// Regex.new(pattern, flags?) -> Result<regex, Error>.
 // Validates pattern by attempting to compile it. Returns Err(RegexError message) on malformed input.
 Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 1 || !argvals[0].is_string()) {
@@ -178,7 +178,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     // check up front so that we can easily return a RegexError
     srell::u8cregex re(pattern, srell_flags_from_string(flags));
     if (re.ecode() != 0) {
-        return make_err(Value::make_string("RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")"));
+        return make_error_result("ParseError", "RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")");
     }
     return make_ok(Value::make_regex(std::move(pattern), std::move(flags)));
 }

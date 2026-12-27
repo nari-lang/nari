@@ -396,7 +396,12 @@ void VM::register_chunk_functions(size_t from) {
                 runtime->find_or_create_variant_descriptor(fmeta.enum_name, fmeta.variant_name, fmeta.variant_payload_kind, fmeta.variant_struct_fields);
             Value ctor = Value::make_function(fmeta.variant_name);
             ctor.get_function().variant_id = desc_id;
+            // Scoped constructor: Enum::Variant always resolves unambiguously.
             globals[name] = ctor;
+            // Legacy unscoped constructor name (Ok, Err, Some, None, ...).
+            // If two enums share a variant name the unscoped alias is
+            // inherently ambiguous; scoped references remain distinct.
+            globals[fmeta.variant_name] = ctor;
             if (starts_with(name, export_prefix)) {
                 size_t i = export_prefix_len;
                 while (i < name.size() && name[i] >= '0' && name[i] <= '9') {

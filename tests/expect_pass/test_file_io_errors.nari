@@ -24,6 +24,11 @@ expect(fs.read_file(root).await.is_err(), "directory read must fail");
 expect(fs.write_file(root, "test").await.is_err(), "directory write must fail");
 expect(fs.append_file(root, "test").await.is_err(), "directory append must fail");
 expect(fs.read_file(missing).await.is_err(), "missing file read must fail");
+let missing_err = match fs.read_file(missing).await.unwrap_err() {
+    Error::NotFoundError(_) => true,
+    _ => false
+};
+expect(missing_err, "missing file read is NotFoundError");
 expect(fs.write_file(missing, "test").await.is_err(), "missing parent write must fail");
 expect(fs.append_file(missing, "test").await.is_err(), "missing parent append must fail");
 expect(fs.list_dir(file).await.is_err(), "listing a regular file must fail");
@@ -35,7 +40,7 @@ expect(fs.append_file(invalid, "changed").await.is_err(), "append truncated a pa
 expect(fs.read_file(file).await.unwrap() == payload + "end", "invalid path changed the original file");
 
 // /dev/full accepts open and buffered writes, then fails when data is flushed.
-if (platform.os == "linux") {
+if (platform.os == OS::Linux) {
     expect(fs.write_file("/dev/full", "test").await.is_err(), "buffered write failure was ignored");
     expect(fs.append_file("/dev/full", "test").await.is_err(), "buffered append failure was ignored");
     let proc_file = fs.read_file("/proc/version").await.unwrap();

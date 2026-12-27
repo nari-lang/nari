@@ -59,7 +59,7 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
         return false; // an inlined callee's back edge is not this trace's loop
     }
     if (was_recording && rec.anchor_pc == anchor_pc) {
-        rec.steps.push_back({ TraceStep::Kind::LoopBack });
+        rec.steps.push_back({TraceStep::Kind::LoopBack});
         if (rec.exit_pc != 0 && !rec.aborted) {
             rec.valid = true;
             rec.recording = false;
@@ -95,8 +95,13 @@ bool JitSession::on_backedge(bytecode::VM &vm, size_t anchor_pc, size_t target_p
         ++stats.second;
         if (this->trace_stats_enabled && (stats.second & (stats.second - 1)) == 0) {
             std::fprintf(
-                stderr, "[trace-stats] func=%u anchor=%zu entries=%u total_iters=%llu avg=%llu\n", func_idx, anchor_pc, stats.second,
-                static_cast<unsigned long long>(stats.first), static_cast<unsigned long long>(stats.first / stats.second)
+                stderr,
+                "[trace-stats] func=%u anchor=%zu entries=%u total_iters=%llu avg=%llu\n",
+                func_idx,
+                anchor_pc,
+                stats.second,
+                static_cast<unsigned long long>(stats.first),
+                static_cast<unsigned long long>(stats.first / stats.second)
             );
         }
         return true;

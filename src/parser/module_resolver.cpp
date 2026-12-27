@@ -119,7 +119,7 @@ bool is_package_import_spec(const std::string &inc) {
     if (starts_with(inc, "./") || starts_with(inc, "../") || inc[0] == '/' || inc[0] == '\\') {
         return false;
     }
-    static const char *exts[] = { ".nari", ".naric", ".so", ".dll", ".dylib" };
+    static const char *exts[] = {".nari", ".naric", ".so", ".dll", ".dylib"};
     for (const char *ext : exts) {
         size_t ext_len = std::string(ext).size();
         if (inc.size() >= ext_len && inc.substr(inc.size() - ext_len) == ext) {

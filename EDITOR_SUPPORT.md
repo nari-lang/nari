@@ -9,7 +9,8 @@ The current editor-related files are:
 ```text
 .vscode/  # Repository-local VS Code workspace settings
 lsp/lsp_server.cpp  # C++ language server implementation
-lsp/builtins.d.nari  # builtin declarations used by LSP/editor features
+lsp/builtins.d.nari  # builtin function/type declarations used by LSP/editor features
+src/stdlib/std/prelude.nari  # prelude enums and globals (also indexed by the LSP)
 ```
 
 ## Built Editor Binaries

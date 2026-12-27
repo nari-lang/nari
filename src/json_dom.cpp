@@ -560,7 +560,7 @@ void append_json_float(std::string &out, double d) {
 }
 
 JsonValue JsonValue::parse(const std::string &text) {
-    JsonParser jp{ text.data(), text.data() + text.size() };
+    JsonParser jp{text.data(), text.data() + text.size()};
     JsonValue out;
     if (!jp.parse_value(out)) {
         return JsonValue::discarded();

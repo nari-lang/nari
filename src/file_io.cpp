@@ -114,7 +114,7 @@ struct PipeSignalGuard {
 // FIFO with no writer yet returns a spurious EOF.
 bool wait_file(int fd, short events, const std::atomic<bool> *cancel, std::error_code &error, bool attempt_periodically = false) {
     while (!cancelled(cancel, error)) {
-        pollfd descriptor{ fd, events, 0 };
+        pollfd descriptor{fd, events, 0};
         int ready = ::poll(&descriptor, 1, 20);
         if (ready > 0) {
             if (descriptor.revents & POLLNVAL) {

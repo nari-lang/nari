@@ -20,6 +20,25 @@
 #endif
 
 struct IOThreadPool::Impl {
+    static const char *file_error_kind(const std::error_code &error) {
+        if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+            return "NotFoundError";
+        }
+        if (error == std::errc::permission_denied) {
+            return "PermissionDeniedError";
+        }
+        if (error == std::errc::file_exists) {
+            return "AlreadyExistsError";
+        }
+        if (error == std::errc::invalid_argument || error == std::errc::is_a_directory) {
+            return "InvalidInputError";
+        }
+        if (error == std::errc::operation_not_supported) {
+            return "UnsupportedError";
+        }
+        return "IoError";
+    }
+
     std::queue<IOOperationPtr> completed;
 #ifdef NO_THREADS
     bool stopped = false;
@@ -33,6 +52,7 @@ struct IOThreadPool::Impl {
             return;
         }
         op->success = false;
+        op->error_kind = "UnsupportedError";
         op->error_msg = stopped ? "I/O pool is stopped" : "Asynchronous I/O is not supported in this build";
         completed.push(std::move(op));
     }
@@ -53,8 +73,8 @@ struct IOThreadPool::Impl {
         }
     }
     std::mutex completed_mutex;
-    std::atomic<size_t> pending{ 0 };
-    std::atomic<bool> stopped{ false };
+    std::atomic<size_t> pending{0};
+    std::atomic<bool> stopped{false};
     std::queue<IOOperationPtr> work;
     std::mutex work_mutex;
     std::condition_variable wake;
@@ -63,7 +83,7 @@ struct IOThreadPool::Impl {
     std::mutex handle_mutex;
     std::vector<HANDLE> worker_handles;
 #endif
-    std::atomic<size_t> live_workers{ 0 };
+    std::atomic<size_t> live_workers{0};
     std::unique_ptr<IOEventLoop> events;
     std::once_flag shutdown_once;
 
@@ -100,6 +120,7 @@ struct IOThreadPool::Impl {
                     }
                     if (stopped) {
                         op->success = false;
+                        op->error_kind = "OtherError";
                         op->error_msg = "Shutdown requested";
                         complete(std::move(op));
                         continue;
@@ -110,6 +131,7 @@ struct IOThreadPool::Impl {
                             std::error_code error;
                             file_op->success = nari::read_file(file_op->file_path, file_op->result_string, error, &stopped);
                             if (!file_op->success) {
+                                file_op->error_kind = file_error_kind(error);
                                 file_op->error_msg = "Failed to read file '" + file_op->file_path + "': " + error.message();
                             }
                             break;
@@ -120,10 +142,15 @@ struct IOThreadPool::Impl {
                             auto file_op = std::static_pointer_cast<NariFileOperation>(op);
                             std::error_code error;
                             file_op->success = nari::write_file(
-                                file_op->file_path, file_op->file_content.data(), file_op->file_content.size(), error,
-                                op->type == IOOperation::Type::FileAppend, &stopped
+                                file_op->file_path,
+                                file_op->file_content.data(),
+                                file_op->file_content.size(),
+                                error,
+                                op->type == IOOperation::Type::FileAppend,
+                                &stopped
                             );
                             if (!file_op->success) {
+                                file_op->error_kind = file_error_kind(error);
                                 file_op->error_msg = "Failed to write file '" + file_op->file_path + "': " + error.message();
                             }
                             break;
@@ -142,6 +169,7 @@ struct IOThreadPool::Impl {
                             file_op->result_bool = nari::fs::remove(nari::fs::Path(file_op->file_path), err);
                             if (err) {
                                 file_op->success = false;
+                                file_op->error_kind = file_error_kind(err);
                                 file_op->error_msg = "Failed to delete file: " + err.message();
                             } else {
                                 file_op->success = true;
@@ -161,6 +189,7 @@ struct IOThreadPool::Impl {
 
                             if (err) {
                                 file_op->success = false;
+                                file_op->error_kind = file_error_kind(err);
                                 file_op->error_msg = "Failed to list directory: " + err.message();
                             } else {
                                 // sort files, prioritize dot files/folders, and then case-insensitive alphabetical
@@ -185,6 +214,7 @@ struct IOThreadPool::Impl {
                             break;
                         }
                         default:
+                            op->error_kind = "UnsupportedError";
                             op->error_msg = "Unsupported file operation";
                             break;
                     }
@@ -251,6 +281,7 @@ struct IOThreadPool::Impl {
         std::unique_lock<std::mutex> lock(work_mutex);
         if (stopped) {
             op->success = false;
+            op->error_kind = "OtherError";
             op->error_msg = "I/O pool is stopped";
             std::lock_guard<std::mutex> completed_lock(completed_mutex);
             completed.push(std::move(op));

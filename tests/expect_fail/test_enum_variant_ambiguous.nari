@@ -1,0 +1,9 @@
+enum Left {
+    Shared
+}
+
+enum Right {
+    Shared
+}
+
+print(Shared());

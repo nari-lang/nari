@@ -87,6 +87,10 @@ static size_t find_top_level_format_colon(const std::string &expr) {
                 }
                 break;
             case ':':
+                if (i + 1 < expr.size() && expr[i + 1] == ':') {
+                    ++i; // enum scope operator: not a format-spec colon
+                    break;
+                }
                 if (paren_depth == 0 && bracket_depth == 0 && brace_depth == 0) {
                     if (ternaries > 0) {
                         --ternaries;
@@ -426,7 +430,15 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
         if (c == '/') {
             // determine if this / starts a regex literal or is a division operator
             static const std::unordered_set<std::string> kPrefixKeywords = {
-                "return", "typeof", "new", "delete", "yield", "void", "not", "case", "in",
+                "return",
+                "typeof",
+                "new",
+                "delete",
+                "yield",
+                "void",
+                "not",
+                "case",
+                "in",
             };
             bool prev_can_end_expr =
                 !tokens_out.empty() && (tokens_out.back().kind == TokenKind::TK_NUMBER || tokens_out.back().kind == TokenKind::TK_STRING ||
@@ -482,7 +494,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
             }
             if (!regex_ok) {
                 if (errors) {
-                    errors->push_back({ filename, regex_start_line, regex_start_col, "Unterminated regex literal" });
+                    errors->push_back({filename, regex_start_line, regex_start_col, "Unterminated regex literal"});
                 } else {
                     fprintf(stderr, "Unterminated regex literal at line %d\n", regex_start_line);
                 }
@@ -499,7 +511,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
             Token re_tok;
             re_tok.kind = TokenKind::TK_REGEX;
             re_tok.text = regex_pattern;
-            re_tok.interp_parts = { regex_flags };
+            re_tok.interp_parts = {regex_flags};
             re_tok.line = regex_start_line;
             re_tok.col = regex_start_col;
             re_tok.filename = filename;
@@ -588,7 +600,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
                 tok.line = start_line;
                 tok.col = start_col;
                 if (errors) {
-                    errors->push_back({ filename, start_line, start_col, "Unterminated string literal" });
+                    errors->push_back({filename, start_line, start_col, "Unterminated string literal"});
                     push_tok(TokenKind::TK_EOF, "", line, col);
                     return tokens_out;
                 }
@@ -639,7 +651,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
                     tok.interp_parts.push_back(current_part);
                     current_part.clear();
                     advance();
-                    tok.interp_expr_positions.push_back({ line, col });
+                    tok.interp_expr_positions.push_back({line, col});
 
                     // extract until matching '}', ignoring braces inside quoted strings
                     std::string expr;
@@ -695,7 +707,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
                 advance();
             } else {
                 if (errors) {
-                    errors->push_back({ filename, start_line, start_col, "Unterminated interpolated string literal" });
+                    errors->push_back({filename, start_line, start_col, "Unterminated interpolated string literal"});
                     push_tok(TokenKind::TK_EOF, "", line, col);
                     return tokens_out;
                 }
@@ -728,7 +740,7 @@ std::vector<Token> tokenize(const std::string &src, const std::string &filename,
                     tok.line = start_line;
                     tok.col = start_col;
                     if (errors) {
-                        errors->push_back({ filename, start_line, start_col, "Invalid hex literal: expected at least one hex digit after 0x" });
+                        errors->push_back({filename, start_line, start_col, "Invalid hex literal: expected at least one hex digit after 0x"});
                         push_tok(TokenKind::TK_EOF, "", line, col);
                         return tokens_out;
                     }

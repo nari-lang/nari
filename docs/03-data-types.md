@@ -268,7 +268,7 @@ The forms are:
 | Tuple | fixed-length, positional element types | `[int, string]` |
 | Object | structural shape; `?` marks an optional field | `{ x: int, y?: string }` |
 | Function | parameter types (named, `b?: T`, `...rest: T[]`) and result | `(a: int, b?: string) => bool` |
-| Generic | `Name<Arg, ...>`: `Array<T>`, `Map<K, V>`, `Result<T, E>`, `Handle<T>`, user classes/types | `Map<string, int>`, `Handle<Result<string[], string>>` |
+| Generic | `Name<Arg, ...>`: `Array<T>`, `Map<K, V>`, `Result<T, E>`, `Handle<T>`, user classes/types | `Map<string, int>`, `Handle<Result<string[], Error>>` |
 | Special | `void` (no value), `any` (unchecked), `unknown` (must narrow first), `never` (unreachable) | `-> void`, `x: unknown` |
 
 Parenthesized types group as usual: `(int | string)[]` is an array of unions.
@@ -473,10 +473,10 @@ let handle: Handle<int> = makeCounterHandle();
 let value: int = handle.await;
 print(value);  // 42
 
-let resultHandle: Handle<Result<string[], string>> = spawn {
+let resultHandle: Handle<Result<string[], Error>> = spawn {
     return Ok(["a", "b"]);
 };
-let result: Result<string[], string> = resultHandle.await;
+let result: Result<string[], Error> = resultHandle.await;
 
 print(typeof(handle));  // "handle"
 ```
@@ -485,7 +485,7 @@ If the spawn body can fall through without returning, its result type includes
 `null` (for example, `Handle<int | null>`). `Handle` requires exactly one type
 argument. A bare lowercase `handle` annotation is still accepted as an untyped
 handle (`Handle<any>`); library functions and native modules return typed handles,
-such as `Handle<Result<string[], string>>` for `fs.list_dir`.
+such as `Handle<Result<string[], Error>>` for `fs.list_dir`.
 
 See [Asynchronous Programming](08-async.md) for details.
 

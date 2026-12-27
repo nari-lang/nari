@@ -27,6 +27,11 @@ assert(URL.decode("100%25").unwrap() == "100%", "decode percent literal");
 // both must return an error
 assert(URL.decode("%2").is_err(), "truncated percent escape is Err");
 assert(URL.decode("%ZZ").is_err(), "invalid hex in percent escape is Err");
+let bad_escape = match URL.decode("%ZZ").unwrap_err() {
+    Error::ParseError(_) => true,
+    _ => false
+};
+assert(bad_escape, "invalid percent escape is ParseError");
 
 // parse_query / parse_query_all / format_query
 let q = URL.parse_query("a=1&b=hello%20world&c=&d");

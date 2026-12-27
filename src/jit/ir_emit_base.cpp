@@ -395,11 +395,22 @@ void jit_write_layout_legend(FILE *f) {
         ";   CallFrame.slot_base +%-4lld    CallFrame.captures  +%-4lld\n"
         ";   CallFrame.open_upvalues +%lld\n"
         "; ============================================================\n",
-        static_cast<long long>(VMStackStartOff), static_cast<long long>(VMStackFinishOff), static_cast<long long>(VMStackCapacityOff),
-        static_cast<long long>(VMCapturesRawOff), static_cast<long long>(VMGlobalCacheStartOff), static_cast<long long>(VMGlobalCacheValidStartOff),
-        static_cast<long long>(FramesStartOff), static_cast<long long>(FramesFinishOff), static_cast<long long>(VMFramesCapacityOff),
-        static_cast<long long>(ValSize), static_cast<long long>(FrameSize), static_cast<long long>(FrameFunctionOff), static_cast<long long>(FrameIpOff),
-        static_cast<long long>(SlotBaseOff), static_cast<long long>(FrameCapturesOff), static_cast<long long>(FrameOpenUpvalOff)
+        static_cast<long long>(VMStackStartOff),
+        static_cast<long long>(VMStackFinishOff),
+        static_cast<long long>(VMStackCapacityOff),
+        static_cast<long long>(VMCapturesRawOff),
+        static_cast<long long>(VMGlobalCacheStartOff),
+        static_cast<long long>(VMGlobalCacheValidStartOff),
+        static_cast<long long>(FramesStartOff),
+        static_cast<long long>(FramesFinishOff),
+        static_cast<long long>(VMFramesCapacityOff),
+        static_cast<long long>(ValSize),
+        static_cast<long long>(FrameSize),
+        static_cast<long long>(FrameFunctionOff),
+        static_cast<long long>(FrameIpOff),
+        static_cast<long long>(SlotBaseOff),
+        static_cast<long long>(FrameCapturesOff),
+        static_cast<long long>(FrameOpenUpvalOff)
     );
 }
 

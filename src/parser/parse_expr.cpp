@@ -644,13 +644,32 @@ nari::PatternPtr Parser::parse_pattern() {
             return pattern;
         }
 
-        // variant pattern or binding
+        // variant pattern or binding; Enum::Variant scopes the variant
         std::string name = next().text;
+        std::string enum_name;
+        bool is_scoped = false;
+        if (peek().kind == TokenKind::TK_COLONCOLON) {
+            next(); // consume '::'
+            if (peek().kind != TokenKind::TK_IDENT) {
+                error_and_exit("Expected enum variant name after '::' in pattern");
+                return {};
+            }
+            enum_name = name;
+            name = next().text;
+            is_scoped = true;
+        }
 
-        // check for something like Ok(value)
+        auto make_variant_pattern = [&]() {
+            if (is_scoped) {
+                return std::make_unique<nari::VariantPattern>(enum_name, name);
+            }
+            return std::make_unique<nari::VariantPattern>(name);
+        };
+
+        // check for something like Ok(value) or Result::Ok(value)
         if (peek().kind == TokenKind::TK_LPAREN) {
             next(); // consume '('
-            auto pattern = std::make_unique<nari::VariantPattern>(name);
+            auto pattern = make_variant_pattern();
             pattern->line = tok.line;
             pattern->col = tok.col;
             pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
@@ -675,10 +694,10 @@ nari::PatternPtr Parser::parse_pattern() {
             return pattern;
         }
 
-        // check for struct destructuring like Text { content, sender }
+        // check for struct destructuring like Text { content, sender } or Shape::Rect { w, h }
         if (peek().kind == TokenKind::TK_LBRACE) {
             next(); // consume '{'
-            auto pattern = std::make_unique<nari::VariantPattern>(name);
+            auto pattern = make_variant_pattern();
             pattern->is_struct_pattern = true;
             pattern->line = tok.line;
             pattern->col = tok.col;
@@ -701,6 +720,15 @@ nari::PatternPtr Parser::parse_pattern() {
             if (!expect(TokenKind::TK_RBRACE, "'}' after struct pattern fields")) {
                 return {};
             }
+            return pattern;
+        }
+
+        if (is_scoped) {
+            // scoped unit variant pattern: OS::Windows
+            auto pattern = make_variant_pattern();
+            pattern->line = tok.line;
+            pattern->col = tok.col;
+            pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
             return pattern;
         }
 
@@ -867,6 +895,18 @@ ExprPtr Parser::parse_primary() {
         }
 
         std::string ident = next().text;
+        if (peek().kind == TokenKind::TK_COLONCOLON) {
+            next(); // consume '::'
+            if (peek().kind != TokenKind::TK_IDENT) {
+                error_and_exit("Expected enum variant name after '::'");
+                return {};
+            }
+            ident += "::" + next().text;
+            if (peek().kind == TokenKind::TK_COLONCOLON) {
+                error_and_exit("Unexpected '::' after enum variant");
+                return {};
+            }
+        }
         auto ie = std::make_unique<nari::IdentExpr>(ident);
         ie->line = tok.line;
         ie->col = tok.col;
@@ -1019,7 +1059,7 @@ ExprPtr Parser::parse_primary() {
                     if (recover_failed_) {
                         return {};
                     }
-                    obj->entries.push_back({ "", std::move(spread_val) });
+                    obj->entries.push_back({"", std::move(spread_val)});
                     obj->has_spread = true;
                 } else {
                     // k:v
@@ -1060,7 +1100,7 @@ ExprPtr Parser::parse_primary() {
                             return {};
                         }
                     }
-                    obj->entries.push_back({ key, std::move(value) });
+                    obj->entries.push_back({key, std::move(value)});
                 }
 
                 if (peek().kind == TokenKind::TK_COMMA) {

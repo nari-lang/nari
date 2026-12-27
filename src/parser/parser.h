@@ -63,7 +63,7 @@ class Parser {
     bool recover_mode;
     int pending_gt_ = 0; // split '>>' into two '>' when parsing nested generic type arguments
     std::vector<ParseError> errors;
-    // Set when error_and_exit records a recoverable error. 
+    // Set when error_and_exit records a recoverable error.
     // Frames between the error loc and the loop must bail out quickly!
     bool recover_failed_ = false;
 

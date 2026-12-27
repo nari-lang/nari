@@ -939,7 +939,7 @@ static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_
         const Value &a = vm->stack[args_base];
         const Value &b = vm->stack[args_base + 1];
         if (a.is_int() && b.is_int()) {
-            constexpr int64_t kSafeIntMax = (int64_t{ 1 } << 46);
+            constexpr int64_t kSafeIntMax = (int64_t{1} << 46);
             const int64_t x = a.get_int();
             const int64_t y = b.get_int();
             if (x > -kSafeIntMax && x < kSafeIntMax && y > -kSafeIntMax && y < kSafeIntMax) {
@@ -957,7 +957,7 @@ static bool jit_try_native_call(VM *vm, FunctionData &fd, uint32_t argc, uint32_
     if (argc == 2 && fd.jit_native_kind == 13) {
         Value &object = vm->stack[args_base];
         const Value &key = vm->stack[args_base + 1];
-        constexpr int64_t kSafeIntMax = (int64_t{ 1 } << 46);
+        constexpr int64_t kSafeIntMax = (int64_t{1} << 46);
         if (object.is_object() && key.is_string() && !key.is_sso()) {
             auto *string_key = static_cast<StringObj *>(key.heap_ptr());
             if (string_key->immutable) {
@@ -1248,8 +1248,11 @@ struct CallCensus {
         size_t n = v.size() < 40 ? v.size() : 40;
         for (size_t i = 0; i < n; i++) {
             fprintf(
-                stderr, "%10llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v[i].second),
-                100.0 * static_cast<double>(v[i].second) / static_cast<double>(total), v[i].first.c_str()
+                stderr,
+                "%10llu  %5.2f%%  %s\n",
+                static_cast<unsigned long long>(v[i].second),
+                100.0 * static_cast<double>(v[i].second) / static_cast<double>(total),
+                v[i].first.c_str()
             );
         }
     }
@@ -1620,7 +1623,7 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
             DelegateData *d = func.get_delegate();
             Value result;
             Value arr = Value::make_array(vm->stack.data() + args_base, argc);
-            Value trap_args[2] = { d->target, arr };
+            Value trap_args[2] = {d->target, arr};
             if (!jit_invoke_delegate_trap_fast(vm, d, 3, trap_args, 2, result)) {
                 result = jit_runtime_call(vm, [&] { return vm->runtime->delegate_call(func, vm->stack.data() + args_base, argc); });
             }
@@ -2048,7 +2051,7 @@ void jit_method_char_code_at(VM *vm) {
         return;
     }
     auto fn = resolve_method_fn(vm, s_fn_char_code_at, "char_code_at");
-    Value args[2] = { vm->peek(1), vm->peek(0) };
+    Value args[2] = {vm->peek(1), vm->peek(0)};
     vm->pop();
     vm->pop();
     vm->push(vm->call_builtin_member(fn, args, 2));
@@ -2147,7 +2150,7 @@ void jit_method_has_key(VM *vm) {
     }
     if (recv.is_delegate()) {
         DelegateData *d = recv.get_delegate();
-        Value trap_args[2] = { d->target, key };
+        Value trap_args[2] = {d->target, key};
         Value res;
         if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 2, trap_args, 2, res))) {
             vm->peek(1) = NARI_LIKELY(res.is_bool()) ? res : Value::make_bool(res.as_bool());
@@ -2167,7 +2170,7 @@ void jit_method_has_key(VM *vm) {
         return;
     }
     auto fn = resolve_method_fn(vm, s_fn_has_key, "has_key");
-    Value args[2] = { vm->peek(1), vm->peek(0) };
+    Value args[2] = {vm->peek(1), vm->peek(0)};
     vm->pop();
     vm->pop();
     vm->push(vm->call_builtin_member(fn, args, 2));
@@ -2212,7 +2215,7 @@ void jit_method_split(VM *vm) {
         return;
     }
     auto fn = resolve_method_fn(vm, s_fn_split, "split");
-    Value args[2] = { vm->peek(1), vm->peek(0) };
+    Value args[2] = {vm->peek(1), vm->peek(0)};
     vm->pop();
     vm->pop();
     vm->push(vm->call_builtin_member(fn, args, 2));
@@ -2238,7 +2241,7 @@ void jit_method_starts_with(VM *vm) {
         return;
     }
     auto fn = resolve_method_fn(vm, s_fn_starts_with, "starts_with");
-    Value args[2] = { vm->peek(1), vm->peek(0) };
+    Value args[2] = {vm->peek(1), vm->peek(0)};
     vm->pop();
     vm->pop();
     vm->push(vm->call_builtin_member(fn, args, 2));
@@ -2544,7 +2547,7 @@ void jit_get_index(VM *vm) {
                 key = Value::make_int(static_cast<int64_t>(f));
             }
         }
-        Value trap_args[2] = { d->target, key };
+        Value trap_args[2] = {d->target, key};
         Value res;
         if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 0, trap_args, 2, res))) {
             vm->peek(1) = res;
@@ -2652,7 +2655,7 @@ void jit_set_index(VM *vm) {
                 key = Value::make_int(static_cast<int64_t>(f));
             }
         }
-        Value trap_args[3] = { d->target, key, val };
+        Value trap_args[3] = {d->target, key, val};
         Value ignored;
         if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 1, trap_args, 3, ignored))) {
             vm->peek(2) = val;

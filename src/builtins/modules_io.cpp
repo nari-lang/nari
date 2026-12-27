@@ -253,7 +253,7 @@ Value ScriptRuntime::builtin_time_components(Value *argvals, size_t argc, const 
     tm tm{};
     int sub_ms = 0;
     if (!ms_to_tm(ms, utc, tm, sub_ms)) {
-        return make_err(Value::make_string("DateError: timestamp out of range"));
+        return make_error_result("InvalidInputError", "DateError: timestamp out of range");
     }
     Value obj = Value::make_object();
     ObjectObj *o = obj.get_obj_ptr();
@@ -295,7 +295,7 @@ Value ScriptRuntime::builtin_time_from_components(Value *argvals, size_t argc, c
     tm.tm_isdst = -1; // let libc decide
     std::time_t t = tm_to_time(tm, utc);
     if (t == static_cast<std::time_t>(-1)) {
-        return make_err(Value::make_string("DateError: invalid date components"));
+        return make_error_result("InvalidInputError", "DateError: invalid date components");
     }
     int64_t ms = static_cast<int64_t>(t) * 1000 + sub_ms;
     return make_ok(Value::make_int(ms));
@@ -317,7 +317,7 @@ Value ScriptRuntime::builtin_time_format(Value *argvals, size_t argc, const nari
     std::tm tm{};
     int sub_ms = 0;
     if (!ms_to_tm(ms, utc, tm, sub_ms)) {
-        return make_err(Value::make_string("DateError: timestamp out of range"));
+        return make_error_result("InvalidInputError", "DateError: timestamp out of range");
     }
     // Custom token: %L -> 3-digit milliseconds. Substitute before strftime so
     // the format string passed to libc never contains %L.
@@ -368,7 +368,7 @@ Value ScriptRuntime::builtin_time_parse_iso(Value *argvals, size_t argc, const n
     int tz_h = 0, tz_m = 0;
     bool saw_tz = false;
     size_t i = 0;
-    auto fail = [&]() { return make_err(Value::make_string("DateError: invalid ISO-8601 string: '" + s + "'")); };
+    auto fail = [&]() { return make_error_result("ParseError", "DateError: invalid ISO-8601 string: '" + s + "'"); };
     auto read_int = [&](int width, int &out) -> bool {
         if (i + static_cast<size_t>(width) > s.size()) {
             return false;
@@ -567,13 +567,13 @@ Value ScriptRuntime::builtin_url_decode(Value *argvals, size_t argc, const nari:
         char c = s[i];
         if (c == '%') {
             if (i + 2 >= s.size()) {
-                return make_err(Value::make_string("URLError: truncated percent-escape at end of string"));
+                return make_error_result("ParseError", "URLError: truncated percent-escape at end of string");
             }
             bool ok_hi = false, ok_lo = false;
             int hi = from_hex(s[i + 1], ok_hi);
             int lo = from_hex(s[i + 2], ok_lo);
             if (!ok_hi || !ok_lo) {
-                return make_err(Value::make_string(std::string("URLError: invalid hex digits in '%") + s[i + 1] + s[i + 2] + "'"));
+                return make_error_result("ParseError", std::string("URLError: invalid hex digits in '%") + s[i + 1] + s[i + 2] + "'");
             }
             out.push_back(static_cast<char>((hi << 4) | lo));
             i += 2;

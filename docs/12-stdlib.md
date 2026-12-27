@@ -13,6 +13,9 @@ Every program gets these prelude globals without an import:
 | `Spawn` | Combinators over spawn handles |
 | `Object`, `Array`, `String` | Extra helpers for those types |
 | `Ok`, `Err`, `Some`, `None` | `Result` and `Option` constructors |
+| `Error` | Standard error payload enum for fallible stdlib APIs (`Error::Variant`) |
+| `Arch`, `OS`, `Endianness` | Host fact enums returned by `platform` (`OS::Linux`, `Arch::X86_64`, ...) |
+| `EntryType` | Archive entry type enum returned by `Archive.list` (`EntryType::FileEntry`, ...) |
 | `stdlib_version` | Standard library version string |
 
 ```nari
@@ -153,12 +156,12 @@ File system operations.
 
 | Call | Waiting gives |
 |---|---|
-| `fs.read_file(path)` | `Result<string, string>` |
-| `fs.read_file_bytes(path)` | `Result<bytes, string>` |
-| `fs.write_file(path, text)` | `Result<null, string>` |
-| `fs.append_file(path, text)` | `Result<null, string>` |
-| `fs.delete_file(path)` | `Result<bool, string>` |
-| `fs.list_dir(path)` | `Result<string[], string>` |
+| `fs.read_file(path)` | `Result<string, Error>` |
+| `fs.read_file_bytes(path)` | `Result<bytes, Error>` |
+| `fs.write_file(path, text)` | `Result<null, Error>` |
+| `fs.append_file(path, text)` | `Result<null, Error>` |
+| `fs.delete_file(path)` | `Result<bool, Error>` |
+| `fs.list_dir(path)` | `Result<string[], Error>` |
 | `fs.file_exists(path)` / `fs.exists(path)` | `bool` |
 | `fs.is_directory(path)` | `bool`, synchronous |
 | `fs.is_symlink(path)` | `bool`, synchronous |
@@ -183,7 +186,7 @@ print(content);
 ```
 
 **Parameters:** `path` - File path
-**Returns:** `Handle<Result<string, string>>`
+**Returns:** `Handle<Result<string, Error>>`
 
 ### fs.read_file_bytes
 
@@ -197,7 +200,7 @@ let back = fs.read_file_bytes("data.bin").await.unwrap();  // bytes([0, 255, 72]
 ```
 
 **Parameters:** `path` - File path
-**Returns:** `Handle<Result<bytes, string>>`
+**Returns:** `Handle<Result<bytes, Error>>`
 
 ### fs.write_file
 
@@ -213,7 +216,7 @@ fs.write_file("output.txt", "Hello, World!").await.unwrap();
 - `path` - File path
 - `content` - Content to write
 
-**Returns:** `Handle<Result<null, string>>`
+**Returns:** `Handle<Result<null, Error>>`
 
 ### fs.append_file
 
@@ -223,7 +226,7 @@ Append content to a file. Errors are reported in the same way as `fs.write_file`
 fs.append_file("log.txt", "New log entry\n").await?;
 ```
 
-**Returns:** `Handle<Result<null, string>>`
+**Returns:** `Handle<Result<null, Error>>`
 
 ### fs.file_exists / fs.exists
 
@@ -283,7 +286,7 @@ Delete a file.
 fs.delete_file("temp.txt").await.unwrap();
 ```
 
-**Returns:** `Handle<Result<bool, string>>`
+**Returns:** `Handle<Result<bool, Error>>`
 
 ### fs.list_dir
 
@@ -297,7 +300,7 @@ for (file in files) {
 ```
 
 **Parameters:** `path` - Directory path
-**Returns:** `Handle<Result<string[], string>>`
+**Returns:** `Handle<Result<string[], Error>>`
 
 ## Standard Input
 
@@ -356,14 +359,16 @@ processLogFile("app.log");
 
 Information about the host platform.
 
-- `platform.arch` - CPU architecture (e.g. `"x86_64"`).
-- `platform.os` - Operating system (e.g. `"linux"`).
-- `platform.endianness` - `"little"` or `"big"`.
+- `platform.arch` - CPU `Arch` enum value (e.g. `Arch::X86_64`).
+- `platform.os` - Operating system `OS` enum value (e.g. `OS::Linux`).
+- `platform.endianness` - `Endianness::LittleEndian` or `Endianness::BigEndian`.
 - `platform.jit` - `true` when the JIT is compiled in and usable in this process (also `false` if `NARI_DISABLE_JIT` is set, or the build used `-Ddisable_jit=true` or a bytecode-only target).
 - `platform.hostname` - The machine's hostname.
 
 ```nari
-print(platform.os + "/" + platform.arch);
+if (platform.os == OS::Linux) {
+    print("running on Linux/" + to_string(platform.arch));
+}
 ```
 
 ## process Module
@@ -434,7 +439,7 @@ let posted = http.fetch("https://api.example.com/items", {
 ```
 
 **Parameters:** `url` - URL string, and an optional options object
-**Returns:** `Handle<Result<{ status_code: int, body: string, headers: object }, string>>`, where the response has:
+**Returns:** `Handle<Result<{ status_code: int, body: string, headers: object }, Error>>`, where the response has:
 - `status_code` - HTTP status code
 - `body` - Response body as string
 - `headers` - Response headers
@@ -442,26 +447,26 @@ let posted = http.fetch("https://api.example.com/items", {
 ### Example: API Client
 
 ```nari
-func fetchUser(userId: number) -> Result<any, string> {
+func fetchUser(userId: number) -> Result<any, Error> {
     let url = "https://api.example.com/users/" + to_string(userId);
 
     let result = http.fetch(url).await;
     if (result.is_err()) {
-        return Err("Request failed: " + to_string(result.unwrap_err()));
+        return Err(result.unwrap_err());
     }
 
     let response = result.unwrap();
     if (response.status_code == 200) {
         return Ok(response.body);
     }
-    return Err("Failed to fetch user: " + to_string(response.status_code));
+    return Err(Error::InvalidInputError("Failed to fetch user: " + to_string(response.status_code)));
 }
 
 let userData = fetchUser(123);
 if (userData.is_ok()) {
     print("User data: " + userData.unwrap());
 } else {
-    print("Error: " + userData.unwrap_err());
+    print("Error: " + to_string(userData.unwrap_err()));
 }
 ```
 
@@ -473,24 +478,24 @@ The modern API is non-blocking and handle-based:
 
 **TCP client/server:**
 - `net.connect(host, port)` - Connect to a TCP server. Returns
-  `Handle<Result<{ fd: int, ip: string, port: int }, string>>`.
+  `Handle<Result<{ fd: int, ip: string, port: int }, Error>>`.
 - `net.listen(port)` - Create a TCP listener (pass `null`/`0` for an ephemeral
-  port). Returns `Handle<Result<{ fd: int, port: int }, string>>`.
+  port). Returns `Handle<Result<{ fd: int, port: int }, Error>>`.
 - `net.accept(server)` - Wait for one inbound connection. Returns
-  `Handle<Result<{ fd: int, ip: string, port: int }, string>>`. Loop to keep accepting.
+  `Handle<Result<{ fd: int, ip: string, port: int }, Error>>`. Loop to keep accepting.
 - `net.read(conn, cb)` - Read one chunk; `cb(err, data)`.
-- `net.write(conn, data)` - Write data. Returns `Handle<Result<null, string>>`;
+- `net.write(conn, data)` - Write data. Returns `Handle<Result<null, Error>>`;
   await it to be sure the write finished.
 - `net.close(conn)` - Close a connection.
 - `net.close_server(server)` - Close a listener.
 
 **UDP:**
 - `net.udp_socket(port)` - Bind a UDP socket (`null`/`0` for ephemeral). Returns
-  `Handle<Result<{ fd: int, port: int }, string>>`.
+  `Handle<Result<{ fd: int, port: int }, Error>>`.
 - `net.udp_send(sock, host, port, data)` - Send a datagram. Returns
-  `Handle<Result<int, string>>`, the bytes sent.
+  `Handle<Result<int, Error>>`, the bytes sent.
 - `net.udp_recv(sock, timeout_ms)` - Receive one datagram. Returns
-  `Handle<Result<{ data: string, ip: string, port: int }, string>>`. `timeout_ms`
+  `Handle<Result<{ data: string, ip: string, port: int }, Error>>`. `timeout_ms`
   is optional (`null`/`0` blocks until shutdown).
 - `net.udp_close(sock)` - Close a UDP socket.
 
@@ -557,9 +562,9 @@ Parse and serialize JSON. Both functions give a `Result`, so unwrap before use.
 
 ### JSON.parse
 
-Parse a JSON string into `Result<value, string>`. `Ok` holds the value (object,
-array, string, number, bool or null). Malformed input gives `Err` with a
-message. It does not throw.
+Parse a JSON string into `Result<value, Error>`. `Ok` holds the value (object,
+array, string, number, bool or null). Malformed input gives
+`Err(Error::ParseError(message))`. It does not throw.
 
 ```nari
 let obj = JSON.parse("{\"name\": \"Alice\", \"age\": 30}").unwrap();
@@ -567,12 +572,12 @@ print(obj.name);  // "Alice"
 
 let bad = JSON.parse("{oops");
 print(bad.is_err());       // true
-print(bad.unwrap_err());   // "SyntaxError: JSON.parse failed: ..."
+print(bad.unwrap_err().message());   // "SyntaxError: JSON.parse failed: ..."
 ```
 
 ### JSON.stringify
 
-Serialize a Nari value to `Result<string, string>`. An optional second `indent`
+Serialize a Nari value to `Result<string, Error>`. An optional second `indent`
 argument (integer) enables pretty-printing.
 
 ```nari

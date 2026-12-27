@@ -1,14 +1,15 @@
 #include "internal.h"
 
+#include "prelude_enums.h"
+
 namespace nari {
 namespace type_checker_detail {
 
 bool is_primitive_name(const std::string &tp) {
-    static const std::unordered_set<std::string> primitive_names = {
-        "int", "float", "number", "string", "bool", "boolean", "null", "void", "any", "unknown", "never", "array",
-        "object", "Object", "function", "regex", "handle", "bytes", "ptr", "pointer", "i8", "i16", "i32", "i64",
-        "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize", "cstr", "char"
-    };
+    static const std::unordered_set<std::string> primitive_names = {"int",     "float",   "number", "string", "bool",   "boolean",  "null",  "void",   "any",
+                                                                    "unknown", "never",   "array",  "object", "Object", "function", "regex", "handle", "bytes",
+                                                                    "ptr",     "pointer", "i8",     "i16",    "i32",    "i64",      "u8",    "u16",    "u32",
+                                                                    "u64",     "f32",     "f64",    "usize",  "isize",  "cstr",     "char"};
     return primitive_names.count(tp) != 0;
 }
 
@@ -87,7 +88,7 @@ bool TypeCheckerImpl::is_known_type_name(const std::string &name) const {
     if (is_primitive_name(name) || is_type_param(name)) {
         return true;
     }
-    if (is_one_of(name, {"Array", "Map", "Record", "Promise", "Result", "Option", "Handle", "error", "Error"})) {
+    if (is_one_of(name, {"Array", "Map", "Record", "Promise", "Handle", "error"}) || prelude_enums::has_enum(name)) {
         return true;
     }
     if (starts_with(name, "__builtin_")) {
@@ -361,8 +362,7 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
             return true;
         }
         if (actual->kind == TypeKind::Named && !actual->is_array &&
-            (is_one_of(actual->name, {"object", "Object", "Map", "Record"}) || classes_.count(actual->name) ||
-             types_.count(actual->name))) {
+            (is_one_of(actual->name, {"object", "Object", "Map", "Record"}) || classes_.count(actual->name) || types_.count(actual->name))) {
             return true;
         }
         return false;
@@ -715,8 +715,10 @@ TypeAnnotationPtr TypeCheckerImpl::function_type_from_sig(const FuncSig &sig) co
     ft->kind = TypeKind::Function;
     for (size_t i = 0; i < sig.param_types.size(); ++i) {
         ft->func_params.emplace_back(
-            "", sig.param_types[i] ? sig.param_types[i]->clone() : TypeAnnotation::make_named("any"),
-            i < sig.param_optional.size() ? sig.param_optional[i] : false, false
+            "",
+            sig.param_types[i] ? sig.param_types[i]->clone() : TypeAnnotation::make_named("any"),
+            i < sig.param_optional.size() ? sig.param_optional[i] : false,
+            false
         );
     }
     if (sig.has_rest && sig.rest_type) {

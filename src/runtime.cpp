@@ -184,7 +184,7 @@ Value ScriptRuntime::delegate_get(const Value &del, const Value &key) {
     if (NARI_LIKELY(trap.is_function())) {
         GcTempRoot temp_root(*this);
         temp_root.add(&del);
-        Value args[2] = { target, key };
+        Value args[2] = {target, key};
         return call_function_value(trap, args, 2);
     }
     return delegate_default_get(target, key);
@@ -200,7 +200,7 @@ void ScriptRuntime::delegate_set(const Value &del, const Value &key, const Value
     if (NARI_LIKELY(trap.is_function())) {
         GcTempRoot temp_root(*this);
         temp_root.add(&del);
-        Value args[3] = { target, key, val };
+        Value args[3] = {target, key, val};
         call_function_value(trap, args, 3);
         return;
     }
@@ -217,7 +217,7 @@ bool ScriptRuntime::delegate_has(const Value &del, const Value &key) {
     if (NARI_LIKELY(trap.is_function())) {
         GcTempRoot temp_root(*this);
         temp_root.add(&del);
-        Value args[2] = { target, key };
+        Value args[2] = {target, key};
         return call_function_value(trap, args, 2).as_bool();
     }
     return delegate_default_has(target, key);
@@ -238,7 +238,7 @@ Value ScriptRuntime::delegate_call(const Value &del, const Value *args, size_t a
         GcTempRoot temp_root(*this);
         temp_root.add(&del);
         Value arr = Value::make_array(args, argc);
-        Value trap_args[2] = { target, arr };
+        Value trap_args[2] = {target, arr};
         return call_function_value(trap, trap_args, 2);
     }
     // No call trap, forward to the target if it is itself callable.

@@ -12,21 +12,21 @@ Value ScriptRuntime::builtin_archive_list(Value *argvals, size_t argc, const nar
     (void)argvals;
     (void)argc;
     (void)call;
-    return make_err(Value::make_string("Archive.list is not available in WebAssembly builds"));
+    return make_error_result("UnsupportedError", "Archive.list is not available in WebAssembly builds");
 }
 
 Value ScriptRuntime::builtin_archive_extract(Value *argvals, size_t argc, const nari::CallExpr *call) {
     (void)argvals;
     (void)argc;
     (void)call;
-    return make_err(Value::make_string("Archive.extract is not available in WebAssembly builds"));
+    return make_error_result("UnsupportedError", "Archive.extract is not available in WebAssembly builds");
 }
 
 Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const nari::CallExpr *call) {
     (void)argvals;
     (void)argc;
     (void)call;
-    return make_err(Value::make_string("Archive.create is not available in WebAssembly builds"));
+    return make_error_result("UnsupportedError", "Archive.create is not available in WebAssembly builds");
 }
 
 #else
@@ -113,17 +113,17 @@ std::string opt_string(const ObjectObj *opts, const char *name) {
     return v->get_string();
 }
 
-// map libarchive filetype to a small string for scripts.
-const char *filetype_name(mode_t ft) {
+// Map libarchive filetype to an EntryType enum variant.
+const char *filetype_variant(mode_t ft) {
     switch (ft) {
         case AE_IFREG:
-            return "file";
+            return "FileEntry";
         case AE_IFDIR:
-            return "dir";
+            return "DirEntry";
         case AE_IFLNK:
-            return "symlink";
+            return "SymlinkEntry";
         default:
-            return "other";
+            return "OtherEntry";
     }
 }
 
@@ -205,9 +205,9 @@ struct ArchiveError {
 inline ArchiveError make_archive_lib_error(struct archive *a, const std::string &prefix) {
     const char *msg = archive_error_string(a);
     if (!msg) {
-        return ArchiveError{ "unknown libarchive error" };
+        return ArchiveError{"unknown libarchive error"};
     }
-    return ArchiveError{ prefix + ": " + msg };
+    return ArchiveError{prefix + ": " + msg};
 }
 
 // RAII handle for a libarchive read context
@@ -321,13 +321,31 @@ int open_archive_dir(int root_fd, const stdfs::path &relative, bool create) {
 
 } // namespace
 
-// Convert an ArchiveError value into an Err(message) result value.
+// Categorize archive failures without changing their detailed messages.
+static const char *archive_error_kind(const std::string &msg) {
+    if (msg.find("not available") != std::string::npos || msg.find("cannot infer format") != std::string::npos ||
+        msg.find("unsupported") != std::string::npos || msg.find("Unsupported") != std::string::npos) {
+        return "UnsupportedError";
+    }
+    if (msg.find("cannot ") != std::string::npos || msg.find("failed") != std::string::npos) {
+        return "IoError";
+    }
+    if (msg.find("invalid") != std::string::npos || msg.find("Invalid") != std::string::npos || msg.find("unsafe") != std::string::npos ||
+        msg.find("expects") != std::string::npos || msg.find("refused") != std::string::npos || msg.find("exceeds") != std::string::npos ||
+        msg.find("must") != std::string::npos || msg.find("not a regular") != std::string::npos || msg.find("not inside") != std::string::npos ||
+        msg.find("not an extracted") != std::string::npos || msg.find("unexpected type") != std::string::npos) {
+        return "InvalidInputError";
+    }
+    return "OtherError";
+}
+
+// Convert an ArchiveError value into an Err(Error) result value.
 static Value raise_archive_err(ScriptRuntime *rt, const ArchiveError &e) {
-    return rt->make_err(Value::make_string(e.msg));
+    return rt->make_error_result(archive_error_kind(e.msg), e.msg);
 }
 
 // Early-return helpers: RAII guards clean up on return, so no exception unwind is needed.
-#define ARCHIVE_FAIL(msg) return raise_archive_err(this, ArchiveError{ msg })
+#define ARCHIVE_FAIL(msg) return raise_archive_err(this, ArchiveError{msg})
 #define ARCHIVE_FAIL_LIB(a, prefix) return raise_archive_err(this, make_archive_lib_error(a, prefix))
 
 Value ScriptRuntime::builtin_archive_list(Value *argvals, size_t argc, const nari::CallExpr *call) {
@@ -375,7 +393,7 @@ Value ScriptRuntime::builtin_archive_list(Value *argvals, size_t argc, const nar
         const char *name = archive_entry_pathname(entry);
         eo->set_field("name", Value::make_string(name ? name : ""));
         eo->set_field("size", Value::make_int_checked(static_cast<int64_t>(archive_entry_size(entry))));
-        eo->set_field("type", Value::make_string(filetype_name(archive_entry_filetype(entry))));
+        eo->set_field("type", make_enum_variant("EntryType", filetype_variant(archive_entry_filetype(entry))));
         eo->set_field("mtime", Value::make_int_checked(static_cast<int64_t>(archive_entry_mtime(entry))));
         entries.push_back(e);
     }
@@ -767,7 +785,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
         stdfs::path src(src_path);
         auto status = stdfs::symlink_status(src, err);
         if (err) {
-            return ArchiveError{ "Archive.create: cannot stat '" + src_path + "': " + err.message() };
+            return ArchiveError{"Archive.create: cannot stat '" + src_path + "': " + err.message()};
         }
 
         ArchiveEntryGuard eg(archive_entry_new());
@@ -779,7 +797,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
             archive_entry_set_size(eg.e, 0);
             int wr = archive_write_header(guard.a, eg.e);
             if (wr < ARCHIVE_OK) {
-                return ArchiveError{ std::string("Archive.create: write_header failed for '") + entry_name + "'" };
+                return ArchiveError{std::string("Archive.create: write_header failed for '") + entry_name + "'"};
             }
             ++file_count;
             return std::nullopt;
@@ -789,7 +807,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
             // Record the symlink as-is; we don't follow it.
             stdfs::path target = stdfs::read_symlink(src, err);
             if (err) {
-                return ArchiveError{ "Archive.create: cannot read symlink '" + src_path + "': " + err.message() };
+                return ArchiveError{"Archive.create: cannot read symlink '" + src_path + "': " + err.message()};
             }
             archive_entry_set_filetype(eg.e, AE_IFLNK);
             archive_entry_set_symlink(eg.e, target.string().c_str());
@@ -797,19 +815,19 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
             archive_entry_set_size(eg.e, 0);
             int wr = archive_write_header(guard.a, eg.e);
             if (wr < ARCHIVE_OK) {
-                return ArchiveError{ std::string("Archive.create: write_header failed for symlink '") + entry_name + "'" };
+                return ArchiveError{std::string("Archive.create: write_header failed for symlink '") + entry_name + "'"};
             }
             ++file_count;
             return std::nullopt;
         }
 
         if (!stdfs::is_regular_file(status)) {
-            return ArchiveError{ "Archive.create: source '" + src_path + "' is not a regular file/dir/symlink" };
+            return ArchiveError{"Archive.create: source '" + src_path + "' is not a regular file/dir/symlink"};
         }
 
         auto sz = stdfs::file_size(src, err);
         if (err) {
-            return ArchiveError{ "Archive.create: cannot stat '" + src_path + "': " + err.message() };
+            return ArchiveError{"Archive.create: cannot stat '" + src_path + "': " + err.message()};
         }
         archive_entry_set_filetype(eg.e, AE_IFREG);
         archive_entry_set_perm(eg.e, 0644);
@@ -822,7 +840,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
 
         FileGuard fg(std::fopen(src_path.c_str(), "rb"));
         if (fg.fp == nullptr) {
-            return ArchiveError{ std::string("Archive.create: cannot read '") + src_path + "': " + std::strerror(errno) };
+            return ArchiveError{std::string("Archive.create: cannot read '") + src_path + "': " + std::strerror(errno)};
         }
         char buf[64 * 1024];
         while (true) {
@@ -835,7 +853,7 @@ Value ScriptRuntime::builtin_archive_create(Value *argvals, size_t argc, const n
             }
             if (n < sizeof(buf)) {
                 if (std::ferror(fg.fp)) {
-                    return ArchiveError{ std::string("Archive.create: read error on '") + src_path + "': " + std::strerror(errno) };
+                    return ArchiveError{std::string("Archive.create: read error on '") + src_path + "': " + std::strerror(errno)};
                 }
                 break;
             }

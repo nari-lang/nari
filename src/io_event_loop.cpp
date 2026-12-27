@@ -149,7 +149,7 @@ struct IOEventLoop::Impl {
     std::priority_queue<Timer> timers;
     uint64_t next_timer_order = 0;
     std::list<State> active;
-    std::atomic<bool> stopped{ false };
+    std::atomic<bool> stopped{false};
     std::thread dispatcher;
     std::once_flag shutdown_once;
 #ifndef DISABLE_HTTP
@@ -196,6 +196,13 @@ struct IOEventLoop::Impl {
 
     static bool fail(State &state, std::string message) {
         state.op->success = false;
+        const char *kind = "NetworkError";
+        if (message.find("timeout") != std::string::npos || message.find("Timeout") != std::string::npos) {
+            kind = "TimeoutError";
+        } else if (state.op->type == IOOperation::Type::HttpRequest && message.find("max_bytes") != std::string::npos) {
+            kind = "InvalidInputError";
+        }
+        state.op->error_kind = kind;
         state.op->error_msg = std::move(message);
         return true;
     }
@@ -243,7 +250,7 @@ struct IOEventLoop::Impl {
             ++dns_pending;
             // The query owns only native data. A closed socket can complete its
             // operation before DNS finishes without leaving a dangling State*.
-            auto *callback = new DnsCallback{ *this, state.dns, host };
+            auto *callback = new DnsCallback{*this, state.dns, host};
             ares_getaddrinfo(resolver, host.c_str(), nullptr, &hints, dns_completed, callback);
         }
         if (!state.dns->ready) {
@@ -274,7 +281,7 @@ struct IOEventLoop::Impl {
         timeval timeout{};
         int result = select(0, nullptr, &ready, &failed, &timeout);
 #else
-        pollfd fd{ state.wait_fd, POLLOUT, 0 };
+        pollfd fd{state.wait_fd, POLLOUT, 0};
         int result = poll(&fd, 1, 0);
 #endif
         if (result < 0) {
@@ -549,6 +556,7 @@ struct IOEventLoop::Impl {
                 const uint64_t limit = static_cast<uint64_t>(response.max_response_bytes);
                 if (response.max_response_bytes >= 0 && (response.result_string.size() > limit || bytes > limit - response.result_string.size())) {
                     response.error_msg = "HTTP response exceeds max_bytes";
+                    response.error_kind = "InvalidInputError";
                     return 0;
                 }
                 response.result_string.append(data, bytes);
@@ -705,7 +713,7 @@ struct IOEventLoop::Impl {
                     incoming.pop();
                     if (item.op->type == IOOperation::Type::Timer) {
                         auto due = deadline(item.submitted, item.op->timer_ms);
-                        timers.push({ due, next_timer_order++, std::move(item.op) });
+                        timers.push({due, next_timer_order++, std::move(item.op)});
                     } else {
                         active.emplace_back(std::move(item.op), item.submitted);
                     }
@@ -716,6 +724,7 @@ struct IOEventLoop::Impl {
                     auto op = timers.top().op;
                     timers.pop();
                     op->success = false;
+                    op->error_kind = "OtherError";
                     op->error_msg = "Shutdown requested";
                     complete(std::move(op));
                 }
@@ -763,14 +772,14 @@ struct IOEventLoop::Impl {
             std::vector<curl_waitfd> sockets;
             for (const auto &state : active) {
                 if (state.wait_fd != NARI_INVALID_SOCKET && state.wait_events) {
-                    sockets.push_back({ static_cast<curl_socket_t>(state.wait_fd), state.wait_events, 0 });
+                    sockets.push_back({static_cast<curl_socket_t>(state.wait_fd), state.wait_events, 0});
                 }
             }
             for (const auto &[fd, events] : dns_sockets) {
-                sockets.push_back({ static_cast<curl_socket_t>(fd), events, 0 });
+                sockets.push_back({static_cast<curl_socket_t>(fd), events, 0});
             }
             if (resolver) {
-                timeval maximum{ timeout_ms / 1000, (timeout_ms % 1000) * 1000 }, next{};
+                timeval maximum{timeout_ms / 1000, (timeout_ms % 1000) * 1000}, next{};
                 const timeval *wait = ares_timeout(resolver, &maximum, &next);
                 if (wait && wait->tv_sec == 0) {
                     timeout_ms = std::min(timeout_ms, static_cast<int>((wait->tv_usec + 999) / 1000));
@@ -798,7 +807,7 @@ struct IOEventLoop::Impl {
                     if (!flags) {
                         flags = ARES_FD_EVENT_READ | ARES_FD_EVENT_WRITE;
                     }
-                    events.push_back({ static_cast<ares_socket_t>(socket.fd), flags });
+                    events.push_back({static_cast<ares_socket_t>(socket.fd), flags});
                 }
                 ares_process_fds(resolver, events.data(), events.size(), 0);
             }
@@ -814,11 +823,12 @@ struct IOEventLoop::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (stopped) {
                 op->success = false;
+                op->error_kind = "OtherError";
                 op->error_msg = "I/O event loop is stopped";
                 complete(std::move(op));
                 return;
             }
-            incoming.push({ std::move(op), Clock::now() });
+            incoming.push({std::move(op), Clock::now()});
         }
         wake.notify_one();
 #ifndef DISABLE_HTTP

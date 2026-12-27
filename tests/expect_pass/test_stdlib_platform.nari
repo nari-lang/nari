@@ -10,23 +10,65 @@ func check(name: string, cond: any) -> void {
     }
 }
 
-check("arch.type", typeof(platform.arch) == "string");
-check("os.type", typeof(platform.os) == "string");
-check("endianness.type", typeof(platform.endianness) == "string");
-check("hostname.type", typeof(platform.hostname) == "string");
+check("arch.hostname.type", typeof(platform.hostname) == "string");
 check("jit.type", typeof(platform.jit) == "bool");
 check("stdlib_version.type", typeof(stdlib_version) == "string");
 check("stdlib_version.nonempty", stdlib_version != "");
 
-// Consistency with the rest of the platform surface.
-check("arch.nonempty", platform.arch != "");
-check("os.nonempty", platform.os != "");
-check("endianness.valid", platform.endianness == "little" || platform.endianness == "big");
+// Platform facts are scoped enum values, not raw strings.
+check("arch.not_string", typeof(platform.arch) != "string");
+check("os.not_string", typeof(platform.os) != "string");
+check("endianness.not_string", typeof(platform.endianness) != "string");
+check("arch.to_string", to_string(platform.arch).length() > 0);
+check("os.to_string", to_string(platform.os).length() > 0);
+
+let valid_os = match platform.os {
+    OS::Linux => true,
+    OS::MacOS => true,
+    OS::Windows => true,
+    OS::Android => true,
+    OS::Emscripten => true,
+    OS::Unix => true,
+    OS::UnknownOS => true
+};
+check("os.valid", valid_os);
+
+let valid_arch = match platform.arch {
+    Arch::X86_64 => true,
+    Arch::X86 => true,
+    Arch::Arm64 => true,
+    Arch::Arm => true,
+    Arch::Ppc64 => true,
+    Arch::Ppc => true,
+    Arch::Mips64 => true,
+    Arch::Mips => true,
+    Arch::Riscv64 => true,
+    Arch::Riscv32 => true,
+    Arch::Riscv => true,
+    Arch::Loongarch64 => true,
+    Arch::Loongarch32 => true,
+    Arch::Loongarch => true,
+    Arch::Xtensa => true,
+    Arch::S390x => true,
+    Arch::S390 => true,
+    Arch::Sparc64 => true,
+    Arch::Sparc => true,
+    Arch::Superh => true,
+    Arch::Avr => true,
+    Arch::M68k => true,
+    Arch::PaRisc => true,
+    Arch::Wasm32 => true,
+    Arch::Wasm64 => true,
+    Arch::UnknownArch => true
+};
+check("arch.valid", valid_arch);
+
+check("endianness.valid", platform.endianness == Endianness::LittleEndian || platform.endianness == Endianness::BigEndian);
 check("jit.boolean", platform.jit == true || platform.jit == false);
 
-// A JIT can only exist on the architectures nari compiles one for.
+// A JIT can only exist on architectures nari compiles one for.
 if (platform.jit) {
-    check("jit.supported_arch", platform.arch == "x86_64" || platform.arch == "arm64");
+    check("jit.supported_arch", platform.arch == Arch::X86_64 || platform.arch == Arch::Arm64);
 }
 
-print("platform: " + platform.os + "/" + platform.arch + (platform.jit ? " (jit)" : " (interpreter)"));
+print("platform: " + to_string(platform.os) + "/" + to_string(platform.arch) + (platform.jit ? " (jit)" : " (interpreter)"));

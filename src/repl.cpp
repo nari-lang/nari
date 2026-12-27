@@ -326,6 +326,97 @@ static bool supports_ansi_output() {
 #endif
 }
 
+// Recognize a bare enum name typed at the REPL prompt (optionally followed by
+// `;`). Returns the enum name so the REPL can list its variants.
+static bool repl_enum_query_name(const std::string &source, std::string &name) {
+    size_t i = 0;
+    auto skip_ws = [&]() {
+        while (i < source.size() && std::isspace(static_cast<unsigned char>(source[i]))) {
+            ++i;
+        }
+    };
+    skip_ws();
+    if (i >= source.size() || !is_identifier_start(source[i])) {
+        return false;
+    }
+    size_t start = i;
+    while (i < source.size() && is_identifier_continue(source[i])) {
+        ++i;
+    }
+    std::string candidate = source.substr(start, i - start);
+    skip_ws();
+    if (i < source.size() && source[i] == ';') {
+        ++i;
+        skip_ws();
+    }
+    if (i != source.size()) {
+        return false;
+    }
+    name = std::move(candidate);
+    return true;
+}
+
+static bool print_repl_enum(const std::string &source, bool use_color) {
+    std::string enum_name;
+    if (!repl_enum_query_name(source, enum_name)) {
+        return false;
+    }
+    const auto &enums = Parser::get_all_registered_enums();
+    auto it = enums.find(enum_name);
+    if (it == enums.end() || !it->second) {
+        return false;
+    }
+    const nari::EnumDecl &decl = *it->second;
+    std::string header = "enum " + decl.name;
+    if (!decl.generic_params.empty()) {
+        header += "<";
+        for (size_t i = 0; i < decl.generic_params.size(); ++i) {
+            if (i) {
+                header += ", ";
+            }
+            header += decl.generic_params[i];
+        }
+        header += ">";
+    }
+    if (use_color) {
+        printf("\x1b[36m%s\x1b[0m {\n", header.c_str());
+    } else {
+        printf("%s {\n", header.c_str());
+    }
+    for (size_t vi = 0; vi < decl.variants.size(); ++vi) {
+        const auto &variant = decl.variants[vi];
+        printf("  %s::%s", decl.name.c_str(), variant.name.c_str());
+        if (!variant.tuple_fields.empty()) {
+            printf("(");
+            for (size_t fi = 0; fi < variant.tuple_fields.size(); ++fi) {
+                if (fi) {
+                    printf(", ");
+                }
+                printf("%s", variant.tuple_fields[fi] ? variant.tuple_fields[fi]->to_string().c_str() : "any");
+            }
+            printf(")");
+        } else if (!variant.named_fields.empty()) {
+            printf(" { ");
+            for (size_t fi = 0; fi < variant.named_fields.size(); ++fi) {
+                if (fi) {
+                    printf(", ");
+                }
+                printf(
+                    "%s: %s", variant.named_fields[fi].name.c_str(), variant.named_fields[fi].type ? variant.named_fields[fi].type->to_string().c_str() : "any"
+                );
+            }
+            printf(" }");
+        }
+        if (vi + 1 < decl.variants.size()) {
+            printf(",");
+        }
+        printf("\n");
+    }
+    printf("}\n");
+    fflush(stdout);
+    return true;
+}
+
 // One REPL session. A live VM and its chunk, this vm persists across lines
 struct ReplSession {
     std::unique_ptr<nari::bytecode::Chunk> chunk;
@@ -348,6 +439,9 @@ struct ReplSession {
     }
 
     bool run_line(const std::string &source, bool auto_print, bool use_color) {
+        if (auto_print && print_repl_enum(source, use_color)) {
+            return true;
+        }
         std::string full = source;
         if (auto_print) {
             full = "let __repl_result__ = (" + source + ")\n";
@@ -391,8 +485,8 @@ static void do_highlight(const std::string &ctx, replxx::Replxx::colors_t &color
 
     replxx::Replxx::colors_t byte_colors(ctx.size(), Color::DEFAULT);
 
-    static constexpr const char *KEYWORDS[] = { "func",     "async", "let",  "global", "return", "if",     "else",   "for",  "while", "in", "break",
-                                                "continue", "class", "type", "enum",   "new",    "import", "export", "true", "false", "not" };
+    static constexpr const char *KEYWORDS[] = {"func",     "async", "let",  "global", "return", "if",     "else",   "for",  "while", "in", "break",
+                                               "continue", "class", "type", "enum",   "new",    "import", "export", "true", "false", "not"};
 
     size_t i = 0;
     while (i < ctx.size()) {
@@ -522,6 +616,7 @@ static void run_repl_plain(const std::string &stdlib_src, bool tty, bool use_col
     }
     std::string pending;
     if (tty) {
+        printf("Nari REPL | type an enum name (e.g. OS) to list its variants\n");
         printf("Nari REPL | 'exit' / Ctrl+D to quit\n");
     }
     for (;;) {
@@ -617,6 +712,7 @@ void run_repl(int argc, char **argv) {
     }
 
     if (tty) {
+        printf("Nari REPL | type an enum name (e.g. OS) to list its variants\n");
         printf("Nari REPL | 'exit' / Ctrl+D to quit, Ctrl+C to cancel\n");
     }
 

@@ -166,15 +166,13 @@ bool NariLspServer::resolve_symbol_at(const std::string &uri, int line, int col,
     }
 
     out.sym = *found;
-    if (&builtin_sym == found) {
-        out.def_uri = builtin_decls_uri_;
-    } else if (found == &stdlib_mem_sym && found->source_file.empty()) {
-        out.def_uri = builtin_decls_uri_;
-    } else if (!found->source_file.empty()) {
+    if (!found->source_file.empty()) {
         out.def_uri = path_to_uri(std::filesystem::path(found->source_file));
         if (out.def_uri.empty()) {
             return false;
         }
+    } else if (&builtin_sym == found || found == &stdlib_mem_sym) {
+        out.def_uri = builtin_decls_uri_;
     } else {
         out.def_uri = uri;
     }

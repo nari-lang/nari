@@ -695,7 +695,7 @@ struct JsonDirectParser {
 };
 } // namespace
 
-// __json_parse(jsonString) -> Result<value, string>
+// __json_parse(jsonString) -> Result<value, Error>
 Value ScriptRuntime::builtin_json_parse(Value *argvals, size_t argc, const CallExpr *call) {
     if (argc < 1 || !argvals[0].is_string()) {
         return runtime_fatal("TypeError: JSON.parse requires a string argument", call);
@@ -704,7 +704,7 @@ Value ScriptRuntime::builtin_json_parse(Value *argvals, size_t argc, const CallE
     // No cross-parse shape cache: a thread_local ObjectShape* would dangle
     // if the shape registry were reset between runs on this thread. The
     // parser still reuses the shape of objects parsed earlier in this call.
-    JsonDirectParser jp{ src.data(), src.data() + src.size() };
+    JsonDirectParser jp{src.data(), src.data() + src.size()};
     jp.recent_shapes = json_shape_cache;
     Value result = jp.parse_value();
     if (jp.ok) {
@@ -714,7 +714,7 @@ Value ScriptRuntime::builtin_json_parse(Value *argvals, size_t argc, const CallE
         }
     }
     if (!jp.ok) {
-        return make_err(Value::make_string("SyntaxError: JSON.parse failed: " + jp.err));
+        return make_error_result("ParseError", "SyntaxError: JSON.parse failed: " + jp.err);
     }
     return make_ok(result);
 }
@@ -1107,7 +1107,7 @@ static bool value_to_json_buf(const Value &v, JsonOutBuf &out, std::vector<const
     return true;
 }
 
-// __json_stringify(value[, indent]) -> Result<string, string>
+// __json_stringify(value[, indent]) -> Result<string, Error>
 Value ScriptRuntime::builtin_json_stringify(Value *argvals, size_t argc, const CallExpr *) {
     if (argc < 1) {
         return make_ok(Value::make_string("null"));
@@ -1127,7 +1127,7 @@ Value ScriptRuntime::builtin_json_stringify(Value *argvals, size_t argc, const C
     if (indent < 0) {
         JsonOutBuf out;
         if (!value_to_json_buf(argvals[0], out, seen)) {
-            return make_err(Value::make_string("TypeError: JSON.stringify: cyclic or too deeply nested structure"));
+            return make_error_result("InvalidInputError", "TypeError: JSON.stringify: cyclic or too deeply nested structure");
         }
         return make_ok(Value::make_string_sv(out.data(), out.size()));
     }
@@ -1137,7 +1137,7 @@ Value ScriptRuntime::builtin_json_stringify(Value *argvals, size_t argc, const C
     // the new_handler installed in main.
     JsonValue j;
     if (!value_to_jdom(argvals[0], j, seen, ok) || !ok) {
-        return make_err(Value::make_string("TypeError: JSON.stringify: cyclic or too deeply nested structure"));
+        return make_error_result("InvalidInputError", "TypeError: JSON.stringify: cyclic or too deeply nested structure");
     }
     return make_ok(Value::make_string(j.dump(indent)));
 }

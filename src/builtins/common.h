@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <random>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "../runtime.h"
@@ -71,6 +72,36 @@ static inline std::string value_type_name(const Value &val) {
         return val.get_class_instance()->class_name;
     }
     return "unknown";
+}
+
+// Map a std::error_code to the matching standard Error enum variant.
+inline const char *std_error_kind(const std::error_code &error) {
+    if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+        return "NotFoundError";
+    }
+    if (error == std::errc::permission_denied) {
+        return "PermissionDeniedError";
+    }
+    if (error == std::errc::file_exists) {
+        return "AlreadyExistsError";
+    }
+    if (error == std::errc::invalid_argument || error == std::errc::is_a_directory) {
+        return "InvalidInputError";
+    }
+    if (error == std::errc::timed_out) {
+        return "TimeoutError";
+    }
+    if (error == std::errc::operation_not_supported) {
+        return "UnsupportedError";
+    }
+    return "IoError";
+}
+
+inline const char *network_error_kind(const std::string &message) {
+    if (message.find("timeout") != std::string::npos || message.find("timed out") != std::string::npos || message.find("Timeout") != std::string::npos) {
+        return "TimeoutError";
+    }
+    return "NetworkError";
 }
 
 #ifndef DISABLE_FFI

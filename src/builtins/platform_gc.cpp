@@ -12,116 +12,116 @@
 constexpr const char *get_architecture_name() {
 #if defined(__EMSCRIPTEN__)
 #if defined(__wasm64__)
-    return "wasm64";
+    return "Wasm64";
 #else
-    return "wasm32";
+    return "Wasm32";
 #endif
 
 #elif defined(__x86_64__) || defined(_M_X64)
-    return "x86_64";
+    return "X86_64";
 #elif defined(__i386__) || defined(_M_IX86)
-    return "x86";
+    return "X86";
 
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    return "arm64";
+    return "Arm64";
 #elif defined(__arm__) || defined(_M_ARM)
-    return "arm";
+    return "Arm";
 
 #elif defined(__ppc64__) || defined(__PPC64__) || defined(__powerpc64__)
-    return "ppc64";
+    return "Ppc64";
 #elif defined(__ppc__) || defined(__PPC__) || defined(__powerpc__)
-    return "ppc";
+    return "Ppc";
 
 #elif defined(__mips64)
-    return "mips64";
+    return "Mips64";
 #elif defined(__mips__) || defined(__MIPS__)
-    return "mips";
+    return "Mips";
 
 #elif defined(__riscv)
 #if __riscv_xlen == 32
-    return "riscv32";
+    return "Riscv32";
 #elif __riscv_xlen == 64
-    return "riscv64";
+    return "Riscv64";
 #else
-    return "riscv";
+    return "Riscv";
 #endif
 
 #elif defined(__loongarch__)
 // +1000 social credit
 #if __loongarch_grlen == 32
-    return "loongarch32";
+    return "Loongarch32";
 #elif __loongarch_grlen == 64
-    return "loongarch64";
+    return "Loongarch64";
 #else
-    return "loongarch";
+    return "Loongarch";
 #endif
 
 #elif defined(__XTENSA__)
-    return "xtensa";
+    return "Xtensa";
 
 #elif defined(__s390x__)
-    return "s390x";
+    return "S390x";
 #elif defined(__s390__)
-    return "s390";
+    return "S390";
 
 #elif defined(__sparcv9)
-    return "sparc64";
+    return "Sparc64";
 #elif defined(__sparc__)
-    return "sparc";
+    return "Sparc";
 
 #elif defined(__sh__)
-    return "superh";
+    return "Superh";
 #elif defined(__AVR__)
-    return "avr";
+    return "Avr";
 #elif defined(__m68k__)
-    return "m68k";
+    return "M68k";
 #elif defined(__hppa__)
-    return "pa-risc";
+    return "PaRisc";
 
 #else
-    return "unknown";
+    return "UnknownArch";
 #endif
 }
 
 // NOTE: jit only exists for x86_64 and arm64, since unfortunately i have very little desire and hardware to test other architectures with.
 Value ScriptRuntime::builtin_platform_arch(Value *, size_t, const nari::CallExpr *) {
-    return Value::make_string(get_architecture_name());
+    return make_enum_variant("Arch", get_architecture_name());
 }
 
 constexpr const char *get_os_name() {
 #if defined(__EMSCRIPTEN__)
-    return "emscripten";
+    return "Emscripten";
 #elif defined(_WIN32)
-    return "windows";
+    return "Windows";
 #elif defined(__ANDROID__)
-    return "android";
+    return "Android";
 #elif defined(__APPLE__) && defined(__MACH__)
-    return "macos";
+    return "MacOS";
 #elif defined(__linux__)
-    return "linux";
+    return "Linux";
 #elif defined(__unix__) || defined(__unix)
-    return "unix";
+    return "Unix";
 #else
-    return "unknown";
+    return "UnknownOS";
 #endif
 }
 
 Value ScriptRuntime::builtin_platform_os(Value *, size_t, const nari::CallExpr *) {
-    return Value::make_string(get_os_name());
+    return make_enum_variant("OS", get_os_name());
 }
 
 #ifdef __BYTE_ORDER
 #if __BYTE_ORDER == __LITTLE_ENDIAN
-#define ENDIAN_STRING "little"
+#define ENDIAN_VARIANT "LittleEndian"
 #else
-#define ENDIAN_STRING "big"
+#define ENDIAN_VARIANT "BigEndian"
 #endif
 #else
-#define ENDIAN_STRING (nari::compat::endian::native == nari::compat::endian::little) ? "little" : "big"
+#define ENDIAN_VARIANT (nari::compat::endian::native == nari::compat::endian::little) ? "LittleEndian" : "BigEndian"
 #endif
 
 Value ScriptRuntime::builtin_platform_endianness(Value *, size_t, const nari::CallExpr *) {
-    return Value::make_string(ENDIAN_STRING);
+    return make_enum_variant("Endianness", ENDIAN_VARIANT);
 }
 
 // __register_variant_methods(enum_name, { method: func, ... })
@@ -139,7 +139,7 @@ Value ScriptRuntime::builtin_register_variant_methods(Value *argvals, size_t arg
     std::vector<std::pair<std::string, Value>> methods;
     for (const auto &key : table->get_keys()) {
         if (const Value *v = table->get_field(key)) {
-            methods.push_back({ key, *v });
+            methods.push_back({key, *v});
         }
     }
     for (auto &desc : variant_descriptors_) {

@@ -99,7 +99,7 @@ Value ScriptRuntime::builtin_http_fetch(Value *argvals, size_t argc, const nari:
             handle->result = ScriptRuntime::make_ok(response);
             handle->state = HandleData::Completed;
         } else {
-            handle->result = ScriptRuntime::make_err(Value::make_string(http_op->error_msg));
+            handle->result = ScriptRuntime::make_error_result(http_op->error_kind.c_str(), http_op->error_msg);
             handle->state = HandleData::Completed;
         }
         // Free large response data, process_completed_io will null this callback.

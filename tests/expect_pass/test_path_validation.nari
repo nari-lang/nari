@@ -33,6 +33,10 @@ expect(fs.read_file(file).await.unwrap() == "keep", "invalid deletion changed th
 let archive = root + "/proof.tar";
 Archive.create(archive, [{src: file, dest: "keep.txt"}]).unwrap();
 
+let listed = Archive.list(archive).unwrap();
+expect(listed.length() == 1, "Archive.list returned wrong entry count");
+expect(listed[0].type == EntryType::FileEntry, "Archive.list entry type is not EntryType::FileEntry");
+
 expect(Archive.extract(archive, root + "/unexpected", {max_bytes: 9223372036854775808.0}).is_err(), "overflowing archive limit was accepted");
 
 expect(Archive.extract(archive, root + "/unexpected", {max_files: -1}).is_err(), "negative archive limit was accepted");

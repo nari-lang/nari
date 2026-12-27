@@ -67,6 +67,37 @@ Result helpers
 
 _No description._
 
+### Standard enums
+
+The prelude defines these enums in addition to `Result` and `Option`:
+
+```nari
+enum Error {
+    IoError(string),
+    NotFoundError(string),
+    PermissionDeniedError(string),
+    AlreadyExistsError(string),
+    InvalidInputError(string),
+    ParseError(string),
+    NetworkError(string),
+    TimeoutError(string),
+    UnsupportedError(string),
+    OtherError(string)
+}
+
+enum Arch { X86_64, X86, Arm64, Arm, Ppc64, Ppc, Mips64, Mips, Riscv64, Riscv32,
+            Riscv, Loongarch64, Loongarch32, Loongarch, Xtensa, S390x, S390,
+            Sparc64, Sparc, Superh, Avr, M68k, PaRisc, Wasm32, Wasm64, UnknownArch }
+enum OS { Linux, MacOS, Windows, Android, Emscripten, Unix, UnknownOS }
+enum Endianness { LittleEndian, BigEndian }
+enum EntryType { FileEntry, DirEntry, SymlinkEntry, OtherEntry }
+```
+
+Refer to enum variants with their enum name, for example `OS::Linux`,
+`Error::ParseError("message")`, or `EntryType::FileEntry`. This scoping avoids
+collisions when two enums use the same variant name. `Error` values also expose
+`.message()`, returning the underlying message string.
+
 #### `Some(value)`
 
 Option helpers
@@ -263,15 +294,15 @@ _No description._
 
 #### `arch = __platform_arch()`
 
-_No description._
+CPU architecture as an `Arch` enum variant (for example `Arch::X86_64`).
 
 #### `os = __platform_os()`
 
-_No description._
+Operating system as an `OS` enum variant (for example `OS::Linux`).
 
 #### `endianness = __platform_endianness()`
 
-_No description._
+Byte order as an `Endianness` enum variant (`Endianness::LittleEndian` or `Endianness::BigEndian`).
 
 #### `hostname = __platform_hostname()`
 
@@ -428,11 +459,11 @@ _No description._
 
 #### `parse(text)`
 
-parse a JSON string into a `Result<any, string>` (`Ok(value)` on success, `Err(message)` on malformed input)
+parse a JSON string into a `Result<any, Error>` (`Result::Ok(value)` on success, `Result::Err(Error::ParseError(message))` on malformed input)
 
 #### `stringify(value, indent)`
 
-serialize a Nari value to a `Result<string, string>`
+serialize a Nari value to a `Result<string, Error>`
 optional second argument `indent` (integer) enables pretty-printing
 
 ---
@@ -454,13 +485,13 @@ import { Archive } from "std/archive";
 
 #### `list(path)`
 
-`Archive.list(path)` -> `Result<[{ name, size, type, mtime }, ...], string>`
+`Archive.list(path)` -> `Result<[{ name, size, type, mtime }, ...], Error>`
 
-`type`: `"file" | "dir" | "symlink" | "other"`
+`type`: `EntryType` enum value (`EntryType::FileEntry`, `EntryType::DirEntry`, `EntryType::SymlinkEntry`, `EntryType::OtherEntry`)
 
 #### `extract(archive_path, dest_dir, opts)`
 
-`Archive.extract(...)` -> `Result<number, string>`
+`Archive.extract(...)` -> `Result<{ files, bytes }, Error>`
 `opts`: `{ max_files?: int=10000, max_bytes?: int=1<<30, allow_links?: bool=false }`
 
 Rejects entries with absolute or escaping paths, and links (unless allow_links=true).
@@ -470,7 +501,7 @@ Hardlinks must target regular files extracted earlier from the same archive.
 
 #### `create(archive_path, files, opts)`
 
-`Archive.create(...)` -> `Result<number, string>`
+`Archive.create(...)` -> `Result<{ files, bytes }, Error>`
 Format inferred from extension: .tar / .tar.gz / .tgz / .zip.
 
 `files`: array of either string (source path) or { src, dest }.
@@ -536,7 +567,7 @@ Construct a UTC timestamp from components. month is 1 through 12.
 
 #### `parse_iso(s)`
 
-Parse an ISO-8601 / RFC-3339 string. Returns `Result<int, string>`.
+Parse an ISO-8601 / RFC-3339 string. Returns `Result<int, Error>` (`Error::ParseError` on malformed input).
 
 #### `format(ms, fmt, utc)`
 
@@ -568,7 +599,7 @@ import { Hex, Base64 } from "std/encoding";
 
 #### `decode(s)`
 
-`Hex.decode(hex)` -> `Result<string, string>`. Accepts upper/lowercase; returns `Err` on
+`Hex.decode(hex)` -> decoded byte string. Accepts upper/lowercase; panics on
 odd length or non-hex characters.
 
 ### Base64
@@ -579,7 +610,7 @@ odd length or non-hex characters.
 
 #### `decode(s)`
 
-`Base64.decode(b64)` -> `Result<string, string>`. Skips ASCII whitespace; returns `Err` on
+`Base64.decode(b64)` -> decoded byte string. Skips ASCII whitespace; panics on
 invalid characters.
 
 ---
@@ -604,8 +635,8 @@ import { Hash } from "std/hash";
 
 #### `sha256_file(path)`
 
-`Hash.sha256_file(path)` -> `Result<string, string>` (64-char lowercase hex string of SHA-256
-of the file's bytes). Streams the file; safe for large archives.
+`Hash.sha256_file(path)` -> 64-char lowercase hex string of SHA-256 of the file's bytes.
+Streams the file; safe for large archives.
 
 ---
 
@@ -726,7 +757,7 @@ import { Regex } from "std/regex";
 
 #### `new(pattern, flags)`
 
-Regex.new(pattern, flags?) -> `Result<regex, string>`. Returns `Err` on
+Regex.new(pattern, flags?) -> `Result<regex, Error>`. Returns `Err(Error::ParseError(...))` on
 malformed pattern. flags: any of "imsguvy" (g/u/v/y silently accepted).
 
 #### `escape(s)`
@@ -796,20 +827,20 @@ segments where slashes are meaningful.
 
 #### `decode(s)`
 
-Decode a percent-encoded string. Returns `Result<string, string>`.
+Decode a percent-encoded string. Returns `Result<string, Error>`.
 
 #### `decode_form(s)`
 
-Decode as application/x-www-form-urlencoded ("+" -> space). Returns `Result<string, string>`.
+Decode as application/x-www-form-urlencoded ("+" -> space). Returns `Result<string, Error>`.
 
 #### `parse_query(s)`
 
-Parse a query string ("a=1&b=2" or "?a=1&b=2") into `Result<object, string>`.
+Parse a query string ("a=1&b=2" or "?a=1&b=2") into `Result<object, Error>`.
 Repeated keys collapse to the LAST value. Use parse_query_all for arrays.
 
 #### `parse_query_all(s)`
 
-Like parse_query but preserves all values for repeated keys (`Result<object, string>`).
+Like parse_query but preserves all values for repeated keys (`Result<object, Error>`).
 Single-value keys still map to a string; repeated keys map to an array.
 
 #### `format_query(obj)`
@@ -820,7 +851,7 @@ Null values are skipped. Output does NOT include a leading "?".
 
 #### `parse(s)`
 
-Parse a full URL string. Returns `Result<object, string>` (an instance object with fields and
+Parse a full URL string. Returns `Result<object, Error>` (an instance object with fields and
 helper methods, or `Err` if the scheme is missing).
 
 #### `create(parts)`

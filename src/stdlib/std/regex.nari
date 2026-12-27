@@ -5,8 +5,8 @@
 // import { Regex } from "std/regex";
 
 export let Regex = {
-    // Regex.new(pattern, flags?) -> Result<regex, string>. Returns Err with a
-    // RegexError message on malformed pattern; Ok(regex) otherwise.
+    // Regex.new(pattern, flags?) -> Result<regex, Error>. Returns Err with an
+    // Error::ParseError on malformed pattern; Ok(regex) otherwise.
     //
     // TODO: flags! any of "imsguvy" (g/u/v/y silently accepted).
     new: func(pattern, flags) {

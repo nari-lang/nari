@@ -1,13 +1,13 @@
-// std/platform and std/process are native modules. 
+// std/platform and std/process are native modules.
 // Constants are made by C++ at import time, functions wrap internal builtins directly.
 import { arch, os, jit } from "std/platform";
 import platform from "std/platform";
 import proc from "std/process";
 
-if (!is_string(arch) || arch.length() == 0) { 
+if (typeof(arch) == "string" || to_string(arch).length() == 0) {
     panic("platform.arch bad");
 }
-if (!is_string(os) || os.length() == 0) {
+if (typeof(os) == "string" || to_string(os).length() == 0) {
     panic("platform.os bad");
 }
 if (!is_bool(jit)) {

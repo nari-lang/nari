@@ -148,17 +148,17 @@ void AsmJITMethodCompiler::reset_for_chunk(const nari::bytecode::Chunk &chunk) {
         const char *name;
         int kind;
     } kInlinableBuiltins[] = {
-        { "__js_lt", 2 },
-        { "__js_gt", 3 },
-        { "__js_le", 4 },
-        { "__js_ge", 5 },
-        { "__js_get_prop", 6 },
-        { "__js_length", 9 },
-        { "__js_str_char_code_at", 10 },
-        { "__js_loose_eq", 12 },
-        { "__js_to_string", 14 },
-        { "__js_str_code_point_at", 15 },
-        { "__js_add", 16 },
+        {"__js_lt", 2},
+        {"__js_gt", 3},
+        {"__js_le", 4},
+        {"__js_ge", 5},
+        {"__js_get_prop", 6},
+        {"__js_length", 9},
+        {"__js_str_char_code_at", 10},
+        {"__js_loose_eq", 12},
+        {"__js_to_string", 14},
+        {"__js_str_code_point_at", 15},
+        {"__js_add", 16},
     };
     for (const auto &b : kInlinableBuiltins) {
         for (uint32_t i = 0; i < chunk.strings.size(); i++) {
@@ -268,11 +268,16 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
                     "    of which callee code <= 64B:    %llu (%.1f%%)\n"
                     "    of which callee code <= 160B:   %llu (%.1f%%)\n"
                     "    self-recursive (refuse):        %llu\n",
-                    static_cast<unsigned long long>(sites), static_cast<unsigned long long>(cap_callee),
-                    sites ? 100.0 * static_cast<double>(cap_callee) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(resolved),
-                    sites ? 100.0 * static_cast<double>(resolved) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(small12),
-                    sites ? 100.0 * static_cast<double>(small12) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(small30),
-                    sites ? 100.0 * static_cast<double>(small30) / static_cast<double>(sites) : 0.0, static_cast<unsigned long long>(self_rec)
+                    static_cast<unsigned long long>(sites),
+                    static_cast<unsigned long long>(cap_callee),
+                    sites ? 100.0 * static_cast<double>(cap_callee) / static_cast<double>(sites) : 0.0,
+                    static_cast<unsigned long long>(resolved),
+                    sites ? 100.0 * static_cast<double>(resolved) / static_cast<double>(sites) : 0.0,
+                    static_cast<unsigned long long>(small12),
+                    sites ? 100.0 * static_cast<double>(small12) / static_cast<double>(sites) : 0.0,
+                    static_cast<unsigned long long>(small30),
+                    sites ? 100.0 * static_cast<double>(small30) / static_cast<double>(sites) : 0.0,
+                    static_cast<unsigned long long>(self_rec)
                 );
             }
         };
@@ -669,8 +674,10 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     if (!ok) {
         if (kJitReport) {
             fprintf(
-                stderr, "[JIT] %-30s BAIL general (unhandled op %s)\n",
-                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(), ir::op_name(unhandled_op)
+                stderr,
+                "[JIT] %-30s BAIL general (unhandled op %s)\n",
+                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(),
+                ir::op_name(unhandled_op)
             );
         }
         return nullptr; // unhandled op; VM runs this function in the interpreter
@@ -716,8 +723,10 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     if (err != kErrorOk) {
         if (kJitReport) {
             fprintf(
-                stderr, "[JIT] %-30s BAIL asmjit finalize err=%u (%s)\n",
-                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(), static_cast<unsigned>(err),
+                stderr,
+                "[JIT] %-30s BAIL asmjit finalize err=%u (%s)\n",
+                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(),
+                static_cast<unsigned>(err),
                 asmjit::DebugUtils::error_as_string(err)
             );
             if (jit_dump_asm_enabled()) {

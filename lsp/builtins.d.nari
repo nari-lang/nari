@@ -232,14 +232,5 @@ func test(subject: string) -> bool {}
 // Searches subject for the regex. Returns an object with `value`, `index`, and `groups` fields on match, or null if there is no match.
 func exec(subject: string) -> object | null {}
 
-// Represents a value that may be present (Some) or absent (None).
-enum Option<T> {
-    Some(T),
-    None
-}
-
-// Represents either a success (Ok) or a failure (Err).
-enum Result<T, E> {
-    Ok(T),
-    Err(E)
-}
+// Prelude enums (Option, Result, Error, Arch, OS, Endianness, EntryType) come
+// from src/stdlib/std/prelude.nari and are indexed by the LSP separately.

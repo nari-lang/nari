@@ -27,7 +27,7 @@ func die(message: string) -> void {
 }
 
 func isWindows() -> bool {
-    return platform.os == "windows";
+    return platform.os == OS::Windows;
 }
 
 func shellQuote(text: string) -> string {
@@ -2934,10 +2934,10 @@ func emitBindings(opts: any, aliases: object, enumAliasNames: string[], enums: a
             // single-library path: used when --libs is not passed.
             let libVar = sanitizeIdentifier(wrapperName) + "_lib"
             lines.push("func " + loaderName + "() {")
-            lines.push("    if (platform.os == \"windows\") {")
+            lines.push("    if (platform.os == OS::Windows) {")
             lines.push("        import lib from \"" + dylibBase + ".dll\"")
             lines.push("        return lib;")
-            lines.push("    } else if (platform.os == \"macos\") {")
+            lines.push("    } else if (platform.os == OS::MacOS) {")
             lines.push("        import lib from \"lib" + dylibBase + ".dylib\"")
             lines.push("        return lib;")
             lines.push("    } else {")
@@ -3248,7 +3248,7 @@ func main() -> void {
     let astPath = intermediatePrefix + ".ast.json"
 
     if (opts.abi == null) {
-        opts.abi = platform.os == "windows" ? "llp64" : "lp64"
+        opts.abi = platform.os == OS::Windows ? "llp64" : "lp64"
     }
     let rawHeader = fs.read_file(opts.input).await.unwrap();
     if (rawHeader == null || rawHeader == "") {

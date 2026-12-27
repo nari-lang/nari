@@ -79,7 +79,7 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
             sic.lazy_mask2 = sic.lazy_mask;
             sic.shape = oobj->shape;
             sic.slot = ic.slot;
-            sic.lazy_mask = ic.slot < 64 ? uint64_t{ 1 } << ic.slot : uint64_t{ 0 };
+            sic.lazy_mask = ic.slot < 64 ? uint64_t{1} << ic.slot : uint64_t{0};
         }
         return NARI_LIKELY(oobj->lazy_field_mask == 0) ? oobj->fields[ic.slot] : *oobj->materialize_lazy_field(ic.slot);
     }
@@ -97,7 +97,7 @@ Value VM::jit_lookup_object_property(ObjectObj *oobj, uint16_t name_idx) {
                     sic.lazy_mask2 = sic.lazy_mask;
                     sic.shape = oobj->shape;
                     sic.slot = sit;
-                    sic.lazy_mask = sit < 64 ? uint64_t{ 1 } << sit : uint64_t{ 0 };
+                    sic.lazy_mask = sit < 64 ? uint64_t{1} << sit : uint64_t{0};
                 }
             }
             return NARI_LIKELY(oobj->lazy_field_mask == 0) ? oobj->fields[sit] : *oobj->materialize_lazy_field(sit);

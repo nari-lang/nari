@@ -1,0 +1,130 @@
+import { JSON } from "std/serialization";
+import platform from "std/platform";
+
+func check(name: string, cond: any) -> void {
+    if (!cond) {
+        panic("enum scoping test failed: " + name);
+    }
+}
+
+enum A {
+    X,
+    Y(int)
+}
+
+enum B {
+    X,
+    Z
+}
+
+enum Shape {
+    Circle(number),
+    Rect { w: number, h: number }
+}
+
+// Same variant name in different enums stays distinct with qualified syntax.
+let ax: A = A::X;
+let bx: B = B::X;
+check("collision distinct", ax != bx);
+check("collision self", ax == A::X && bx == B::X);
+let matched = match ax {
+    A::X => "a-x",
+    B::X => "b-x",
+    _ => "other"
+};
+check("collision match A", matched == "a-x");
+matched = match bx {
+    A::X => "a-x",
+    B::X => "b-x",
+    _ => "other"
+};
+check("collision match B", matched == "b-x");
+
+// Payload and struct variants use the same scoped path.
+let y = A::Y(42);
+let y_val = match y {
+    A::Y(n) => n,
+    _ => -1
+};
+check("recursive payload", y_val == 42);
+
+let area = match Shape::Rect(3, 4) {
+    Shape::Circle(r) => r,
+    Shape::Rect { w, h } => w * h
+};
+check("struct variant pattern", area == 12);
+
+// Prelude Result/Option have scoped references too.
+let ok: Result<int, string> = Result::Ok(7);
+check("Result::Ok", ok.is_ok() && ok.unwrap() == 7);
+let none: Option<int> = Option::None;
+check("Option::None methods", none.is_none() && none.unwrap_or(9) == 9);
+let some = Option::Some(5);
+check("Option::Some", some.is_some() && some.unwrap() == 5);
+
+// Nested scoped patterns unwrap standard errors from Result.
+let parsed: Result<any, Error> = JSON.parse("{oops");
+let parse_message = match parsed {
+    Result::Ok(_) => "unexpected success",
+    Result::Err(Error::ParseError(msg)) => msg,
+    Result::Err(other) => other.message()
+};
+check("nested scoped error pattern", parse_message.length() > 0);
+let legacy_parsed: Result<any, Error> = JSON.parse("{oops");
+let legacy_message = match legacy_parsed {
+    Ok(_) => "unexpected success",
+    Err(ParseError(msg)) => msg,
+    Err(_) => "other"
+};
+check("unscoped unique patterns still work", legacy_message.length() > 0);
+let err = Error::ParseError("synthetic");
+check("Error::message", err.message() == "synthetic");
+
+// Platform enums provided by the prelude.
+check("scoped unit value", OS::Linux == OS::Linux);
+check("scoped unit optional call", OS::Windows == OS::Windows());
+check("scoped different variants", OS::Linux != OS::Windows);
+let os_name = match platform.os {
+    OS::Linux => "linux",
+    OS::MacOS => "macos",
+    OS::Windows => "windows",
+    OS::Android => "android",
+    OS::Emscripten => "emscripten",
+    OS::Unix => "unix",
+    OS::UnknownOS => "unknown"
+};
+check("platform OS match", os_name.length() > 0);
+check("platform Arch match", match platform.arch {
+    Arch::UnknownArch => true,
+    Arch::X86_64 => true,
+    Arch::X86 => true,
+    Arch::Arm64 => true,
+    Arch::Arm => true,
+    Arch::Ppc64 => true,
+    Arch::Ppc => true,
+    Arch::Mips64 => true,
+    Arch::Mips => true,
+    Arch::Riscv64 => true,
+    Arch::Riscv32 => true,
+    Arch::Riscv => true,
+    Arch::Loongarch64 => true,
+    Arch::Loongarch32 => true,
+    Arch::Loongarch => true,
+    Arch::Xtensa => true,
+    Arch::S390x => true,
+    Arch::S390 => true,
+    Arch::Sparc64 => true,
+    Arch::Sparc => true,
+    Arch::Superh => true,
+    Arch::Avr => true,
+    Arch::M68k => true,
+    Arch::PaRisc => true,
+    Arch::Wasm32 => true,
+    Arch::Wasm64 => true
+});
+check("platform Endianness match", platform.endianness == Endianness::LittleEndian || platform.endianness == Endianness::BigEndian);
+
+let rendered = `os={OS::Linux}`;
+check("scoped enum interpolation", rendered == "os=Linux");
+
+print("test_enum_scoping: PASS");

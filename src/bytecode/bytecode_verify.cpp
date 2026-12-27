@@ -646,8 +646,15 @@ bool BytecodeVerifier::verify_function(const Chunk &chunk, const FunctionMeta &f
 }
 
 bool BytecodeVerifier::add_successor(
-    const std::string &where, const std::vector<InsnInfo> &insns, const PcIndex &pc_to_index, size_t code_size, std::queue<size_t> &work,
-    std::vector<int> &height_at, size_t target_pc, int out_height, size_t from_pc
+    const std::string &where,
+    const std::vector<InsnInfo> &insns,
+    const PcIndex &pc_to_index,
+    size_t code_size,
+    std::queue<size_t> &work,
+    std::vector<int> &height_at,
+    size_t target_pc,
+    int out_height,
+    size_t from_pc
 ) {
     if (target_pc == code_size) {
         return true;

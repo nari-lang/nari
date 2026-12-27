@@ -3,6 +3,13 @@
 namespace nari {
 namespace type_checker_detail {
 
+void TypeCheckerImpl::record_decl_type(const Stmt *stmt, const std::string &name, const TypeAnnotation *type) {
+    if (!this->info || !stmt || name.empty() || !type) {
+        return;
+    }
+    this->info->declarations[stmt][name] = type->to_string();
+}
+
 // True when a raw (unresolved) type names a declared class/struct/enum or
 // a union containing one - i.e. its fields/elements come from a written
 // declaration rather than being inferred from an object/array literal.
@@ -554,6 +561,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                     } else {
                         elem_ty = TypeAnnotation::make_named("any");
                     }
+                    record_decl_type(vd, vd->array_names[i], elem_ty.get());
                     bind_var(vd->array_names[i], std::move(elem_ty));
                 }
                 return;
@@ -571,6 +579,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                             }
                         }
                     }
+                    record_decl_type(vd, var_name, fty.get());
                     bind_var(var_name, std::move(fty));
                 }
                 return;
@@ -585,6 +594,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                     report_node("uninitialized variable '" + vd->name + "' requires a type annotation (e.g. 'let " + vd->name + ": int')", vd);
                     bind_var(vd->name, TypeAnnotation::make_named("any"));
                 } else {
+                    record_decl_type(vd, vd->name, vd->type.get());
                     bind_var(vd->name, vd->type->clone(), true);
                 }
                 return;
@@ -598,10 +608,10 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
             if (vd->type) {
                 if (!is_assignable(init_ty.get(), vd->type.get())) {
                     report_node(
-                        "cannot assign value of type '" + init_ty->to_string() + "' to variable '" + vd->name + "' of type '" + vd->type->to_string() + "'",
-                        vd
+                        "cannot assign value of type '" + init_ty->to_string() + "' to variable '" + vd->name + "' of type '" + vd->type->to_string() + "'", vd
                     );
                 }
+                record_decl_type(vd, vd->name, vd->type.get());
                 bind_var(vd->name, vd->type->clone(), true);
             } else {
                 // Widen empty array literal `[]` (never[]) to any[] and empty `{}` to object when inferred without annotation
@@ -613,6 +623,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                     // `let x = null` without annotation is almost always reassigned later; keep as any unless annotated
                     init_ty = TypeAnnotation::make_named("any");
                 }
+                record_decl_type(vd, vd->name, init_ty.get());
                 bind_var(vd->name, std::move(init_ty));
             }
             return;
@@ -628,8 +639,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                 binding->type = widened_type(binding->type.get(), val_ty.get());
             } else if (target_ty && !is_assignable(val_ty.get(), target_ty)) {
                 report_node(
-                    "cannot assign value of type '" + val_ty->to_string() + "' to variable '" + as->target + "' of type '" + target_ty->to_string() + "'",
-                    as
+                    "cannot assign value of type '" + val_ty->to_string() + "' to variable '" + as->target + "' of type '" + target_ty->to_string() + "'", as
                 );
             }
             if (binding && binding->explicit_type && binding->type) {
@@ -857,6 +867,8 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                 if (!v_ty) {
                     v_ty = TypeAnnotation::make_named("any");
                 }
+                record_decl_type(fe, fe->var, k_ty.get());
+                record_decl_type(fe, fe->val_var, v_ty.get());
                 bind_var(fe->var, std::move(k_ty));
                 bind_var(fe->val_var, std::move(v_ty));
             } else {
@@ -868,6 +880,7 @@ void TypeCheckerImpl::check_stmt(const Stmt *stmt) {
                         elem_ty = TypeAnnotation::make_named("any");
                     }
                 }
+                record_decl_type(fe, fe->var, elem_ty.get());
                 bind_var(fe->var, std::move(elem_ty));
             }
             if (fe->body) {
