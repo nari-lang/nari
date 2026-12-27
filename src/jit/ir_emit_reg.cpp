@@ -17,6 +17,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "ir_emit.h"
 
@@ -191,7 +192,6 @@ static inline arch::Gp emit_make_object_shaped_call(arch::Compiler &c, const Obj
     inv->set_ret(0, g);
     return g;
 }
-
 // Register-tier fast path: every op keeps its value in a vreg across the whole
 // function. Moved verbatim from AsmJITMethodCompiler::ir_compile (asmjit_jit.cpp).
 RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
@@ -207,7 +207,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
     auto &vm_reg = ctx.vm_reg;
     auto &vm_arg_scratch = ctx.vm_arg_scratch;
     auto &shutdown_requested = ctx.shutdown_requested;
-    if (irFuncs.num_params <= 4 || spec) {
+    if ((irFuncs.num_params <= 4 || spec) && getenv("NARI_DISABLE_REG_JIT") == nullptr) {
         bool elig = true;
         // Register tier for array-bearing functions
         auto raw_rep = [](ir::Ty t) { return t == ir::Ty::Unknown || t == ir::Ty::Heap || t == ir::Ty::Number; };
@@ -617,7 +617,6 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                 bool sr_has_load_prop = false;
                 bool sr_has_make_obj = false;
                 std::unordered_map<ir::ValueId, const ObjectShape *> sr_shapes;
-
                 if (sr_elig) {
                     for (uint32_t s = 0; s < irFuncs.num_slots && s < slot_types.size(); s++) {
                         if (slot_types[s] == ir::Ty::Float) {
@@ -679,7 +678,11 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             case ir::Op::ICmpGe:
                                 break;
                             case ir::Op::LoadConst:
-                                if (in.imm_u32 >= fn_meta.constants.size() || fn_meta.constants[in.imm_u32].type != nari::bytecode::Constant::Type::STRING) {
+                                // String constants hold compiler-process pointers. AOT
+                                // only uses them as MakeObject keys and replaces them
+                                // with runtime shape lookups.
+                                if (in.imm_u32 >= fn_meta.constants.size() ||
+                                    fn_meta.constants[in.imm_u32].type != nari::bytecode::Constant::Type::STRING) {
                                     sr_elig = false;
                                 }
                                 break;
@@ -718,8 +721,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     sr_elig = false;
                                     break;
                                 }
-                                if (sr_global_idx >= compile_vm_->global_cache_valid.size() || !compile_vm_->global_cache_valid[sr_global_idx] ||
-                                    sr_global_idx >= compile_vm_->global_cache.size()) {
+                                if (!compile_vm_ || sr_global_idx >= compile_vm_->global_cache_valid.size() ||
+                                    !compile_vm_->global_cache_valid[sr_global_idx] || sr_global_idx >= compile_vm_->global_cache.size()) {
                                     sr_elig = false;
                                     break;
                                 }
@@ -731,10 +734,10 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 const ObjectShape *sh = resolve_fixed_object_shape(chunk, chunk_idx, irFuncs, in);
                                 if (!sh) {
                                     sr_elig = false;
-                                } else {
-                                    sr_shapes[vid] = sh;
-                                    sr_has_make_obj = true;
+                                    break;
                                 }
+                                sr_shapes[vid] = sh;
+                                sr_has_make_obj = true;
                                 break;
                             }
                             default:
@@ -747,7 +750,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                     }
                 }
                 if (sr_elig && sr_call_count > 0 && sr_global_idx != UINT32_MAX && sr_expected_closure != 0) {
-                    CodeHolder sr_code;
+                    auto sr_code_owned = std::make_unique<CodeHolder>();
+                    CodeHolder &sr_code = *sr_code_owned;
                     sr_code.init(this->rt.environment(), this->rt.cpu_features());
                     arch::Compiler scc(&sr_code);
                     FuncNode *sfn = scc.add_func(FuncSignature::build<uint64_t, void *, uint64_t, uint64_t, uint32_t>());
@@ -896,10 +900,11 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     sst.push_back(SRE{SRE::NoneVal, {}, 0});
                                     break;
                                 case ir::Op::LoadConst: {
-                                    const uint64_t raw = chunk.get_const_string(fn_meta.constants[in.imm_u32].string_idx).raw_bits();
                                     // Keep string constants lazy (0 registers) so MakeObject key literals
                                     // never occupy callee-saved registers across recursive calls.
-                                    sst.push_back(SRE{SRE::StrConst, {}, static_cast<int64_t>(raw), false, UINT32_MAX});
+                                    // AOT discards these after using them as MakeObject keys.
+                                    const uint64_t raw = chunk.get_const_string(fn_meta.constants[in.imm_u32].string_idx).raw_bits();
+                                    sst.push_back(SRE{ SRE::StrConst, {}, static_cast<int64_t>(raw), false, UINT32_MAX });
                                     break;
                                 }
                                 case ir::Op::LoadSlot: {
@@ -1033,7 +1038,6 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                         kv[nv - 1 - k] = sst.back();
                                         sst.pop_back();
                                     }
-                                    const ObjectShape *sh = sr_shapes[vid];
                                     arch::Gp vregs[4];
                                     for (uint32_t k = 0; k < 4; k++) {
                                         if (k < sz) {
@@ -1043,7 +1047,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                             scc.mov(vregs[k], Imm(0));
                                         }
                                     }
-                                    arch::Gp g = emit_make_object_shaped_call(scc, sh, sz, vregs, "sr_m");
+                                    arch::Gp g;
+                                    g = emit_make_object_shaped_call(scc, sr_shapes[vid], sz, vregs, "sr_m");
                                     sst.push_back(SRE{SRE::BoxedReg, g, 0});
                                     break;
                                 }
@@ -1206,7 +1211,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                         scc.end_func();
                         if (scc.finalize() == kErrorOk) {
                             SelfRecFn sr_fn = nullptr;
-                            if (this->rt.add(&sr_fn, &sr_code) == kErrorOk && sr_fn != nullptr) {
+                            bool sr_ready = this->rt.add(&sr_fn, &sr_code) == kErrorOk && sr_fn != nullptr;
+                            if (sr_ready) {
                                 // Top-level wrapper: validate global callee & depth headroom, invoke sr_fn.
                                 Label sr_fallback = cc.new_label();
                                 const uint32_t kMaxSelfDepth = sr_has_make_obj ? 20u : 256u;
@@ -1237,7 +1243,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 arch::Gp w_res = cc.new_gp64("sr_wres");
                                 InvokeNode *winv = nullptr;
                                 cc.invoke(
-                                    Out(winv), Imm(reinterpret_cast<uint64_t>(sr_fn)), FuncSignature::build<uint64_t, void *, uint64_t, uint64_t, uint32_t>()
+                                    Out(winv), Imm(reinterpret_cast<uint64_t>(sr_fn)),
+                                    FuncSignature::build<uint64_t, void *, uint64_t, uint64_t, uint32_t>()
                                 );
                                 winv->set_arg(0, vm_reg);
                                 winv->set_arg(1, slot_reg[0]);
@@ -1265,7 +1272,9 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     arch::cmp_mem8_imm(cc, arch::ptr8(tp, 0), Imm(0));
                                     arch::jcc(cc, arch::CC::kEQ, sp_skip);
                                     InvokeNode *spinv = nullptr;
-                                    cc.invoke(Out(spinv), Imm(reinterpret_cast<uint64_t>(jit_safepoint_keep)), FuncSignature::build<void, void *>());
+                                    arch::invoke_imm(
+                                        cc, &spinv, reinterpret_cast<uint64_t>(jit_safepoint_keep), FuncSignature::build<void, void *>()
+                                    );
                                     spinv->set_arg(0, vm_reg);
                                     cc.bind(sp_skip);
                                 }
@@ -2077,8 +2086,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                 emit_load_array_hdr(cc, rptr, hdr_base[slot], hdr_size[slot]);
             };
             auto emit_length_check_str_and_slow =
-                [&](Label check_str, Label slow, Label done, arch::Gp dst, arch::Gp ptr, RE &rrecv, ir::Ty rty, uint32_t fused_hoist_slot, const char *itag_name
-                ) {
+                [&](Label check_str, Label slow, Label done, arch::Gp dst, arch::Gp ptr, RE &rrecv, ir::Ty rty, uint32_t fused_hoist_slot, const char *itag_name) {
                     cc.bind(check_str);
                     arch::cmp_mem8_imm(cc, arch::ptr8(ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))), Imm(static_cast<int>(tag._string)));
                     arch::jcc(cc, arch::CC::kNE, slow);
@@ -2241,28 +2249,29 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                         arch::mov_reg(cc, phi_it->second, reg_of(st[base + i]));
                     }
                 };
-                auto emit_class_prop_ic_lookup = [&](uint32_t name_idx, arch::Gp lay, arch::Gp cic, bool check_priv, Label slow, arch::Gp out_slot) {
-                    const int64_t ic_off = static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC));
-                    Label hit0 = cc.new_label();
-                    Label done_slot = cc.new_label();
-                    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout0))));
-                    arch::jcc(cc, arch::CC::kEQ, hit0);
-                    arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout1))));
-                    arch::jcc(cc, arch::CC::kNE, slow);
-                    if (check_priv) {
-                        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv1))), Imm(0));
+                auto emit_class_prop_ic_lookup =
+                    [&](uint32_t name_idx, arch::Gp lay, arch::Gp cic, bool check_priv, Label slow, arch::Gp out_slot) {
+                        const int64_t ic_off = static_cast<int64_t>(name_idx) * static_cast<int64_t>(sizeof(VM::ClassPropIC));
+                        Label hit0 = cc.new_label();
+                        Label done_slot = cc.new_label();
+                        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout0))));
+                        arch::jcc(cc, arch::CC::kEQ, hit0);
+                        arch::cmp_mem(cc, lay, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, layout1))));
                         arch::jcc(cc, arch::CC::kNE, slow);
-                    }
-                    arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot1))));
-                    arch::jmp(cc, done_slot);
-                    cc.bind(hit0);
-                    if (check_priv) {
-                        arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv0))), Imm(0));
-                        arch::jcc(cc, arch::CC::kNE, slow);
-                    }
-                    arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot0))));
-                    cc.bind(done_slot);
-                };
+                        if (check_priv) {
+                            arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv1))), Imm(0));
+                            arch::jcc(cc, arch::CC::kNE, slow);
+                        }
+                        arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot1))));
+                        arch::jmp(cc, done_slot);
+                        cc.bind(hit0);
+                        if (check_priv) {
+                            arch::cmp_mem8_imm(cc, arch::ptr8(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, priv0))), Imm(0));
+                            arch::jcc(cc, arch::CC::kNE, slow);
+                        }
+                        arch::load32_zx_mem(cc, out_slot, arch::ptr(cic, static_cast<int>(ic_off + NARI_JIT_OFF(VM::ClassPropIC, slot0))));
+                        cc.bind(done_slot);
+                    };
                 bool this_checked_in_block = false;
                 std::unordered_map<uint32_t, arch::Gp> this_slot_cache;
                 std::unordered_set<uint32_t> hoisted_in_block;
@@ -2462,7 +2471,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 // mod-by-zero must raise the proper runtime
                                 // error; -1 kept off the idiv path to match
                                 // the general tier.
-                                RE r = escape_ex(reinterpret_cast<const void *>(jit_mod), 0, 0, 0, {&ra, &rb}, 2, true, ir::Ty::Int48);
+                                RE r = escape_ex(reinterpret_cast<const void *>(jit_mod_op), 0, 0, 0, {&ra, &rb}, 2, true, ir::Ty::Int48);
                                 arch::mov_reg(cc, res, r.reg);
                                 cc.bind(done);
                             }
@@ -2789,8 +2798,9 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                         cc.mov(cap_r, Imm(static_cast<int64_t>(cap)));
                                         arch::Gp g = cc.new_gp64("r_ma_res");
                                         InvokeNode *inv = nullptr;
-                                        cc.invoke(
-                                            Out(inv), Imm(reinterpret_cast<uint64_t>(jit_make_array_reserved_raw)), FuncSignature::build<uint64_t, uint32_t>()
+                                        arch::invoke_imm(
+                                            cc, &inv, reinterpret_cast<uint64_t>(jit_make_array_reserved_raw),
+                                            FuncSignature::build<uint64_t, uint32_t>()
                                         );
                                         inv->set_arg(0, cap_r);
                                         inv->set_ret(0, g);
@@ -2871,8 +2881,11 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             const int kind = direct_typeof ? 4 : 3;
                             const DirectCallee dc = (kind == 3) ? resolve_direct_callee(ctx, in, argc) : DirectCallee{};
                             const ir::Ty rty = esc_result_ty(in.type);
-                            if (dc.ok && !dc.captures_raw && argc >= 1 && argc <= 2 && raw_rep(args[0].ty) && (raw_rep(rty) || rty == ir::Ty::Int48) &&
-                                can_inline_leaf_fn(chunk, dc.fidx, argc, this->global_const_ints)) {
+                            // Inline tiny leaf functions. JIT guards the observed
+                            // function object. AOT guards jit_func_idx because
+                            // function objects are created at runtime.
+                            if (dc.ok && !dc.captures_raw && argc >= 1 && argc <= 2 && raw_rep(args[0].ty) &&
+                                (raw_rep(rty) || rty == ir::Ty::Int48) && can_inline_leaf_fn(chunk, dc.fidx, argc, this->global_const_ints)) {
                                 bool arg_types_ok = true;
                                 for (uint32_t k = 1; k <= argc; k++) {
                                     if (args[k].ty != ir::Ty::Int48 && !raw_rep(args[k].ty)) {
@@ -2899,12 +2912,24 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     }
                                     (void)emit_leaf_fn_body(cc, chunk, dc.fidx, this->global_const_ints, pregs, argc, slow, res, rty != ir::Ty::Int48);
                                     if (st.empty()) {
-                                        inline_call_stubs.push_back({slow, done, res, argc, static_cast<uint32_t>(in.imm_int), std::move(args), in.type, dc});
+                                        inline_call_stubs.push_back(
+                                            {slow, done, res, argc, static_cast<uint32_t>(in.imm_int), std::move(args), in.type, dc}
+                                        );
                                         cc.bind(done);
                                     } else {
                                         arch::jmp(cc, done);
                                         cc.bind(slow);
-                                        RE r = escape_ex(nullptr, kind, argc, static_cast<uint32_t>(in.imm_int), aptrs, argc + 1, true, in.type, &dc);
+                                        RE r = escape_ex(
+                                            nullptr,
+                                            kind,
+                                            argc,
+                                            static_cast<uint32_t>(in.imm_int),
+                                            aptrs,
+                                            argc + 1,
+                                            true,
+                                            in.type,
+                                            &dc
+                                        );
                                         arch::mov_reg(cc, res, r.reg);
                                         cc.bind(done);
                                     }
@@ -2912,7 +2937,17 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                     break;
                                 }
                             }
-                            RE r = escape_ex(nullptr, kind, argc, static_cast<uint32_t>(in.imm_int), aptrs, argc + 1, true, in.type, dc.ok ? &dc : nullptr);
+                            RE r = escape_ex(
+                                nullptr,
+                                kind,
+                                argc,
+                                static_cast<uint32_t>(in.imm_int),
+                                aptrs,
+                                argc + 1,
+                                true,
+                                in.type,
+                                dc.ok ? &dc : nullptr
+                            );
                             st.push_back(r);
                             break;
                         }
@@ -3510,10 +3545,11 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             const uint32_t const_idx = in.imm_u32;
                             const auto &fmeta = chunk.functions[chunk_idx];
                             const ir::Ty rty = esc_result_ty(in.type);
-                            if (const_idx < fmeta.constants.size() && fmeta.constants[const_idx].type == nari::bytecode::Constant::Type::STRING &&
-                                raw_rep(rty)) {
-                                const uint64_t raw = chunk.get_const_string(fmeta.constants[const_idx].string_idx).raw_bits();
+                            if (const_idx < fmeta.constants.size() &&
+                                fmeta.constants[const_idx].type == nari::bytecode::Constant::Type::STRING && raw_rep(rty)) {
+                                const uint32_t sidx = fmeta.constants[const_idx].string_idx;
                                 arch::Gp g = cc.new_gp64("r_sconst");
+                                const uint64_t raw = chunk.get_const_string(sidx).raw_bits();
                                 cc.mov(g, Imm(static_cast<int64_t>(raw)));
                                 st.push_back({g, rty});
                             } else {
@@ -3582,14 +3618,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             }
                             const uint8_t *site = chunk.functions[chunk_idx].code.data() + in.bytecode_pc + 1;
                             RE r = escape_ex(
-                                reinterpret_cast<const void *>(jit_make_object_site),
-                                5,
-                                size,
-                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site)),
-                                kvptrs,
-                                nvals,
-                                true,
-                                rty
+                                reinterpret_cast<const void *>(jit_make_object_site), 5, size,
+                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site)), kvptrs, nvals, true, rty
                             );
                             st.push_back(r);
                             break;
@@ -3597,14 +3627,8 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                         case ir::Op::MakeClosure: {
                             const uint8_t *site = chunk.functions[chunk_idx].code.data() + in.bytecode_pc;
                             RE r = escape_ex(
-                                reinterpret_cast<const void *>(jit_make_closure),
-                                6,
-                                0,
-                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site)),
-                                {},
-                                0,
-                                true,
-                                in.type
+                                reinterpret_cast<const void *>(jit_make_closure), 6, 0, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(site)),
+                                {}, 0, true, in.type
                             );
                             st.push_back(r);
                             break;
@@ -3708,7 +3732,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             // Speculative both-int inline path
                             if (!re_raw(ra) || !re_raw(rb)) {
                                 const bool is_add = in.op == ir::Op::DynAdd || in.op == ir::Op::IAdd;
-                                const void *helper = is_add ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub);
+                                const void *helper = is_add ? reinterpret_cast<const void *>(jit_add_op) : reinterpret_cast<const void *>(jit_sub_op);
                                 const ir::Ty rty = esc_result_ty(in.type);
                                 // Bool operands have add semantics only the
                                 // helper knows; don't speculate.
@@ -3798,7 +3822,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 break;
                             }
                             const bool is_add_op = in.op == ir::Op::DynAdd || in.op == ir::Op::IAdd;
-                            const void *helper = is_add_op ? reinterpret_cast<const void *>(jit_add) : reinterpret_cast<const void *>(jit_sub);
+                            const void *helper = is_add_op ? reinterpret_cast<const void *>(jit_add_op) : reinterpret_cast<const void *>(jit_sub_op);
                             const ir::Ty rty = esc_result_ty(in.type);
                             if (ra.ty != ir::Ty::Int48 || rb.ty != ir::Ty::Int48) {
                                 st.push_back(escape_ex(helper, 0, 0, 0, {&ra, &rb}, 2, true, rty));
@@ -3993,9 +4017,9 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             RE ra = st.back();
                             st.pop_back();
                             const bool multiply = in.op == ir::Op::DynMul || in.op == ir::Op::IMul;
-                            const void *helper = multiply                  ? reinterpret_cast<const void *>(jit_mul)
-                                                 : in.op == ir::Op::DynDiv ? reinterpret_cast<const void *>(jit_div)
-                                                                           : reinterpret_cast<const void *>(jit_mod);
+                            const void *helper = multiply                  ? reinterpret_cast<const void *>(jit_mul_op)
+                                                 : in.op == ir::Op::DynDiv ? reinterpret_cast<const void *>(jit_div_op)
+                                                                           : reinterpret_cast<const void *>(jit_mod_op);
                             const ir::Ty rty = esc_result_ty(in.type);
                             // Mixed Float / Int48 mul or non-zero-const div: convert Int48 to double in XMM.
                             if (in.type == ir::Ty::Float &&
@@ -4052,8 +4076,9 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                                 st.push_back(escape_ex(helper, 0, 0, 0, {&ra, &rb}, 2, true, rty));
                                 break;
                             }
-                            Label slow = cc.new_label();
-                            Label done = cc.new_label();
+                            const bool const_mod_no_slow = !multiply && rb.is_const && rb.cval > 0 && ra.ty == ir::Ty::Int48;
+                            Label slow = const_mod_no_slow ? Label() : cc.new_label();
+                            Label done = const_mod_no_slow ? Label() : cc.new_label();
                             auto int_side = [&](RE &e) {
                                 if (e.ty == ir::Ty::Int48) {
                                     return reg_of(e);
@@ -4079,6 +4104,10 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
                             if (rty != ir::Ty::Int48) {
                                 arch::Gp tmp = cc.new_gp64("r_mulmod_box");
                                 arch::nanbox_encode_int(cc, result, tmp);
+                            }
+                            if (const_mod_no_slow) {
+                                st.push_back({ result, rty });
+                                break;
                             }
                             arch::jmp(cc, done);
                             cc.bind(slow);
@@ -4611,9 +4640,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
             // Cold slow-path stubs for CallMethod("length") (emitted out-of-line).
             for (auto &stub : length_stubs) {
                 st.clear();
-                emit_length_check_str_and_slow(
-                    stub.check_str, stub.slow, stub.done, stub.dst, stub.ptr, stub.rrecv, stub.rty, stub.fused_hoist_slot, "r_slen_it_ol"
-                );
+                emit_length_check_str_and_slow(stub.check_str, stub.slow, stub.done, stub.dst, stub.ptr, stub.rrecv, stub.rty, stub.fused_hoist_slot, "r_slen_it_ol");
             }
             // Out-of-line shutdown poll trampolines for single-backedge Branches.
             for (auto &ps : backedge_poll_stubs) {
@@ -4623,7 +4650,7 @@ RegTierResult AsmJITMethodCompiler::compile_reg_tier(IrEmitContext &ctx) {
             }
             // guard-failure trampoline. Reached only from the entry tag checks,
             // before any state was modified. This avoids running the whole call.
-            if (spec_fail_used) {
+            if (spec_fail_used && spec_fallback != nullptr) {
                 cc.bind(spec_fail);
                 InvokeNode *fb_inv;
                 (void)vm_arg0(ctx);
@@ -4669,7 +4696,11 @@ can_inline_leaf_fn(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, uint3
         return false;
     }
     ir::Func irFuncs;
-    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.num_params != argc || irFuncs.num_slots != argc || irFuncs.blocks.size() != 1) {
+    if (!ir::build(chunk, chunk_idx, irFuncs)) {
+        return false;
+    }
+    ir::remove_unreachable_blocks(irFuncs);
+    if (irFuncs.num_params != argc || irFuncs.num_slots != argc || irFuncs.blocks.size() != 1) {
         return false;
     }
     const ir::Block &b = irFuncs.blocks[0];
@@ -4721,7 +4752,11 @@ static bool emit_leaf_fn_body(
     bool box_result
 ) {
     ir::Func irFuncs;
-    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.blocks.size() != 1) {
+    if (!ir::build(chunk, chunk_idx, irFuncs)) {
+        return false;
+    }
+    ir::remove_unreachable_blocks(irFuncs);
+    if (irFuncs.blocks.size() != 1) {
         return false;
     }
     const ir::Block &b = irFuncs.blocks[0];
@@ -4857,7 +4892,11 @@ static bool validate_leaf_method(
     if (!layout || chunk_idx >= chunk.functions.size()) {
         return false;
     }
-    if (!ir::build(chunk, chunk_idx, irFuncs) || irFuncs.num_params != 0 || irFuncs.num_slots != 0 || irFuncs.blocks.size() != 1) {
+    if (!ir::build(chunk, chunk_idx, irFuncs)) {
+        return false;
+    }
+    ir::remove_unreachable_blocks(irFuncs);
+    if (irFuncs.num_params != 0 || irFuncs.num_slots != 0 || irFuncs.blocks.size() != 1) {
         return false;
     }
     const ir::Block &b = irFuncs.blocks[0];

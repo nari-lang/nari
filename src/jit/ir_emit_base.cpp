@@ -30,7 +30,10 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
     auto &chunk = ctx.chunk;
     auto &irFuncs = ctx.irFuncs;
     DirectCallee d;
-    if (in.operands.empty() || argc > 4 || !compile_vm_) {
+    if (in.operands.empty() || argc > 4) {
+        return d;
+    }
+    if (!compile_vm_) {
         return d;
     }
     const ir::Inst &callee_in = irFuncs.inst(in.operands[0]);
@@ -80,7 +83,7 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
         return d;
     }
     d.ok = true;
-    d.expected_raw = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fd.jit_meta));
+    d.expected_raw = cv.raw_bits();
     d.fidx = static_cast<uint32_t>(fd.jit_func_idx);
     d.locals = fd.jit_locals_count;
     d.meta = static_cast<const void *>(fd.jit_meta);
@@ -205,10 +208,10 @@ void AsmJITMethodCompiler::emit_call_typeof(IrEmitContext &ctx) {
 void AsmJITMethodCompiler::poll_shutdown(IrEmitContext &ctx) {
     auto &cc = ctx.cc;
     auto &shutdown_requested = ctx.shutdown_requested;
-    arch::Gp flag_addr = cc.new_gp64("shutdown_addr");
     arch::Gp requested = cc.new_gp64("shutdown_requested");
+    arch::Gp flag_addr = cc.new_gp64("shutdown_addr");
     cc.mov(flag_addr, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&Runtime::g_shutdown_requested))));
-    arch::load8_zx(cc, requested, arch::ptr8(flag_addr));
+    arch::load8_zx(cc, requested, arch::ptr8(flag_addr, 0));
     arch::test_zero(cc, requested);
     arch::jcc(cc, arch::CC::kNE, shutdown_requested);
 }

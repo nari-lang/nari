@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace nari {
 namespace jit {
@@ -99,6 +100,7 @@ class AsmJITMethodCompiler : public MethodJITBase {
 
     // Per-chunk string-pool index of the "length" method name
     uint32_t length_method_name_idx_ = UINT32_MAX;
+    uint32_t char_code_at_method_name_idx_ = UINT32_MAX;
 
     // Per-chunk string-pool index of the "to_string" builtin name
     uint32_t tostring_fuse_name_idx_ = UINT32_MAX;
@@ -118,7 +120,12 @@ class AsmJITMethodCompiler : public MethodJITBase {
     //
     // when `spec_fallback` is non-null, compile in SPECULATIVE mode:
     // seed all parameter slots as Int48 in type inference and attempt ONLY the register tier
-    CompiledFunc ir_compile(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, CompiledFunc spec_fallback = nullptr, bool *spec_candidate = nullptr);
+    CompiledFunc ir_compile(
+        const nari::bytecode::Chunk &chunk,
+        uint32_t chunk_idx,
+        CompiledFunc spec_fallback = nullptr,
+        bool *spec_candidate = nullptr
+    );
 
   private:
     // ir_compile lowering helpers (defined in src/jit/ir_emit_*.cpp).
