@@ -1,11 +1,11 @@
 import { assert } from "../lib/assert.nari";
 
-func truthy(value) {
+func truthy(value: any[] | object | int[]) -> bool {
     if (value) return true;
     return false;
 }
 
-func falsy(value) {
+func falsy(value: any[] | int[]) -> bool {
     if (value) return false;
     return true;
 }

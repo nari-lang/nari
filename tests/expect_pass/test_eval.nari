@@ -13,15 +13,15 @@ assert(eval("let x = 40; return x + 2") == 42, "statement form");
 assert(eval("let x = 1") == null, "no return yields null");
 
 // eval'd code can call user-defined functions
-func add(a, b) { return a + b; }
+func add(a: any, b: any) -> any { return a + b; }
 assert(eval("add(20, 22)") == 42, "call program function");
 
 // eval'd code can define and call its own functions
-assert(eval("func helper(x) { return x * 2; } return helper(21)") == 42, "define + call own function");
+assert(eval("func helper(x: int) -> int { return x * 2; } return helper(21)") == 42, "define + call own function");
 
 // functions defined by one eval are visible to later evals
 // do note that this doesn't work the other way around (yet)
-eval("func eval_defined() { return 42; }");
+eval("func eval_defined() -> int { return 42; }");
 assert(eval("eval_defined()") == 42, "eval-defined function visible to later eval");
 
 // eval'd code can read globals

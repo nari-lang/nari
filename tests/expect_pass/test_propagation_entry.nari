@@ -11,7 +11,7 @@ let value = JSON.parse("{\"a\": 1}")?;
 assert(value.a == 1, "top-level ? unwraps Ok");
 assert(value ? true : false, "execution continues after top-level ?");
 
-func start() {
+func start() -> Result<any, any> {
     let inner = JSON.parse("[1, 2]")?;
     assert(inner.length() == 2, "start() ? unwraps Ok");
     return Ok(inner);

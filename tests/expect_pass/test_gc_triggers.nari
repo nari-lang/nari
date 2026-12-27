@@ -422,14 +422,14 @@ print("");
 print("[Test 19] Class instance mutual cycle");
 
 class NodeA {
-    public friend: object;
+    public friend: any;
     public init() {
         this.friend = null;
     }
 }
 
 class NodeB {
-    public friend: object;
+    public friend: any;
     public init() {
         this.friend = null;
     }
@@ -454,7 +454,7 @@ print("");
 
 // Test 20: Class instance <-> plain object cycle: A class instance points to a plain object, which points back.
 class Holder {
-    public ref: object;
+    public ref: any;
     public init() {
         this.ref = null;
     }
@@ -477,7 +477,7 @@ print("");
 
 // Test 21: Class instance self-reference: instance stores itself in a field.
 class SelfRef {
-    public me: object;
+    public me: any;
     public init() {
         this.me = null;
     }
@@ -498,7 +498,7 @@ print("");
 
 // Test 22: Ring of class instances: Chain of 5 class instances forming a cycle.
 class RingNode {
-    public next: object;
+    public next: any;
     public init() {
         this.next = null;
     }
@@ -531,7 +531,7 @@ print("");
 // Test 23: Class instance with array field forming cycle: Class has an array field that contains a ref back to the instance.
 
 class ArrayHolder {
-    public items: object;
+    public items: any;
     public init() {
         this.items = [];
     }
@@ -554,7 +554,7 @@ print("");
 // Test 24: Reachable class instance keeps cycle alive: One node in a 2-instance cycle is still held -> GC must NOT collect.
 
 class Alive {
-    public partner: object;
+    public partner: any;
     public init() {
         this.partner = null;
     }

@@ -1,8 +1,7 @@
-"use strict";
 func typed(result: Result<int, string>) -> Result<int, string> {
     return Ok(result? + 1);
 }
-func captures_return_type(_result) -> int {
+func captures_return_type(_result: Result<any, any>) -> int {
     let closure = func(value) { return Ok(value? + 1); };
     let result = closure(_result);
     if (result.is_err()) { return 42; }

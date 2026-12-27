@@ -1,4 +1,4 @@
-func spin() {
+func spin() -> void {
     let outer = 0;
     while (true) {
         let inner = 0;
@@ -9,6 +9,6 @@ func spin() {
     }
 }
 
-func start() {
+func start() -> void {
     spin();
 }

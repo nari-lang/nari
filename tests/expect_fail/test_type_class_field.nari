@@ -1,0 +1,4 @@
+class Widget {
+    public size = 1;
+}
+print(new Widget().size);

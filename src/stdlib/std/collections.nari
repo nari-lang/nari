@@ -45,7 +45,7 @@ class Map<K, V> {
         return Some(value);
     }
 
-    clear() {
+    clear() -> void {
         this.store = {};
         this.order = [];
     }
@@ -76,8 +76,7 @@ class Map<K, V> {
         return out;
     }
 
-    // FIXME: no proper type for tuples, fix at some point
-    entries() -> Array<any> {
+    entries() -> Array<[K, V]> {
         let out = [];
         for (key in this.order) {
             out.push([key, this.store[key]]);
@@ -85,7 +84,7 @@ class Map<K, V> {
         return out;
     } 
     
-    for_each(fn) {
+    for_each(fn: (value: V, key: K) => void) -> void {
         let entries = this.entries();
         for (entry in entries) {
             fn(entry[1], entry[0]);
@@ -96,7 +95,7 @@ class Map<K, V> {
 class Set<T> {
     private map: Map<T, bool> = new Map();
 
-    init(items: Array<T> = null) {
+    init(items: Array<T>? = null) {
         if (items == null) { 
             return; 
         }
@@ -105,7 +104,7 @@ class Set<T> {
         }
     }
 
-    add(val: T) {
+    add(val: T) -> void {
         this.map.set(val, true);
     }
     
@@ -119,7 +118,7 @@ class Set<T> {
         }
     }
     
-    clear() {
+    clear() -> void {
         this.map.clear();
     }
     
@@ -135,7 +134,7 @@ class Set<T> {
         return this.map.keys();
     }
     
-    for_each(fn) {
+    for_each(fn: (value: T) => void) -> void {
         let keys = this.map.keys();
         for (key in keys) {
             fn(key); 

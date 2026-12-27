@@ -30,7 +30,7 @@ assert("abcabc".last_index_of("b", 4294967296) == 4, "large from index should cl
 assert("abcabc".last_index_of("", 4294967296) == 6, "empty search should clamp to string length");
 assert("abcabc".last_index_of("", -1) == -1, "empty search with negative from index should not match");
 
-func check_substr_bounds(start, count) {
+func check_substr_bounds(start: int, count: int) -> void {
     assert("abcdef".substr(start, count) == "bcdef", "substring length should clamp without overflow");
     assert("abcdef".substr(-2147483648) == "abcdef", "negative substring start should clamp to zero");
     assert("abcdef".substr(6) == "", "substring at end should be empty");

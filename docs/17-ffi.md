@@ -409,7 +409,7 @@ Variadic argument types are automatically inferred:
 import raylib from "libraylib.so"
 
 // Wrapper for TextFormat with up to 3 variadic args
-func TextFormat(format, arg1, arg2, arg3) {
+func TextFormat(format: string, arg1: any, arg2: any, arg3: any) -> any {
     let sig = {
         returns: "pointer",
         params: ["pointer"],
@@ -702,7 +702,7 @@ let SIG_TRANSLATEMESSAGE = { returns: "bool", params: ["MSG*"] };
 let SIG_DISPATCHMESSAGE_W = { returns: "long", params: ["MSG*"] };
 
 // Implement message loop in pure Nari
-func MessageLoop() {
+func MessageLoop() -> int {
     let msgBuf = ffi.alloc_struct("MSG");
     
     while (true) {
@@ -750,10 +750,10 @@ Nari supports creating native C function pointers from Nari functions, enabling 
 
 ### Creating Callbacks
 
-Use `ffi.create_callback` to create a native function pointer:
+Use `ffi.create_callback` to create a native function pointer. Pass the signature object first and the Nari function second:
 
 ```nari
-func MyCallback(arg1, arg2, arg3) {
+func MyCallback(arg1: any, arg2: any, arg3: any) -> int {
     print("Called from C with: " + arg1 + ", " + arg2 + ", " + arg3 + "\n");
     return 42;
 }
@@ -794,7 +794,7 @@ import user32 from "user32.dll";
 import kernel32 from "kernel32.dll";
 
 // Define window procedure
-func MyWndProc(hwnd, msg, wParam, lParam) {
+func MyWndProc(hwnd: any, msg: int, wParam: any, lParam: any) -> any {
     if (msg == 0x0002) {  // WM_DESTROY
         ffi.call(user32, "PostQuitMessage", {
             returns: "void",

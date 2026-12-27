@@ -724,7 +724,7 @@ global MATERIAL_MAP_SPECULAR = MATERIAL_MAP_METALNESS;
 global SHADER_LOC_MAP_DIFFUSE = SHADER_LOC_MAP_ALBEDO;
 global SHADER_LOC_MAP_SPECULAR = SHADER_LOC_MAP_METALNESS;
 
-func load_raylib() {
+func load_raylib() -> any {
     if (platform.os == "windows") {
         import lib from "raylib.dll"
         return lib;

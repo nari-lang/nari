@@ -388,17 +388,22 @@ void VM::trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, 
             if (rec.pending_inline_func != nullptr) {
                 FunctionMeta *f = rec.pending_inline_func;
                 rec.pending_inline_func = nullptr;
+                if (f->jit_inline_kind == JitInlineKind::None) {
+                    // Not an inline-safe shape (e.g. contains runtime type checks).
+                    abort_recording();
+                    break;
+                }
                 uint8_t argc = insn_base[1];
                 if (argc == 2 && rec.type_vstack.size() >= 2) {
                     TraceType ta = rec.type_vstack[rec.type_vstack.size() - 2]; // first arg
                     TraceType tb = rec.type_vstack[rec.type_vstack.size() - 1]; // second arg
                     const auto &fc = f->code;
                     // Compute the starting offset of the function body, skipping any
-                    // strict-mode CHECK_TYPE parameter preamble.
+                    // CHECK_TYPE parameter preamble.
                     // Each preamble entry: LOAD_VAR(3) + CHECK_TYPE(4, ctx=0) +
                     // STORE_VAR(3) + POP(1) = 11 bytes.
                     size_t bo = 0;
-                    if (f->strict_mode) {
+                    {
                         while (bo + 11 <= fc.size()) {
                             if (static_cast<OpCode>(fc[bo]) != OpCode::OP_LOAD_VAR) {
                                 break;

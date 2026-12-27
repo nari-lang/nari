@@ -1,13 +1,13 @@
-func greet() {
+func greet() -> void {
     print("Hello from greet!");
 }
 
-func run_fn(f) {
+func run_fn(f: any) -> void {
     print("Running function passed as arg...");
     f();
 }
 
-func start() {
+func start() -> void {
     print("Testing First-Class Functions");
     
     print("1. Assign function to variable and call");

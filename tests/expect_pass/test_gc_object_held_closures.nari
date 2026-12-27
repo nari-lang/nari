@@ -1,4 +1,4 @@
-func make_holder() {
+func make_holder() -> object {
     let state = { value: 40 };
     return {
         first: func() { return state.value + 1; },

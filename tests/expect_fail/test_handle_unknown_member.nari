@@ -1,6 +1,6 @@
 // A handle is not its result. `h.value` used to return null silently, 
 // so a program that meant `h.await` quietly computed with null instead of the value.
-func start() {
+func start() -> int | null {
     let h = spawn {
         return 7;
     };

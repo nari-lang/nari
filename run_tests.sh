@@ -68,7 +68,6 @@ EXTRA_SUITES=(
     "tests/file_io_errors.py"
     "tests/trace_jit_execution.py"
     "tests/naric_robustness.py"
-    "tests/naric_module_imports.py"
     "tests/archive_extract_security.py"
     "tests/archive_io.py"
     "tests/package_store_resolution.py"

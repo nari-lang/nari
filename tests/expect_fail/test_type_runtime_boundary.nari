@@ -1,0 +1,3 @@
+func f(x: int) -> int { return x; }
+let dyn: any = "not an int";
+print(f(dyn));

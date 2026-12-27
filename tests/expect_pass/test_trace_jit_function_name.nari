@@ -1,7 +1,7 @@
 import { assert } from "../lib/assert.nari";
 
 // A function name must never select a different trace body.
-func bench_objects() {
+func bench_objects() -> any {
     let object = {value: 0};
     let i = 0;
     while (i < 100) {
@@ -11,6 +11,6 @@ func bench_objects() {
     return object.value;
 }
 
-func start() {
+func start() -> void {
     assert(bench_objects() == 100, "trace changed behavior based on function name");
 }

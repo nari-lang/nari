@@ -1,6 +1,6 @@
 // simple assertion test helper
 
-export func assert(cond, msg) {
+export func assert(cond: bool, msg: string) -> void {
     if (!cond) {
         panic("assertion failed: " + msg);
     }

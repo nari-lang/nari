@@ -1,13 +1,13 @@
 import { assert } from "../lib/assert.nari";
 
-func __js_get_prop(obj, key) {
+func __js_get_prop(obj: any, key: int) -> any {
     if (typeof(obj) == "array" && typeof(key) == "int" && key >= 0 && key < obj.length()) {
         return obj[key];
     }
     return null;
 }
 
-func read(obj, key) {
+func read(obj: any, key: int) -> any {
     return __js_get_prop(obj, key);
 }
 

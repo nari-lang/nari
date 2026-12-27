@@ -3,16 +3,16 @@
 
 import { assert } from "../lib/assert.nari";
 
-func panic_from_callee(value) {
+func panic_from_callee(value: any) -> void {
     panic(value);
 }
 
-func maybe_panic(value) {
+func maybe_panic(value: int) -> any {
     if (value == 75) { panic("hot panic"); }
     return value + 1;
 }
 
-func start() {
+func start() -> void {
     let ok = __nari_catch(func() { return 42; });
     assert(ok.is_ok(), "successful callback did not produce Ok");
     assert(ok.unwrap() == 42, "successful callback lost its value");

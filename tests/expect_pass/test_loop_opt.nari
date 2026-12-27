@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     print("Loop optimization");
     let count = 0;
     for (let i = 0; i < 1000000; i = i + 1) {

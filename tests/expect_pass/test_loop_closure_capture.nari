@@ -10,7 +10,7 @@
 
 import { assert } from "../lib/assert.nari";
 
-func join(fns) {
+func join(fns: any) -> string {
     let out = "";
     for (f in fns) {
         if (out != "") { out = out + ","; }
@@ -102,7 +102,7 @@ outer = 99;
 assert(join(j2) == "99,99", "outer local must stay shared, got: " + join(j2));
 
 // === each call gets its own frame, so cells never leak between calls ===
-func mk() {
+func mk() -> any[] {
     let r = [];
     for (let i = 0; i < 3; i++) {
         r.push(func() { return i; });
@@ -113,7 +113,7 @@ assert(join(mk()) == "0,1,2", "first call, got: " + join(mk()));
 assert(join(mk()) == "0,1,2", "second call, got: " + join(mk()));
 
 // === still correct once the loop is hot enough to JIT ===
-func hot() {
+func hot() -> int {
     let acc = 0;
     for (let i = 0; i < 200; i++) {
         let cl = func() { return i; };

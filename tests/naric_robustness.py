@@ -111,7 +111,7 @@ union NaricRoundtripUnion {
   wide: u64;
 }
 
-func start() {
+func start() -> void {
   let members = ffi.membersof("NaricRoundtripUnion");
   if (members.union != "NaricRoundtripUnion" || members.fields[0].count != 12 || ffi.sizeof("NaricRoundtripUnion") != 16) {
     panic("union metadata did not survive .naric round-trip");

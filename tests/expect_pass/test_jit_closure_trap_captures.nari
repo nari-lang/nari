@@ -5,7 +5,7 @@
 import { assert } from "../lib/assert.nari";
 
 // Delegate get/set traps capturing a local
-func delegate_capture_sum(n, secret) {
+func delegate_capture_sum(n: any, secret: int) -> int {
     let store = {}
     let d = Delegate(store, {
         // captures `secret` (a local), not a global
@@ -21,7 +21,7 @@ func delegate_capture_sum(n, secret) {
 }
 
 // --- Nested delegates: outer trap re-enters inner (captures `inner`) -----
-func nested_delegate_sum(n) {
+func nested_delegate_sum(n: any) -> int {
     let inner = Delegate({"x": 42}, {
         get: func(t, k) { let v = t[k]; if (v == null) { return -1 } return v }
     })
@@ -80,7 +80,7 @@ let bd = Delegate({}, big_handler)
 assert(bd["whatever"] == 77, "dict-mode handler dispatches get trap")
 
 // Array higher-order callback capturing a local
-func reduce_capture(n, base) {
+func reduce_capture(n: any, base: int) -> int {
     let arr = [1, 2, 3, 4, 5]   // sum 15; + base per element
     let total = 0
     for (let i = 0; i < n; i++) {

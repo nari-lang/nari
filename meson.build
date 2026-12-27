@@ -676,6 +676,12 @@ nari_common_sources = [
     'src/core_types.cpp',
     'src/gc.cpp',
     'src/json_dom.cpp',
+    'src/type_checker/checker.cpp',
+    'src/type_checker/types.cpp',
+    'src/type_checker/builtins.cpp',
+    'src/type_checker/generics.cpp',
+    'src/type_checker/flow.cpp',
+    'src/type_checker/expr.cpp',
     'src/bytecode/bytecode_compiler.cpp',
 ]
 

@@ -8,6 +8,7 @@
 #include "int_overflow.h"
 #include "parser_api.h"
 #include "runtime.h"
+#include "util.h"
 #ifndef DISABLE_JIT
 #include "jit/runtime/session.h"
 #include "jit_helpers.h"
@@ -34,7 +35,7 @@ static inline int64_t value_as_int_safe(const Value &v) noexcept {
     return v.is_int() ? v.get_int() : safe_double_to_i64(v.as_number());
 }
 
-// Variant tags live outside the field table; see OP_VARIANT_ENUM/TAG.
+// Variant tags live outside the field table.
 // This is identical to the check the propagation operator itself performs.
 static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
     const uint16_t desc_id = ScriptRuntime::variant_desc_of(v);
@@ -42,7 +43,7 @@ static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
     return desc && desc->enum_name == "Result" && desc->variant_name == "Err";
 }
 
-// An Err that propagates out of the program entry point (top-level code or the auto-called start()) has no caller
+// An Err that propagates out of the program entry point (top-level code or the auto-called start()) has no caller.
 // Report it instead of silently discarding it
 static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     if (!is_err_result(runtime, v)) {
@@ -50,6 +51,519 @@ static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     }
     const Value payload = ScriptRuntime::variant_payload_of(v);
     std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
+    return true;
+}
+
+// Parses the type string emitted by the compiler (aliases already resolved)
+// into a small tree and matches a runtime Value against it.
+struct RuntimeType {
+    enum class Kind {
+        Named,
+        Array,
+        Union,
+        Tuple,
+        Object,
+        Function
+    };
+    Kind kind = Kind::Named;
+    std::string name;              // Named
+    std::vector<RuntimeType> args; // generic args / union members / tuple elems / array elem / function params
+    size_t fixed_count = 0;        // Array with [N]
+    struct Field;
+    std::vector<Field> fields; // Object
+};
+
+struct RuntimeType::Field {
+    std::string name;
+    RuntimeType type;
+    bool optional = false;
+};
+
+class RuntimeTypeParser {
+  public:
+    explicit RuntimeTypeParser(const std::string &s) : s_(s) {
+    }
+
+    RuntimeType parse() {
+        auto t = parse_union();
+        return t;
+    }
+
+  private:
+    const std::string &s_;
+    size_t pos_ = 0;
+
+    void skip_ws() {
+        while (pos_ < s_.size() && (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\n')) {
+            ++pos_;
+        }
+    }
+
+    bool consume(char c) {
+        skip_ws();
+        if (pos_ < s_.size() && s_[pos_] == c) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+
+    bool at_equals_arrow() {
+        size_t p = pos_;
+        while (p < s_.size() && (s_[p] == ' ' || s_[p] == '\t')) {
+            ++p;
+        }
+        return p + 1 < s_.size() && s_[p] == '=' && s_[p + 1] == '>';
+    }
+
+    static bool is_ident_start(unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80;
+    }
+    static bool is_ident_char(unsigned char c) {
+        return is_ident_start(c) || (c >= '0' && c <= '9') || c == '$';
+    }
+
+    std::string parse_ident() {
+        skip_ws();
+        if (pos_ < s_.size() && (s_[pos_] == '"' || s_[pos_] == '\'')) {
+            char quote = s_[pos_++];
+            std::string out;
+            while (pos_ < s_.size() && s_[pos_] != quote) {
+                if (s_[pos_] == '\\' && pos_ + 1 < s_.size()) {
+                    ++pos_;
+                }
+                out += s_[pos_++];
+            }
+            if (pos_ < s_.size()) {
+                ++pos_;
+            }
+            return out;
+        }
+        std::string out;
+        while (pos_ < s_.size() && is_ident_char(static_cast<unsigned char>(s_[pos_]))) {
+            out += s_[pos_++];
+        }
+        return out;
+    }
+
+    size_t matching_paren(size_t open_pos) const {
+        int depth = 0;
+        for (size_t p = open_pos; p < s_.size(); ++p) {
+            if (s_[p] == '(') {
+                ++depth;
+            }
+            if (s_[p] == ')') {
+                --depth;
+                if (depth == 0) {
+                    return p;
+                }
+            }
+        }
+        return std::string::npos;
+    }
+
+    RuntimeType parse_union() {
+        auto first = parse_postfix();
+        skip_ws();
+        if (pos_ >= s_.size() || s_[pos_] != '|') {
+            return first;
+        }
+        RuntimeType u;
+        u.kind = RuntimeType::Kind::Union;
+        u.args.push_back(std::move(first));
+        while (consume('|')) {
+            u.args.push_back(parse_postfix());
+        }
+        return u;
+    }
+
+    RuntimeType parse_postfix() {
+        auto base = parse_primary();
+        for (;;) {
+            skip_ws();
+            if (pos_ < s_.size() && s_[pos_] == '[') {
+                size_t look = pos_ + 1;
+                while (look < s_.size() && (s_[look] == ' ' || s_[look] == '\t')) {
+                    ++look;
+                }
+                bool is_fixed = look < s_.size() && s_[look] >= '0' && s_[look] <= '9';
+                RuntimeType arr;
+                arr.kind = RuntimeType::Kind::Array;
+                arr.args.push_back(std::move(base));
+                ++pos_; // consume '['
+                if (is_fixed) {
+                    size_t count = 0;
+                    skip_ws();
+                    while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') {
+                        count = count * 10 + static_cast<size_t>(s_[pos_++] - '0');
+                    }
+                    arr.fixed_count = count;
+                }
+                consume(']');
+                base = std::move(arr);
+            } else if (pos_ < s_.size() && s_[pos_] == '?') {
+                ++pos_;
+                RuntimeType u;
+                u.kind = RuntimeType::Kind::Union;
+                RuntimeType null_t;
+                null_t.name = "null";
+                u.args.push_back(std::move(base));
+                u.args.push_back(std::move(null_t));
+                base = std::move(u);
+            } else {
+                break;
+            }
+        }
+        return base;
+    }
+
+    RuntimeType parse_primary() {
+        skip_ws();
+        RuntimeType t;
+        if (pos_ >= s_.size()) {
+            t.name = "any";
+            return t;
+        }
+        char c = s_[pos_];
+        if (c == '(') {
+            size_t open = pos_;
+            size_t close = matching_paren(open);
+            size_t after = (close == std::string::npos) ? pos_ : close + 1;
+            size_t p = after;
+            while (p < s_.size() && (s_[p] == ' ' || s_[p] == '\t')) {
+                ++p;
+            }
+            bool is_function = p + 1 < s_.size() && s_[p] == '=' && s_[p + 1] == '>';
+            ++pos_; // consume '('
+            if (is_function) {
+                t.kind = RuntimeType::Kind::Function;
+                while (!consume(')')) {
+                    consume('.');
+                    consume('.');
+                    consume('.');
+                    // Optional parameter name: IDENT (':' | '?' ':')
+                    size_t save = pos_;
+                    std::string maybe_name = parse_ident();
+                    skip_ws();
+                    if (!maybe_name.empty() && pos_ < s_.size() && s_[pos_] == ':') {
+                        ++pos_;
+                    } else if (!maybe_name.empty() && pos_ < s_.size() && s_[pos_] == '?') {
+                        ++pos_;
+                        consume(':');
+                    } else {
+                        pos_ = save;
+                    }
+                    t.args.push_back(parse_union());
+                    if (!consume(',')) {
+                        consume(')');
+                        break;
+                    }
+                }
+                consume('=');
+                consume('>');
+                auto ret = parse_union();
+                t.args.push_back(std::move(ret));
+                return t;
+            }
+            auto inner = parse_union();
+            consume(')');
+            return inner;
+        }
+        if (c == '[') {
+            ++pos_;
+            t.kind = RuntimeType::Kind::Tuple;
+            if (!consume(']')) {
+                for (;;) {
+                    t.args.push_back(parse_union());
+                    if (consume(']')) {
+                        break;
+                    }
+                    if (!consume(',')) {
+                        consume(']');
+                        break;
+                    }
+                }
+            }
+            return t;
+        }
+        if (c == '{') {
+            ++pos_;
+            t.kind = RuntimeType::Kind::Object;
+            if (!consume('}')) {
+                for (;;) {
+                    RuntimeType::Field f;
+                    f.name = parse_ident();
+                    skip_ws();
+                    if (pos_ < s_.size() && s_[pos_] == '?') {
+                        ++pos_;
+                        f.optional = true;
+                    }
+                    consume(':');
+                    f.type = parse_union();
+                    t.fields.push_back(std::move(f));
+                    if (consume(',')) {
+                        continue;
+                    }
+                    if (consume(';')) {
+                        continue;
+                    }
+                    consume('}');
+                    break;
+                }
+            }
+            return t;
+        }
+        t.kind = RuntimeType::Kind::Named;
+        t.name = parse_ident();
+        if (t.name.empty()) {
+            ++pos_; // skip unexpected char, stay lenient
+            t.name = "any";
+            return t;
+        }
+        skip_ws();
+        if (pos_ < s_.size() && s_[pos_] == '<') {
+            ++pos_;
+            if (!consume('>')) {
+                for (;;) {
+                    t.args.push_back(parse_union());
+                    if (consume('>')) {
+                        break;
+                    }
+                    if (!consume(',')) {
+                        consume('>');
+                        break;
+                    }
+                }
+            }
+        }
+        return t;
+    }
+};
+
+static const Value *runtime_member_value(const Value &val, const std::string &name) {
+    if (val.is_object()) {
+        const ObjectObj *obj = val.get_obj_ptr();
+        return obj ? obj->get_field(name) : nullptr;
+    }
+    if (val.is_class_instance()) {
+        ClassInstancePtr inst = val.get_class_instance();
+        return inst ? inst->get_field(name) : nullptr;
+    }
+    return nullptr;
+}
+
+static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t);
+
+static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t) {
+    const std::string &name = t.name;
+    if (name == "any" || name == "unknown") {
+        return true;
+    }
+    if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') {
+        return true; // erased generic type parameter
+    }
+    if (name == "never") {
+        return false;
+    }
+    if (name == "void" || name == "null") {
+        return val.is_none();
+    }
+    if (is_one_of(name, {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "char"})) {
+        return val.is_int();
+    }
+    if (is_one_of(name, {"float", "f32", "f64"})) {
+        return val.is_float() || val.is_int(); // int widens to float, as in the static checker
+    }
+    if (name == "number") {
+        return val.is_numeric();
+    }
+    if (name == "string" || name == "cstr") {
+        return val.is_string();
+    }
+    if (name == "bool" || name == "boolean") {
+        return val.is_bool();
+    }
+    if (name == "array" || name == "Array") {
+        if (!val.is_array()) {
+            return false;
+        }
+        if (t.args.size() == 1) {
+            const Array &arr = val.get_array();
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (!runtime_type_matches(runtime, arr[i], t.args[0])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    if (name == "object" || name == "Object") {
+        return val.is_object() || val.is_class_instance();
+    }
+    if (name == "Map" || name == "Record") {
+        if (!val.is_object() && !val.is_class_instance()) {
+            return false;
+        }
+        if (t.args.size() >= 2) {
+            std::vector<Value> values;
+            if (val.is_object()) {
+                const ObjectObj *obj = val.get_obj_ptr();
+                if (obj) {
+                    for (const auto &key : obj->get_keys()) {
+                        if (const Value *fv = obj->get_field(key)) {
+                            values.push_back(*fv);
+                        }
+                    }
+                }
+            } else {
+                // std/collections Map instances keep their entries in a
+                // backing-object `store` field; other instances expose their
+                // fields directly.
+                ClassInstancePtr inst = val.get_class_instance();
+                const Value *store = inst ? inst->get_field("store") : nullptr;
+                if (store && store->is_object()) {
+                    const ObjectObj *obj = store->get_obj_ptr();
+                    if (obj) {
+                        for (const auto &key : obj->get_keys()) {
+                            if (const Value *fv = obj->get_field(key)) {
+                                values.push_back(*fv);
+                            }
+                        }
+                    }
+                } else if (inst) {
+                    for (const auto &fv : inst->field_values) {
+                        values.push_back(fv);
+                    }
+                }
+            }
+            for (const auto &v : values) {
+                if (!runtime_type_matches(runtime, v, t.args[1])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    if (name == "function") {
+        return val.is_function() || val.is_delegate();
+    }
+    if (name == "regex") {
+        return val.is_regex();
+    }
+    if (name == "handle") {
+        return val.is_handle();
+    }
+    if (name == "bytes") {
+        return val.is_bytes();
+    }
+    if (name == "ptr" || name == "pointer") {
+        return val.is_handle() || val.is_int() || val.is_none();
+    }
+    // Enum types: variant objects carry their descriptor.
+    if (Parser::get_all_registered_enums().count(name)) {
+        if (!runtime) {
+            return val.is_object();
+        }
+        const auto *desc = runtime->variant_descriptor(ScriptRuntime::variant_desc_of(val));
+        if (desc) {
+            return desc->enum_name == name;
+        }
+        // Plain-object values built by user-overridden variant constructors
+        // carry no descriptor; they are still enum-shaped results.
+        return val.is_object();
+    }
+    // Class types: exact class or a subclass.
+    const ClassDecl *klass = Parser::get_registered_class(name);
+    if (klass) {
+        if (!val.is_class_instance()) {
+            return false;
+        }
+        std::string cur = val.get_class_instance()->class_name;
+        for (int guard = 0; guard < 64 && !cur.empty(); ++guard) {
+            if (cur == name) {
+                return true;
+            }
+            const ClassDecl *decl = Parser::get_registered_class(cur);
+            if (!decl) {
+                break;
+            }
+            cur = decl->parent_name;
+        }
+        return false;
+    }
+    // Struct type declarations materialize as objects.
+    if (Parser::get_all_registered_types().count(name)) {
+        return val.is_object() || val.is_class_instance();
+    }
+    // Unknown/external type name: stay lenient (forward compatibility).
+    return true;
+}
+
+static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t) {
+    switch (t.kind) {
+        case RuntimeType::Kind::Named:
+            return runtime_named_matches(runtime, val, t);
+        case RuntimeType::Kind::Array: {
+            if (!val.is_array()) {
+                return false;
+            }
+            const Array &arr = val.get_array();
+            if (t.fixed_count > 0 && arr.size() != t.fixed_count) {
+                return false;
+            }
+            if (!t.args.empty()) {
+                for (size_t i = 0; i < arr.size(); ++i) {
+                    if (!runtime_type_matches(runtime, arr[i], t.args[0])) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        case RuntimeType::Kind::Union: {
+            for (const auto &member : t.args) {
+                if (runtime_type_matches(runtime, val, member)) {
+                    return true;
+                }
+            }
+            return t.args.empty();
+        }
+        case RuntimeType::Kind::Tuple: {
+            if (!val.is_array()) {
+                return false;
+            }
+            const Array &arr = val.get_array();
+            if (arr.size() != t.args.size()) {
+                return false;
+            }
+            for (size_t i = 0; i < t.args.size(); ++i) {
+                if (!runtime_type_matches(runtime, arr[i], t.args[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case RuntimeType::Kind::Object: {
+            if (!val.is_object() && !val.is_class_instance()) {
+                return false;
+            }
+            for (const auto &f : t.fields) {
+                const Value *fv = runtime_member_value(val, f.name);
+                if (!fv) {
+                    if (f.optional) {
+                        continue;
+                    }
+                    return false;
+                }
+                if (!runtime_type_matches(runtime, *fv, f.type)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case RuntimeType::Kind::Function:
+            return val.is_function() || val.is_delegate();
+    }
     return true;
 }
 
@@ -1771,34 +2285,9 @@ bool VM::execute_instruction() {
                 // peek TOS without consuming it
                 const Value &val = stack.back();
                 const std::string &expected = chunk->strings[type_str_idx];
-                bool ok = false;
-                if (expected == "int") {
-                    ok = val.is_int();
-                } else if (expected == "float") {
-                    ok = val.is_float();
-                } else if (expected == "number") {
-                    ok = val.is_numeric();
-                } else if (expected == "string") {
-                    ok = val.is_string();
-                } else if (expected == "bool") {
-                    ok = val.is_bool();
-                } else if (expected == "null") {
-                    ok = val.is_none();
-                } else if (expected == "array") {
-                    ok = val.is_array();
-                } else if (expected == "object") {
-                    ok = val.is_object();
-                } else if (expected == "function") {
-                    ok = val.is_function();
-                } else if (expected == "regex") {
-                    ok = val.is_regex();
-                } else if (val.is_class_instance()) {
-                    ok = (val.get_class_instance()->class_name == expected);
-                }
-                // unknown annotation name, skip check (forward-compat)
-                if (!ok &&
-                    (expected == "int" || expected == "float" || expected == "number" || expected == "string" || expected == "bool" || expected == "null" ||
-                     expected == "array" || expected == "object" || expected == "function" || expected == "regex" || val.is_class_instance())) {
+                RuntimeType expected_type = RuntimeTypeParser(expected).parse();
+                bool ok = runtime_type_matches(runtime.get(), val, expected_type);
+                if (!ok) {
                     std::string actual;
                     if (val.is_none()) {
                         actual = "null";
@@ -1818,6 +2307,12 @@ bool VM::execute_instruction() {
                         actual = "function";
                     } else if (val.is_regex()) {
                         actual = "regex";
+                    } else if (val.is_handle()) {
+                        actual = "handle";
+                    } else if (val.is_bytes()) {
+                        actual = "bytes";
+                    } else if (val.is_delegate()) {
+                        actual = "function";
                     } else if (val.is_class_instance()) {
                         actual = val.get_class_instance()->class_name;
                     } else {
@@ -2319,7 +2814,7 @@ bool VM::run(Chunk *compiled_chunk) {
                 overflow_jmp = nullptr;
                 return true;
             }
-            // start_jmp_val == 0 (first entry) or 2 (caught; resume loop)
+            // start_jmp_val == 0 (first entry) or 2 (caught)
             entry_result_set = false;
             const size_t stack_before_start = stack.size();
             if (!start_called) {
@@ -2339,7 +2834,7 @@ bool VM::run(Chunk *compiled_chunk) {
             overflow_jmp = nullptr;
 
             // An Err propagated (or returned) out of start() has no caller
-            // either; report it the same way as a top-level propagation.
+            // either, report it the same way as a top-level propagation.
             if (!has_error) {
                 const Value start_result = entry_result_set ? entry_result : (stack.size() > stack_before_start ? stack.back() : Value::none());
                 if (report_entry_error(*runtime, start_result)) {

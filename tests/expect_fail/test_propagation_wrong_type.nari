@@ -1,3 +1,3 @@
-func invalid() { return 42?; }
+func invalid() -> any { return 42?; }
 invalid();
 print("execution continued after invalid propagation");

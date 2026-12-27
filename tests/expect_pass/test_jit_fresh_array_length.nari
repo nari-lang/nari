@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func count_original_pairs() {
+func count_original_pairs() -> int {
     let values = [3, 0, 5, 0, 7, 0];
     let limit = values.length();
     values.push(11);
@@ -13,7 +13,7 @@ func count_original_pairs() {
     return sum;
 }
 
-func count_after_mutation() {
+func count_after_mutation() -> int {
     let values = [3, 0, 5, 0, 7, 0];
     values.push(11);
     let limit = values.length();
@@ -26,12 +26,12 @@ func count_after_mutation() {
     return sum;
 }
 
-func bounded_remainder_add() {
+func bounded_remainder_add() -> any {
     let value = 12345;
     return (value % 1000) + 1;
 }
 
-func start() {
+func start() -> void {
     let original = null;
     let changed = null;
     let remainder = null;

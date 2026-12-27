@@ -1,4 +1,4 @@
-func make_writer() {
+func make_writer() -> any {
     let exports = {};
     let open_file = func(path, flags) { return path; };
     exports.openSync = open_file;

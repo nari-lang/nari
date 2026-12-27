@@ -400,11 +400,11 @@ print(result2);  // [10, 30]
 // Stack (LIFO)
 let stack = [];
 
-func stackPush(s, value) {
+func stackPush(s: any[], value: any) -> void {
     s.push(value);
 }
 
-func stackPop(s) {
+func stackPop(s: any[]) -> any {
     return s.pop();
 }
 
@@ -422,11 +422,11 @@ print(stackPop(stack));  // 2
 // Queue (FIFO) using slice
 let queue = [];
 
-func enqueue(q, value) {
+func enqueue(q: any[], value: any) -> void {
     q.push(value);
 }
 
-func dequeue(q) {
+func dequeue(q: any[]) -> any {
     let first = q[0];
     let rest = q.slice(1);
     // Copy remaining items back
@@ -450,7 +450,7 @@ print(dequeue(queue));  // "second"
 ### Remove Duplicates
 
 ```nari
-func unique(arr) {
+func unique(arr: any[]) -> any[] {
     let result = [];
     for (item in arr) {
         let found = false;
@@ -481,7 +481,7 @@ print(nested.flat(100));  // [1, 2, 3, 4, 5]
 ### Chunk Array
 
 ```nari
-func chunk(arr, size) {
+func chunk(arr: any[], size: int) -> any[] {
     let result = [];
     for (let i = 0; i < arr.length(); i = i + size) {
         let end = i + size;
@@ -500,7 +500,7 @@ print(chunk(numbers, 3));  // [[1, 2, 3], [4, 5, 6], [7]]
 ### Find Max/Min
 
 ```nari
-func find_max(arr) {
+func find_max(arr: number[]) -> number | null {
     if (arr.length() == 0) return null;
     
     let max = arr[0];
@@ -519,7 +519,7 @@ print(find_max(numbers));  // 9
 ### Sum Array
 
 ```nari
-func sum(arr) {
+func sum(arr: number[]) -> number {
     let total = 0;
     for (num in arr) {
         total += num;
@@ -533,7 +533,7 @@ print(sum([1, 2, 3, 4, 5]));  // 15
 ### Partition Array
 
 ```nari
-func partition(arr, predicate) {
+func partition(arr: any[], predicate: (item: any) => bool) -> [any[], any[]] {
     let pass = [];
     let fail = [];
     
@@ -560,7 +560,7 @@ print(result[1]);   // [1, 3, 5]
 ### Array Intersection
 
 ```nari
-func intersection(arr1, arr2) {
+func intersection(arr1: any[], arr2: any[]) -> any[] {
     let result = [];
     for (item in arr1) {
         let in_arr2 = false;

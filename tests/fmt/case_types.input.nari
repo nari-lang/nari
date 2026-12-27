@@ -1,0 +1,9 @@
+func pick(flag:bool,x:int|string)->int|string|null{return x;}
+func apply(f:(a:int,b?:string)=>bool,v:int)->bool{return f(v);}
+func getx(o:{x:int,y?:string})->int{return o.x;}
+func pair(p:[int,string])->[string,int]{return[p[1],p[0]];}
+func find(m:Map<string,Array<int>>,k:string)->Option<int>{return m.get(k);}
+type Alias={x:int,y?:string[]}|null;
+func id(x:Alias)->Alias{return x;}
+func maybe(s?:string)->string{return s??"none";}
+let v:int|string=[1,"a"];

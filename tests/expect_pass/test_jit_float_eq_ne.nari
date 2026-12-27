@@ -26,7 +26,7 @@ let b = 7.25;
 
 // Put the NaN comparison in a separate function so it remains dynamic and
 // the trace recorder can execute this loop before other top-level hot loops.
-func trace_float_nan_comparisons(nan) {
+func trace_float_nan_comparisons(nan: any) -> float {
     let value = 0.0;
     while (value != 1000.0) {
         if (nan == nan) { value = value + 10000.0; }

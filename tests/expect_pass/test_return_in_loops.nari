@@ -1,7 +1,7 @@
 // Test that return statements work correctly inside loops
 // This used to hang the interpreter before the runtime fix
 
-func testWhileReturn() {
+func testWhileReturn() -> int {
     print("Testing while loop with return...");
     let count = 0;
     while (true) {
@@ -13,7 +13,7 @@ func testWhileReturn() {
     return -1; // Should never reach here
 }
 
-func testForReturn() {
+func testForReturn() -> int {
     print("Testing for loop with return...");
     for (let i = 0; i < 100; i = i + 1) {
         if (i == 7) {
@@ -23,7 +23,7 @@ func testForReturn() {
     return -1; // Should never reach here
 }
 
-func testForEachReturn() {
+func testForEachReturn() -> any {
     print("Testing foreach loop with return...");
     let items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     for (item in items) {
@@ -34,7 +34,7 @@ func testForEachReturn() {
     return -1; // Should never reach here
 }
 
-func testNestedWhileReturn() {
+func testNestedWhileReturn() -> any {
     print("Testing nested while loops with return...");
     let outer = 0;
     while (true) {

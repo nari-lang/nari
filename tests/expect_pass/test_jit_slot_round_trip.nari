@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func update(value) {
+func update(value: int) -> any {
     value = value + 1;
     return value + 2;
 }

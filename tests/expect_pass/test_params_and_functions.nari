@@ -1,17 +1,17 @@
-func greet(name = "Unknown", greeting = "Hello") {
+func greet(name: string = "Unknown", greeting: string = "Hello") -> void {
     print(greeting + " " + name + "!");
 }
 
-func call_twice(fn) {
+func call_twice(fn: any) -> void {
     fn();
     fn();
 }
 
-func collect(...vals) {
+func collect(...vals: int[]) -> int[] {
     return vals;
 }
 
-func sum(base, ...nums) {
+func sum(base: int, ...nums: int[]) -> any {
     let total = base;
     for (let i = 0; i < nums.length(); i = i + 1) {
         total = total + nums[i];
@@ -19,7 +19,7 @@ func sum(base, ...nums) {
     return total;
 }
 
-func start() {
+func start() -> void {
     print("Default params");
     greet("Alice");
     greet("Bob", "Yo");

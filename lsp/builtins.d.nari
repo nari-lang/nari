@@ -3,35 +3,36 @@
 // Returns a string describing the runtime type of value.
 // Possible results: "int", "float", "string", "bool", "array", "bytes",
 // "object", "function", "null", "handle", "regex", "delegate", or a class name.
-func typeof(value) -> string {}
+func typeof(value: any) -> string {}
 
-func is_number(value) -> bool {}
-func is_string(value) -> bool {}
-func is_bool(value) -> bool {}
-func is_array(value) -> bool {}
-func is_bytes(value) -> bool {}
-func is_object(value) -> bool {}
-func is_function(value) -> bool {}
-func is_delegate(value) -> bool {}
-func bytes(value) -> bytes {}
-func panic(message) {}
+func is_number(value: any) -> bool {}
+func is_string(value: any) -> bool {}
+func is_bool(value: any) -> bool {}
+func is_array(value: any) -> bool {}
+func is_bytes(value: any) -> bool {}
+func is_object(value: any) -> bool {}
+func is_function(value: any) -> bool {}
+func is_delegate(value: any) -> bool {}
+// Creates a byte array. Accepts no argument, a count, a string, an int array, or bytes.
+func bytes(value?: any) -> bytes {}
+func panic(message: any) -> never {}
 func Delegate(target: object, handler: object) -> any {}
-func delegate_target(d) -> any {}
-func delegate_handler(d) -> any {}
+func delegate_target(d: any) -> any {}
+func delegate_handler(d: any) -> any {}
 
 // -- type conversions --
 
 // Converts value to a number. Returns 0 if conversion fails.
-func to_number(value) -> number {}
+func to_number(value: any) -> number {}
 
 // Converts value to its string representation.
-func to_string(value) -> string {}
+func to_string(value: any) -> string {}
 
 // Converts value to a boolean.
-func to_bool(value) -> bool {}
+func to_bool(value: any) -> bool {}
 
-// Parses a string as a decimal integer. Accepts an optional radix (base).
-func parse_int(str: string, radix: number) -> number {}
+// Parses a string as an integer. Accepts an optional radix (base, default 10).
+func parse_int(str: string, radix?: number) -> number {}
 
 // Parses a string as a floating-point number.
 func parse_float(str: string) -> number {}
@@ -40,11 +41,11 @@ func parse_float(str: string) -> number {}
 func from_char_code(code: number) -> string {}
 
 // Prints values to stdout separated by spaces with no trailing newline.
-func print(...values) {}
+func print(...values: any[]) -> void {}
 
 // Parses and executes Nari source at runtime.
 // Returns the value of the expression (or of an explicit return) in the source, else null.
-func eval(source: string) {}
+func eval(source: string) -> any {}
 
 // -- Random / time --
 
@@ -52,31 +53,31 @@ func eval(source: string) {}
 func random() -> number {}
 
 // Returns a high-resolution monotonic timestamp (milliseconds by default, or in unit "s", "ms", "us", "ns").
-func time(unit: string) -> number {}
+func time(unit?: string) -> number {}
 
 // -- Ranges --
 
-// Returns an array of integers from start (inclusive) to end (exclusive), stepping by `step`` (default 1).
-func range(start: number, end: number, step: number) -> number[] {}
+// Returns an array of integers. Supports range(stop), range(start, stop), and range(start, stop, step).
+func range(start: number, end?: number, step?: number) -> number[] {}
 
 // --Async --
 
 // schedules fn to run after delay milliseconds.
-func set_timeout(fn: func, delay: number) {}
+func set_timeout(fn: func, delay: number) -> void {}
 
 // schedules fn to run repeatedly every interval milliseconds. Returns an id.
 func set_interval(fn: func, interval: number) -> number {}
 
 // cancels a repeating interval previously created by set_interval.
-func clear_interval(id: number) {}
+func clear_interval(id: number) -> void {}
 
 // -- dot-methods --
 // only called as arr.method(), obj.method(), etc.
 
 // -- arrays --
 
-// Appends value to the array and returns the new length.
-func push(value) -> number {}
+// Appends value to the array and returns none.
+func push(value: any) -> void {}
 
 // Removes and returns the last element.
 func pop() -> any {}
@@ -85,31 +86,31 @@ func pop() -> any {}
 func length() -> number {}
 
 // Returns a shallow copy from start (inclusive) to end (exclusive).
-func slice(start: number, end: number) -> any[] {}
+func slice(start?: number, end?: number) -> any[] {}
 
 // Returns a new array formed by concatenating with one or more values/arrays.
-func concat(...others) -> any[] {}
+func concat(...others: any[]) -> any[] {}
 
 // Joins all elements into a string separated by separator.
 func join(separator: string) -> string {}
 
 // Returns the first index of value, or -1 if not found.
-func index_of(value) -> number {}
+func index_of(value: any) -> number {}
 
 // Returns the last index of value, or -1 if not found.
-func last_index_of(value) -> number {}
+func last_index_of(value: any) -> number {}
 
 // Returns true if array contains value.
-func includes(value) -> bool {}
+func includes(value: any) -> bool {}
 
 // Reverses the array in place and returns it.
 func reverse() -> any[] {}
 
 // Sorts the array in place. Accepts an optional comparator function.
-func sort(comparator: func) -> any[] {}
+func sort(comparator?: func) -> any[] {}
 
 // Removes deleteCount elements at start and optionally inserts items.
-func splice(start: number, deleteCount: number, ...items) -> any[] {}
+func splice(start: number, deleteCount?: number, ...items: any[]) -> any[] {}
 
 // Returns true if every element satisfies predicate.
 func every(predicate: func) -> bool {}
@@ -130,13 +131,13 @@ func filter(predicate: func) -> any[] {}
 func map(transform: func) -> any[] {}
 
 // Reduces the array to a single value by calling fn(accumulator, element).
-func reduce(fn: func, initialValue: any) -> any {}
+func reduce(fn: func, initialValue?: any) -> any {}
 
 // Calls fn once for each element.
-func for_each(fn: func) {}
+func for_each(fn: func) -> void {}
 
 // Returns a new array with sub-array elements flattened to the specified depth (default 1).
-func flat(depth: number) -> any[] {}
+func flat(depth?: number) -> any[] {}
 
 // Maps each element using a callback, then flattens the result by one level.
 func flat_map(callback: func) -> any[] {}
@@ -158,8 +159,8 @@ func entries() -> any[] {}
 // Copies all properties from source into this object, overwriting existing keys.
 func assign(source: object) -> object {}
 
-// Prevents any further modification to the object.
-func freeze() -> void {}
+// Prevents any further modification to the object and returns it.
+func freeze() -> object {}
 
 // Returns true if the object has been frozen.
 func is_frozen() -> bool {}
@@ -167,7 +168,7 @@ func is_frozen() -> bool {}
 // -- strings --
 
 // Returns a substring starting at start with the given length.
-func substr(start: number, length: number) -> string {}
+func substr(start: number, length?: number) -> string {}
 
 // Returns the character at position index.
 func char_at(index: number) -> string {}
@@ -200,10 +201,10 @@ func starts_with(prefix: string) -> bool {}
 func ends_with(suffix: string) -> bool {}
 
 // Pads the start of the string to targetLength using padString (default: space).
-func pad_start(targetLength: number, padString: string) -> string {}
+func pad_start(targetLength: number, padString?: string) -> string {}
 
 // Pads the end of the string to targetLength using padString (default: space).
-func pad_end(targetLength: number, padString: string) -> string {}
+func pad_end(targetLength: number, padString?: string) -> string {}
 
 // Repeats the string count times.
 func repeat(count: number) -> string {}
@@ -229,7 +230,7 @@ func contains(substring: string) -> bool {}
 func test(subject: string) -> bool {}
 
 // Searches subject for the regex. Returns an object with `value`, `index`, and `groups` fields on match, or null if there is no match.
-func exec(subject: string) -> any {}
+func exec(subject: string) -> object | null {}
 
 // Represents a value that may be present (Some) or absent (None).
 enum Option<T> {

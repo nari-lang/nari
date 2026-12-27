@@ -2,14 +2,14 @@ import { assert } from "../lib/assert.nari";
 
 global __js_undefined = {};
 
-func __js_to_number(value) {
+func __js_to_number(value: any) -> int {
     if (value === true) return 1;
     if (value === false) return 0;
     if (value == "1") return 1;
     return 0;
 }
 
-func __js_loose_eq(a, b) {
+func __js_loose_eq(a: any, b: any) -> any {
     if ((a === __js_undefined && b == null) || (a == null && b === __js_undefined)) return true;
     if (a == null && b == null) return true;
     if (a === __js_undefined || b === __js_undefined) return a === b;

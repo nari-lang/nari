@@ -42,7 +42,7 @@ let allocationBomb = func(size) {
 };
 
 
-func gc_stress() {
+func gc_stress() -> void {
     print("GC Stress Test");
 
     // get initial stats

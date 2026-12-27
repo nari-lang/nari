@@ -10,11 +10,11 @@ class Animal {
         this.age = a;
     }
     
-    speak() {
+    speak() -> void {
         print(this.name + " makes a sound\n");
     }
     
-    getInfo() {
+    getInfo() -> string {
         return this.name + " is " + this.age + " years old";
     }
 }
@@ -30,11 +30,11 @@ class Dog extends Animal {
         this.breed = b;
     }
     
-    speak() {
+    speak() -> void {
         print(this.name + " barks: Woof!\n");
     }
     
-    getBreed() {
+    getBreed() -> any {
         return this.breed;
     }
 }
@@ -49,7 +49,7 @@ class Cat extends Animal {
         this.indoor = isIndoor;
     }
     
-    speak() {
+    speak() -> void {
         print(this.name + " meows: Meow!\n");
     }
 }
@@ -84,7 +84,7 @@ class Puppy extends Dog {
         this.breed = b;
     }
     
-    speak() {
+    speak() -> void {
         print(this.name + " yips: Yip yip!\n");
     }
 }

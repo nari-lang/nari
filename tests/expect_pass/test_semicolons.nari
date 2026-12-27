@@ -13,7 +13,7 @@ assert(c + d == 3, "same-line statements need semicolons");
 let e = 1;; assert(e == 1, "stray semicolons");;
 
 // a declaration's closing brace may be followed by an optional semicolon
-func greet() { return "hi"; }; assert(greet() == "hi", "semicolon after func decl");
+func greet() -> string { return "hi"; }; assert(greet() == "hi", "semicolon after func decl");
 
 // statements may follow a closing brace on the same line (brace terminates)
 if (a == 1) { b = 10 } assert(b == 10, "statement after closing brace");
@@ -30,7 +30,7 @@ let f = 1 +
 assert(f == 3, "multi-line expression");
 
 // switch cases on one line
-func classify(n) {
+func classify(n: int) -> string | null {
     switch (n) {
         case 1: return "one";
         case 2: return "two";

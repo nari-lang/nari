@@ -1,0 +1,4 @@
+import http from "std/http";
+import net from "std/net";
+http.fetch(123);
+net.listen("bad");

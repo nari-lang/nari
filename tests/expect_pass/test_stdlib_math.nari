@@ -1,12 +1,12 @@
 // math stdlib: constants, wired native trig/log/exp, and pure-Nari helpers.
 
-func approx(a, b) {
+func approx(a: any, b: float | int) -> any {
     let d = a - b;
     if (d < 0) { d = -d; }
     return d < 0.000001;
 }
 
-func check(name, cond) {
+func check(name: string, cond: any) -> void {
     if (!cond) {
         panic("math test failed: " + name);
     }

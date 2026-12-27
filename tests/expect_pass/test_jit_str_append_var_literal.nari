@@ -8,7 +8,7 @@ let assert = func(cond, msg) {
     }
 };
 
-func build_crlf_appended(n) {
+func build_crlf_appended(n: int) -> string {
     let crlf = "\r\n";
     let body = "AAAAAAAAAA";  // 10 chars, indices 0..9
     let i = 0;
@@ -37,7 +37,7 @@ while (i < 3) {
 
 // Also exercise a non-CRLF small literal so the fix isn't accidentally
 // special-casing two-byte payloads.
-func build_with_marker(n) {
+func build_with_marker(n: int) -> string {
     let marker = "::END";
     let body = "payload";
     let i = 0;
@@ -50,7 +50,7 @@ func build_with_marker(n) {
 let m = build_with_marker(2);
 assert(m == "payload::END::END", "marker append: got '" + m + "'");
 
-func exercise_append_conversion(n) {
+func exercise_append_conversion(n: int) -> string {
     let body = "long-enough-seed";
     body = body + 7;
     let i = 0;
@@ -61,7 +61,7 @@ func exercise_append_conversion(n) {
     return body;
 }
 
-func exercise_captured_append(n) {
+func exercise_captured_append(n: int) -> any {
     let body = "seed";
     body = body + 7;
     let read = func() { return body; };

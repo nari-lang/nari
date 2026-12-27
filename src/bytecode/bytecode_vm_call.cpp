@@ -380,6 +380,8 @@ void VM::register_chunk_functions(size_t from) {
     if (from == 0) {
         runtime->build_variant_descriptors();
     }
+    constexpr const char *export_prefix = "__module_export_";
+    constexpr size_t export_prefix_len = sizeof("__module_export_") - 1;
     for (size_t i = from; i < chunk->functions.size(); i++) {
         FunctionMeta &fmeta = chunk->functions[i];
         fmeta.self_idx = static_cast<uint32_t>(i);
@@ -395,9 +397,14 @@ void VM::register_chunk_functions(size_t from) {
             Value ctor = Value::make_function(fmeta.variant_name);
             ctor.get_function().variant_id = desc_id;
             globals[name] = ctor;
-            std::string local_alias = Parser::get_exported_function_local_name(name);
-            if (!local_alias.empty()) {
-                globals[local_alias] = ctor;
+            if (starts_with(name, export_prefix)) {
+                size_t i = export_prefix_len;
+                while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+                    ++i;
+                }
+                if (i > export_prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
+                    globals[name.substr(i + 2)] = ctor;
+                }
             }
             continue;
         }
@@ -448,9 +455,14 @@ void VM::register_chunk_functions(size_t from) {
                 fd.jit_native_kind = 14;
             }
 
-            std::string local_alias = Parser::get_exported_function_local_name(name);
-            if (!local_alias.empty()) {
-                globals[local_alias] = globals[name]; // copy with all metadata intact
+            if (starts_with(name, export_prefix)) {
+                size_t i = export_prefix_len;
+                while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+                    ++i;
+                }
+                if (i > export_prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
+                    globals[name.substr(i + 2)] = globals[name]; // copy with all metadata intact
+                }
             }
         }
     }

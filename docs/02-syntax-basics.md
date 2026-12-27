@@ -12,26 +12,37 @@ let name = "Alice";   // Local string
 global config = {};   // Global variable
 ```
 
-Variables without initializers are `null`:
+Variables without initializers are `null`. An uninitialized declaration must
+carry a type annotation:
 
 ```nari
-let uninitialized;    // null
+let uninitialized: any;    // null
 ```
 
-### Type Annotations (Optional)
+### Type Annotations
 
-A `let` or `const` declaration takes no type annotation. The type comes from the
-value:
+A `let` or `const` declaration may either pin a type explicitly or (the common
+case) infer it from the initializer:
 
 ```nari
-let age = 25;
-let name = "Bob";
-let items = [1, 2, 3];
+let age = 25;                    // inferred: int
+let name = "Bob";                // inferred: string
+let items = [1, 2, 3];           // inferred: int[]
 let person = { name: "Alice", age: 30 };
+let pinned: string = "hi";       // explicit annotation
+let later: int;                  // annotation required when uninitialized
+later = 4;
 ```
 
-Annotations are accepted in three places: function parameters, a function return
-type after `->`, and the fields of a `type` or `class` declaration.
+An annotated variable is checked. Assigning a value of the wrong type is a
+compile-time error, and the initializer is re-checked at runtime. 
+An inferred variable instead widens to a union of everything assigned to it.
+
+Annotations are **required** on every parameter and the return type of named
+functions and methods (constructors excepted), and on every `class` field.
+They are also accepted on `let`/`const`/`global` declarations, inside `type`
+declarations, and on lambda parameters. The return type follows the parameter
+list after `->`:
 
 ```nari
 type Person {
@@ -49,7 +60,12 @@ class Point {
 }
 ```
 
-Annotations are documentation only. Nothing checks them at run time.
+Annotations are enforced. The compiler statically checks assignments, calls,
+and returns against them, and values that cross a dynamic boundary at runtime
+(for example, a value stored in an `any` variable) are re-checked by
+`OP_CHECK_TYPE` instructions when they flow into a typed parameter, return, or
+annotated variable. See [Data Types](03-data-types.md#type-expressions) for the
+full set of type expressions.
 
 ### Assignment
 
@@ -111,7 +127,7 @@ print(z);  // null (missing elements become null)
 
 **Destructuring function returns:**
 ```nari
-func getCoordinates() {
+func getCoordinates() -> int[] {
     return [42, 84];
 }
 
@@ -149,7 +165,7 @@ print(baz);  // null (missing properties become null)
 
 **Destructuring function returns:**
 ```nari
-func getUserInfo() {
+func getUserInfo() -> object {
     return { username: "bob123", email: "bob@example.com" };
 }
 
@@ -193,7 +209,7 @@ i--;       // Post-decrement
 Variables declared with `let` are local to their block:
 
 ```nari
-func example() {
+func example() -> void {
     let x = 10;        // Function scope
     
     if (true) {
@@ -212,11 +228,11 @@ Variables declared with `global` are accessible everywhere:
 ```nari
 global appName = "MyApp";
 
-func start() {
+func start() -> void {
     print(appName);    // Accessible
 }
 
-func other() {
+func other() -> void {
     print(appName);    // Also accessible
 }
 ```
@@ -228,7 +244,7 @@ Nari uses lexical (static) scoping - variables are resolved based on where they'
 ```nari
 let outer = "outer";
 
-func makeFunc() {
+func makeFunc() -> any {
     let inner = "inner";
     
     return func() {

@@ -1,8 +1,8 @@
-func suffix(x) {
+func suffix(x: string) -> string {
     return x + "/suffix";
 }
 
-func main() {
+func main() -> void {
     let a = "root";
     let b = suffix(a);
     let c = suffix(b);

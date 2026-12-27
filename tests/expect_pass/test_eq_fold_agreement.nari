@@ -5,17 +5,17 @@
 // op() hides the value from the folder, so the left column below is the folded
 // answer and the right column is the run-time answer.
 
-func op(x) {
+func op(x: any) -> any {
     return x;
 }
 
-func agree(folded, runtime, label) {
+func agree(folded: any, runtime: any, label: string) -> void {
     if (folded != runtime) {
         panic("fold/runtime disagree on " + label + ": folded=" + to_string(folded) + " runtime=" + to_string(runtime));
     }
 }
 
-func expect(actual, want, label) {
+func expect(actual: any, want: bool, label: string) -> void {
     if (actual != want) {
         panic(label + ": expected " + to_string(want) + ", got " + to_string(actual));
     }
@@ -76,7 +76,7 @@ agree(l, op("a") != op("a"), "\"a\" != \"a\"");
 expect(l, false, "\"a\" != \"a\"");
 
 // --- the JIT tiers must agree with the interpreter ---
-func cmp(x, y) {
+func cmp(x: int | string, y: string) -> any {
     return x == y;
 }
 let n = 0;

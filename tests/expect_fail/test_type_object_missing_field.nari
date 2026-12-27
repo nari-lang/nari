@@ -1,0 +1,2 @@
+func read_y(o: { x: int, y: int }) -> int { return o.y; }
+print(read_y({ x: 1 }));

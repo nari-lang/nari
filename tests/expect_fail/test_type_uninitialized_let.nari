@@ -1,0 +1,3 @@
+let uninitialized;
+uninitialized = 1;
+print(uninitialized);

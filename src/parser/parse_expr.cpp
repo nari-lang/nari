@@ -5,6 +5,7 @@
 
 #include "common_data.h"
 #include "parser/parser.h"
+#include "util.h"
 
 namespace Parser {
 
@@ -33,11 +34,7 @@ bool Parser::looks_like_arrow_function() {
     }
     if (i < toks.size() && toks[i].kind == TokenKind::TK_ARROW) {
         ++i;
-        while (i < toks.size() && toks[i].kind != TokenKind::TK_FATARROW && toks[i].kind != TokenKind::TK_SEMICOLON && toks[i].kind != TokenKind::TK_LBRACE &&
-               toks[i].kind != TokenKind::TK_EOF) {
-            ++i;
-        }
-        if (i < toks.size() && toks[i].kind == TokenKind::TK_FATARROW) {
+        if (skip_type_annotation(i) && i < toks.size() && toks[i].kind == TokenKind::TK_FATARROW) {
             return true;
         }
     }
@@ -178,7 +175,7 @@ void Parser::check_statement_boundary() {
     if (nt.kind == TokenKind::TK_EOF || nt.kind == TokenKind::TK_RBRACE || nt.kind == TokenKind::TK_SEMICOLON) {
         return;
     }
-    if (nt.kind == TokenKind::TK_IDENT && (nt.text == "else" || nt.text == "case" || nt.text == "default")) {
+    if (nt.kind == TokenKind::TK_IDENT && is_one_of(nt.text, {"else", "case", "default"})) {
         return;
     }
     if (nt.line == last.line) {
@@ -635,7 +632,7 @@ nari::PatternPtr Parser::parse_pattern() {
 
     if (tok.kind == TokenKind::TK_IDENT) {
         // true, false, null literals
-        if (tok.text == "true" || tok.text == "false" || tok.text == "null") {
+        if (is_one_of(tok.text, {"true", "false", "null"})) {
             auto expr = parse_primary();
             if (recover_failed_) {
                 return {};

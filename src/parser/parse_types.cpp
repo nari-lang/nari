@@ -7,19 +7,152 @@
 
 namespace Parser {
 
+bool Parser::skip_type_annotation(size_t &pos) const {
+    auto skip_postfix = [&](auto &self_primary, size_t &p) -> bool {
+        if (!self_primary(self_primary, p)) {
+            return false;
+        }
+        while (p < toks.size()) {
+            if (toks[p].kind == TokenKind::TK_LBRACKET) {
+                if (p + 1 < toks.size() && toks[p + 1].kind == TokenKind::TK_RBRACKET) {
+                    p += 2;
+                    continue;
+                }
+                if (p + 2 < toks.size() && toks[p + 1].kind == TokenKind::TK_NUMBER && toks[p + 2].kind == TokenKind::TK_RBRACKET) {
+                    p += 3;
+                    continue;
+                }
+                break;
+            }
+            if (toks[p].kind == TokenKind::TK_PROPAGATE || toks[p].kind == TokenKind::TK_QUESTION) {
+                ++p;
+                continue;
+            }
+            break;
+        }
+        return true;
+    };
+
+    auto skip_primary = [&](auto &self_primary, size_t &p) -> bool {
+        if (p >= toks.size() || toks[p].kind == TokenKind::TK_EOF) {
+            return false;
+        }
+        const TokenKind k = toks[p].kind;
+        if (k == TokenKind::TK_IDENT) {
+            ++p;
+            if (p < toks.size() && toks[p].kind == TokenKind::TK_LT) {
+                int depth = 0;
+                do {
+                    if (toks[p].kind == TokenKind::TK_LT) {
+                        ++depth;
+                    } else if (toks[p].kind == TokenKind::TK_GT) {
+                        --depth;
+                    } else if (toks[p].kind == TokenKind::TK_RSHIFT) {
+                        depth -= 2;
+                    }
+                    ++p;
+                } while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF);
+                if (depth > 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (k == TokenKind::TK_LPAREN) {
+            int depth = 1;
+            ++p;
+            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
+                if (toks[p].kind == TokenKind::TK_LPAREN) {
+                    ++depth;
+                } else if (toks[p].kind == TokenKind::TK_RPAREN) {
+                    --depth;
+                }
+                ++p;
+            }
+            if (depth != 0) {
+                return false;
+            }
+            // Function type: (...) => ReturnType
+            if (p < toks.size() && toks[p].kind == TokenKind::TK_FATARROW) {
+                ++p;
+                return skip_type_annotation(p);
+            }
+            return true;
+        }
+        if (k == TokenKind::TK_LBRACKET) {
+            int depth = 1;
+            ++p;
+            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
+                if (toks[p].kind == TokenKind::TK_LBRACKET) {
+                    ++depth;
+                } else if (toks[p].kind == TokenKind::TK_RBRACKET) {
+                    --depth;
+                }
+                ++p;
+            }
+            return depth == 0;
+        }
+        if (k == TokenKind::TK_LBRACE) {
+            int depth = 1;
+            ++p;
+            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
+                if (toks[p].kind == TokenKind::TK_LBRACE) {
+                    ++depth;
+                } else if (toks[p].kind == TokenKind::TK_RBRACE) {
+                    --depth;
+                }
+                ++p;
+            }
+            return depth == 0;
+        }
+        return false;
+    };
+
+    // Optional leading '|'
+    if (pos < toks.size() && toks[pos].kind == TokenKind::TK_PIPE) {
+        ++pos;
+    }
+    if (!skip_postfix(skip_primary, pos)) {
+        return false;
+    }
+    while (pos < toks.size() && toks[pos].kind == TokenKind::TK_PIPE) {
+        ++pos;
+        if (!skip_postfix(skip_primary, pos)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Parser::looks_like_func_keyword_decl() {
-    // func IDENT '(' ... ')' [-> type] '{'
+    // func IDENT ['<' generic params '>'] '(' ... ')' [-> type] '{'
     if (peek().kind != TokenKind::TK_IDENT || peek().text != "func") {
         return false;
     }
     if (peek(1).kind != TokenKind::TK_IDENT) {
         return false;
     }
-    if (peek(2).kind != TokenKind::TK_LPAREN) {
+    size_t lparen = idx + 2;
+    if (toks[lparen].kind == TokenKind::TK_LT) {
+        int gdepth = 1;
+        ++lparen;
+        while (lparen < toks.size() && gdepth > 0 && toks[lparen].kind != TokenKind::TK_EOF) {
+            if (toks[lparen].kind == TokenKind::TK_LT) {
+                ++gdepth;
+            } else if (toks[lparen].kind == TokenKind::TK_GT) {
+                --gdepth;
+            }
+            ++lparen;
+        }
+        if (gdepth != 0) {
+            return false;
+        }
+    }
+    if (lparen >= toks.size() || toks[lparen].kind != TokenKind::TK_LPAREN) {
         return false;
     }
     // find matching RPAREN
-    size_t i = idx + 3;
+    size_t i = lparen + 1;
     int depth = 1;
     while (i < toks.size()) {
         if (toks[i].kind == TokenKind::TK_LPAREN) {
@@ -34,31 +167,12 @@ bool Parser::looks_like_func_keyword_decl() {
         }
         ++i;
     }
-    // after ')' we might have '-> type' or '-> type[]' before '{'
+    // after ')' we might have '-> <type_expr>' before '{'
     size_t next_idx = i + 1;
     if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_ARROW) {
-        // skip '-> type'
-        next_idx++; // skip '->'
-        if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_IDENT) {
-            next_idx++; // skip type name
-            if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_LT) {
-                int generic_depth = 0;
-                do {
-                    if (toks[next_idx].kind == TokenKind::TK_LT) {
-                        ++generic_depth;
-                    } else if (toks[next_idx].kind == TokenKind::TK_GT) {
-                        --generic_depth;
-                    } else if (toks[next_idx].kind == TokenKind::TK_RSHIFT) {
-                        generic_depth -= 2;
-                    }
-                    ++next_idx;
-                } while (next_idx < toks.size() && generic_depth > 0 && toks[next_idx].kind != TokenKind::TK_EOF);
-            }
-            // check for array syntax: type[]
-            if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_LBRACKET && next_idx + 1 < toks.size() &&
-                toks[next_idx + 1].kind == TokenKind::TK_RBRACKET) {
-                next_idx += 2; // skip '[]'
-            }
+        ++next_idx;
+        if (!skip_type_annotation(next_idx)) {
+            return false;
         }
     }
     if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_LBRACE) {
@@ -100,15 +214,15 @@ bool Parser::looks_like_foreach_loop() {
 }
 
 bool Parser::looks_like_type_decl() {
-    // type IDENT { or type IDENT< (generics) or type IDENT IDENT (alias)
+    // type IDENT { or type IDENT< (generics) or type IDENT = TypeExpr or type IDENT BaseType
     if (peek().kind != TokenKind::TK_IDENT || peek().text != "type") {
         return false;
     }
     if (peek(1).kind != TokenKind::TK_IDENT) {
         return false;
     }
-    // Could be type Name { or type Name<T> { or type Alias BaseType
-    if (peek(2).kind == TokenKind::TK_LBRACE || peek(2).kind == TokenKind::TK_LT || peek(2).kind == TokenKind::TK_IDENT) {
+    if (peek(2).kind == TokenKind::TK_LBRACE || peek(2).kind == TokenKind::TK_LT || peek(2).kind == TokenKind::TK_IDENT ||
+        peek(2).kind == TokenKind::TK_EQUAL) {
         return true;
     }
     return false;
@@ -176,12 +290,17 @@ nari::TypeDeclPtr Parser::parse_type_decl() {
         }
 
         while (!is_eof() && peek().kind != TokenKind::TK_RBRACE) {
-            // Parse field: name: type or name: type[]
+            // Parse field: name?: type or name: type[]
             if (peek().kind != TokenKind::TK_IDENT) {
                 error_and_exit("Expected field name in type declaration");
                 return {};
             }
             std::string field_name = next().text;
+            bool is_optional = false;
+            if (peek().kind == TokenKind::TK_QUESTION || peek().kind == TokenKind::TK_PROPAGATE) {
+                next();
+                is_optional = true;
+            }
 
             if (!expect(TokenKind::TK_COLON, "':' after field name")) {
                 return {};
@@ -191,9 +310,9 @@ nari::TypeDeclPtr Parser::parse_type_decl() {
             if (recover_failed_) {
                 return {};
             }
-            type_decl->fields.emplace_back(field_name, std::move(field_type));
+            type_decl->fields.emplace_back(field_name, std::move(field_type), is_optional);
 
-            if (peek().kind == TokenKind::TK_SEMICOLON) {
+            if (peek().kind == TokenKind::TK_SEMICOLON || peek().kind == TokenKind::TK_COMMA) {
                 next();
             }
         }
@@ -201,8 +320,11 @@ nari::TypeDeclPtr Parser::parse_type_decl() {
         if (!expect(TokenKind::TK_RBRACE, "type body end '}'")) {
             return {};
         }
-    } else if (!is_union && peek().kind == TokenKind::TK_IDENT) {
-        // type alias: type NewName ExistingType
+    } else if (!is_union && (peek().kind == TokenKind::TK_EQUAL || peek().kind == TokenKind::TK_IDENT)) {
+        // type alias: type NewName = TypeExpr  OR  type NewName ExistingType
+        if (peek().kind == TokenKind::TK_EQUAL) {
+            next(); // consume '='
+        }
         type_decl->alias_target = parse_type_annotation();
         if (recover_failed_) {
             return {};
@@ -212,18 +334,254 @@ nari::TypeDeclPtr Parser::parse_type_decl() {
             next();
         }
     } else {
-        error_and_exit("Expected '{' for type definition or type name for alias");
+        error_and_exit("Expected '{' for type definition or '=' / type expression for alias");
         return {};
     }
 
     return type_decl;
 }
 
-// type annotation with optional generics
+bool Parser::consume_type_gt() {
+    if (pending_gt_ > 0) {
+        --pending_gt_;
+        return true;
+    }
+    if (peek().kind == TokenKind::TK_GT) {
+        next();
+        return true;
+    }
+    if (peek().kind == TokenKind::TK_RSHIFT) {
+        next();
+        pending_gt_ += 1; // consumed one '>', one '>' left pending
+        return true;
+    }
+    return false;
+}
+
+bool Parser::looks_like_function_type() const {
+    if (peek().kind != TokenKind::TK_LPAREN) {
+        return false;
+    }
+    size_t p = idx + 1;
+    int depth = 1;
+    while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
+        if (toks[p].kind == TokenKind::TK_LPAREN) {
+            ++depth;
+        } else if (toks[p].kind == TokenKind::TK_RPAREN) {
+            --depth;
+        }
+        ++p;
+    }
+    return depth == 0 && p < toks.size() && toks[p].kind == TokenKind::TK_FATARROW;
+}
+
+// TypeScript-like type expression parser:
+//   type_expr    := '|'? postfix_type ('|' postfix_type)*
+//   postfix_type := primary_type ('[]' | '[' NUMBER ']' | '?')*
+//   primary_type := '(' func_params ')' '=>' type_expr
+//                 | '(' type_expr ')'
+//                 | '[' (type_expr (',' type_expr)* ','?)? ']'
+//                 | '{' (IDENT '?'? ':' type_expr (',' | ';')?)* '}'
+//                 | IDENT ('<' type_expr (',' type_expr)* '>')?
 std::unique_ptr<nari::TypeAnnotation> Parser::parse_type_annotation() {
     if (recover_failed_) {
         return nullptr;
     }
+    // Optional leading '|'
+    if (peek().kind == TokenKind::TK_PIPE) {
+        next();
+    }
+    auto first = parse_postfix_type();
+    if (recover_failed_ || !first) {
+        return nullptr;
+    }
+    if (peek().kind != TokenKind::TK_PIPE) {
+        return first;
+    }
+    std::vector<nari::TypeAnnotationPtr> members;
+    members.push_back(std::move(first));
+    while (peek().kind == TokenKind::TK_PIPE) {
+        next(); // consume '|'
+        auto rhs = parse_postfix_type();
+        if (recover_failed_ || !rhs) {
+            return nullptr;
+        }
+        members.push_back(std::move(rhs));
+    }
+    return nari::TypeAnnotation::make_union(std::move(members));
+}
+
+std::unique_ptr<nari::TypeAnnotation> Parser::parse_postfix_type() {
+    auto base = parse_primary_type();
+    if (recover_failed_ || !base) {
+        return nullptr;
+    }
+    while (!is_eof() && pending_gt_ == 0) {
+        if (peek().kind == TokenKind::TK_LBRACKET) {
+            next(); // consume '['
+            if (peek().kind == TokenKind::TK_RBRACKET) {
+                next(); // consume ']'
+                base = nari::TypeAnnotation::make_array(std::move(base));
+            } else {
+                if (peek().kind != TokenKind::TK_NUMBER) {
+                    error_and_exit("Expected a positive integer fixed array size");
+                    return {};
+                }
+                const std::string count_text = next().text;
+                if (count_text.empty() || count_text.find_first_not_of("0123456789") != std::string::npos) {
+                    error_and_exit("Fixed array size must be a positive integer literal");
+                    return {};
+                }
+                char *end = nullptr;
+                unsigned long long count = std::strtoull(count_text.c_str(), &end, 10);
+                if (!end || *end != '\0' || count == 0 || count > nari::MAX_FIXED_ARRAY_COUNT) {
+                    error_and_exit("Fixed array size is out of range");
+                    return {};
+                }
+                if (!expect(TokenKind::TK_RBRACKET, "']' after fixed array size")) {
+                    return {};
+                }
+                if (base->kind != nari::TypeKind::Named || base->is_array || base->fixed_array_count > 0) {
+                    error_and_exit("Fixed array size is only supported on named element types");
+                    return {};
+                }
+                base->fixed_array_count = static_cast<size_t>(count);
+            }
+        } else if (peek().kind == TokenKind::TK_PROPAGATE || peek().kind == TokenKind::TK_QUESTION) {
+            next(); // consume '?'
+            base = nari::TypeAnnotation::make_optional(std::move(base));
+        } else {
+            break;
+        }
+    }
+    return base;
+}
+
+std::unique_ptr<nari::TypeAnnotation> Parser::parse_primary_type() {
+    if (recover_failed_) {
+        return nullptr;
+    }
+
+    // Function type (...) => Ret  OR  Parenthesized type (T)
+    if (peek().kind == TokenKind::TK_LPAREN) {
+        if (looks_like_function_type()) {
+            next(); // consume '('
+            auto fn_type = std::make_unique<nari::TypeAnnotation>();
+            fn_type->kind = nari::TypeKind::Function;
+            while (!is_eof() && peek().kind != TokenKind::TK_RPAREN) {
+                bool is_rest = false;
+                if (peek().kind == TokenKind::TK_ELLIPSIS) {
+                    next();
+                    is_rest = true;
+                }
+                std::string pname;
+                bool is_opt = false;
+                // Check for named param: IDENT ':' Type  OR  IDENT '?' ':' Type
+                if (peek().kind == TokenKind::TK_IDENT &&
+                    (peek(1).kind == TokenKind::TK_COLON ||
+                     ((peek(1).kind == TokenKind::TK_PROPAGATE || peek(1).kind == TokenKind::TK_QUESTION) && peek(2).kind == TokenKind::TK_COLON))) {
+                    pname = next().text;
+                    if (peek().kind == TokenKind::TK_PROPAGATE || peek().kind == TokenKind::TK_QUESTION) {
+                        next();
+                        is_opt = true;
+                    }
+                    next(); // consume ':'
+                }
+                auto ptype = parse_type_annotation();
+                if (recover_failed_ || !ptype) {
+                    return nullptr;
+                }
+                fn_type->func_params.emplace_back(std::move(pname), std::move(ptype), is_opt, is_rest);
+                if (peek().kind == TokenKind::TK_COMMA) {
+                    next();
+                } else if (peek().kind != TokenKind::TK_RPAREN) {
+                    error_and_exit("Expected ',' or ')' in function type parameter list");
+                    return nullptr;
+                }
+            }
+            if (!expect(TokenKind::TK_RPAREN, "')' after function type parameters")) {
+                return nullptr;
+            }
+            if (!expect(TokenKind::TK_FATARROW, "'=>' in function type")) {
+                return nullptr;
+            }
+            fn_type->return_type = parse_type_annotation();
+            if (recover_failed_ || !fn_type->return_type) {
+                return nullptr;
+            }
+            return fn_type;
+        }
+        // Parenthesized type: (T)
+        next(); // consume '('
+        auto inner = parse_type_annotation();
+        if (recover_failed_ || !inner) {
+            return nullptr;
+        }
+        if (!expect(TokenKind::TK_RPAREN, "')' after parenthesized type")) {
+            return nullptr;
+        }
+        return inner;
+    }
+
+    // Tuple type: [T1, T2, ...]
+    if (peek().kind == TokenKind::TK_LBRACKET) {
+        next(); // consume '['
+        auto tup = std::make_unique<nari::TypeAnnotation>();
+        tup->kind = nari::TypeKind::Tuple;
+        while (!is_eof() && peek().kind != TokenKind::TK_RBRACKET) {
+            auto elem = parse_type_annotation();
+            if (recover_failed_ || !elem) {
+                return nullptr;
+            }
+            tup->tuple_types.push_back(std::move(elem));
+            if (peek().kind == TokenKind::TK_COMMA) {
+                next();
+            } else if (peek().kind != TokenKind::TK_RBRACKET) {
+                error_and_exit("Expected ',' or ']' in tuple type");
+                return nullptr;
+            }
+        }
+        if (!expect(TokenKind::TK_RBRACKET, "']' after tuple type")) {
+            return nullptr;
+        }
+        return tup;
+    }
+
+    // Structural object type: { x: int, y?: string }
+    if (peek().kind == TokenKind::TK_LBRACE) {
+        next(); // consume '{'
+        auto obj = std::make_unique<nari::TypeAnnotation>();
+        obj->kind = nari::TypeKind::Object;
+        while (!is_eof() && peek().kind != TokenKind::TK_RBRACE) {
+            if (peek().kind != TokenKind::TK_IDENT && peek().kind != TokenKind::TK_STRING) {
+                error_and_exit("Expected field name in object type");
+                return nullptr;
+            }
+            std::string fname = next().text;
+            bool is_opt = false;
+            if (peek().kind == TokenKind::TK_PROPAGATE || peek().kind == TokenKind::TK_QUESTION) {
+                next();
+                is_opt = true;
+            }
+            if (!expect(TokenKind::TK_COLON, "':' after object type field name")) {
+                return nullptr;
+            }
+            auto ftype = parse_type_annotation();
+            if (recover_failed_ || !ftype) {
+                return nullptr;
+            }
+            obj->object_fields.emplace_back(std::move(fname), std::move(ftype), is_opt);
+            if (peek().kind == TokenKind::TK_COMMA || peek().kind == TokenKind::TK_SEMICOLON) {
+                next();
+            }
+        }
+        if (!expect(TokenKind::TK_RBRACE, "'}' after object type")) {
+            return nullptr;
+        }
+        return obj;
+    }
+
+    // Named type: IDENT ('<' type_expr (',' type_expr)* '>')?
     if (peek().kind != TokenKind::TK_IDENT) {
         error_and_exit("Expected type name");
         return {};
@@ -231,36 +589,27 @@ std::unique_ptr<nari::TypeAnnotation> Parser::parse_type_annotation() {
     std::string type_name = next().text;
     auto type_ann = std::make_unique<nari::TypeAnnotation>(type_name);
 
-    parse_generic_arguments(type_ann.get());
-    if (recover_failed_) {
-        return {};
-    }
-
-    if (peek().kind == TokenKind::TK_LBRACKET) {
-        next(); // consume '['
-        if (peek().kind == TokenKind::TK_RBRACKET) {
-            next(); // consume ']'
-            type_ann->is_array = true;
-        } else {
-            if (peek().kind != TokenKind::TK_NUMBER) {
-                error_and_exit("Expected a positive integer fixed array size");
-                return {};
+    if (pending_gt_ == 0 && peek().kind == TokenKind::TK_LT) {
+        next(); // consume '<'
+        while (!is_eof()) {
+            if (pending_gt_ > 0 || peek().kind == TokenKind::TK_GT || peek().kind == TokenKind::TK_RSHIFT) {
+                break;
             }
-            const std::string count_text = next().text;
-            if (count_text.empty() || count_text.find_first_not_of("0123456789") != std::string::npos) {
-                error_and_exit("Fixed array size must be a positive integer literal");
-                return {};
+            auto arg = parse_type_annotation();
+            if (recover_failed_ || !arg) {
+                return nullptr;
             }
-            char *end = nullptr;
-            unsigned long long count = std::strtoull(count_text.c_str(), &end, 10);
-            if (!end || *end != '\0' || count == 0 || count > nari::MAX_FIXED_ARRAY_COUNT) {
-                error_and_exit("Fixed array size is out of range");
-                return {};
+            type_ann->generic_params.push_back(arg->to_string());
+            type_ann->generic_args.push_back(std::move(arg));
+            if (pending_gt_ == 0 && peek().kind == TokenKind::TK_COMMA) {
+                next();
+            } else {
+                break;
             }
-            if (!expect(TokenKind::TK_RBRACKET, "']' after fixed array size")) {
-                return {};
-            }
-            type_ann->fixed_array_count = static_cast<size_t>(count);
+        }
+        if (!consume_type_gt()) {
+            error_and_exit("Expected '>' after generic type arguments");
+            return nullptr;
         }
     }
 
@@ -496,12 +845,15 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
         const Token &fieldTok = next();
         std::string field_name = fieldTok.text;
 
-        if (!expect(TokenKind::TK_COLON, "':' after field name")) {
-            return {};
-        }
-
-        auto field_type = parse_type_annotation();
-        if (recover_failed_) {
+        nari::TypeAnnotationPtr field_type = nullptr;
+        if (peek().kind == TokenKind::TK_COLON) {
+            next();
+            field_type = parse_type_annotation();
+            if (recover_failed_) {
+                return {};
+            }
+        } else if (peek().kind != TokenKind::TK_EQUAL && peek().kind != TokenKind::TK_SEMICOLON) {
+            error_and_exit("Expected ':' after field name");
             return {};
         }
 

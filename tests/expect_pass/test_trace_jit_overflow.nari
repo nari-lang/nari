@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func count_past_int48() {
+func count_past_int48() -> number {
     let value = 140737488355300;
     let i = 0;
     while (i < 50) {
@@ -10,7 +10,7 @@ func count_past_int48() {
     return value;
 }
 
-func count_below_int48() {
+func count_below_int48() -> number {
     let value = -140737488355308;
     let i = 0;
     while (i < 50) {
@@ -20,7 +20,7 @@ func count_below_int48() {
     return value;
 }
 
-func make_counter() {
+func make_counter() -> any {
     let value = 140737488355300;
     return func() {
         value = value + 1;
@@ -28,7 +28,7 @@ func make_counter() {
     };
 }
 
-func count_capture_past_int48() {
+func count_capture_past_int48() -> any {
     let counter = make_counter();
     let i = 0;
     while (i < 50) {
@@ -38,7 +38,7 @@ func count_capture_past_int48() {
     return counter();
 }
 
-func multiply_past_int64() {
+func multiply_past_int64() -> number {
     let value = 2;
     let product = 0;
     let i = 0;
@@ -51,7 +51,7 @@ func multiply_past_int64() {
     return product;
 }
 
-func start() {
+func start() -> void {
     let local_value = count_past_int48();
     assert(typeof(local_value) == "float", "local integer overflow must promote to float");
     assert(local_value == 140737488355350.0, "local integer overflow changed the value");

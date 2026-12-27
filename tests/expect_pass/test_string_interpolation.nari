@@ -37,7 +37,7 @@ let numbers = [1, 2, 3];
 print(`First: {numbers[0]}, Second: {numbers[1]}, Third: {numbers[2]}`);
 
 // function call in interpolation
-func double(n) {
+func double(n: int) -> any {
     return n * 2;
 }
 print(`Double of 7 is {double(7)}`);
@@ -50,5 +50,5 @@ print(`Hypotenuse of {a} and {b} is approximately {hyp}`);
 print(`Hypotenuse rounded: {hyp:.3f}`);
 print(`Integer formatted as fixed-point: {value:.2f}`);
 // null coalescing in interpolation
-let missing;
+let missing: any;
 print(`Value: {missing ?? "default"}`);

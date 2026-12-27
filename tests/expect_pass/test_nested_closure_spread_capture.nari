@@ -1,4 +1,4 @@
-func make_spreader() {
+func make_spreader() -> any {
     let values = [1, 2, 3];
     return func() {
         return func() {

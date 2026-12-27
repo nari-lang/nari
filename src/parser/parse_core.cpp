@@ -9,6 +9,7 @@
 #include "file_io.h"
 #include "parser/parser.h"
 #include "stdio_utils.h"
+#include "util.h"
 
 #include <optional>
 
@@ -18,17 +19,6 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
     std::vector<FunctionPtr> functions;
     const std::string module_name = current_module_key();
 
-    // Detect "use strict" directive: a bare string literal as the very first
-    // token sequence before any real statement.
-    // Matches both: "use strict"  and  "use strict";
-    if (peek().kind == TokenKind::TK_STRING && peek().text == "use strict") {
-        next(); // consume the string token
-        if (peek().kind == TokenKind::TK_SEMICOLON) {
-            next();
-        }
-        this->strict_mode = true;
-    }
-
     // collect top-level statements into synthetic __top_level__ function
     auto top_block = std::make_unique<nari::BlockStmt>();
 
@@ -36,7 +26,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         namespace fs = nari::fs;
 
         const std::string ext = fs::Path(path).extension().string();
-        if (ext == ".so" || ext == ".dll" || ext == ".dylib") {
+        if (is_one_of(ext, {".so", ".dll", ".dylib"})) {
             return true;
         }
 
@@ -266,7 +256,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 if (recover_mode) {
                     auto included = parse_program_recovering(included_src, false);
                     for (auto &error : included.errors) {
-                        errors_.push_back(std::move(error));
+                        this->errors.push_back(std::move(error));
                     }
                     for (auto &f : included.functions) {
                         functions.push_back(std::move(f));
@@ -393,7 +383,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 return true;
             }
 
-            if (peek().kind == TokenKind::TK_IDENT && (peek().text == "let" || peek().text == "global" || peek().text == "const")) {
+            if (peek().kind == TokenKind::TK_IDENT && is_one_of(peek().text, {"let", "global", "const"})) {
                 auto stmt = parse_stmt();
                 if (recover_failed_) {
                     return false;
@@ -649,7 +639,6 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
 
         auto top_fn = std::make_unique<nari::Function>();
         top_fn->name = per_module_name;
-        top_fn->strict_mode = this->strict_mode;
         top_fn->origin_module = current_origin_module;
 
         // attach location info if possible
@@ -794,13 +783,10 @@ void Parser::error_and_exit(const std::string &msg) {
         col = tok->col;
     }
 
-    // Recovery mode: record the diagnostic and bail out. Callers must
-    // check recover_failed_ (or a null/false result) and return their
-    // failure value promptly so the per-iteration loop can synchronize.
-    // Only the first error per statement is recorded.
+    // Recovery mode: record the diagnostic and bail out.
     if (this->recover_mode) {
         if (!recover_failed_) {
-            errors_.push_back({ use_fname, line, col, msg });
+            this->errors.push_back({ use_fname, line, col, msg });
         }
         recover_failed_ = true;
         return;

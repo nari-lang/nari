@@ -10,11 +10,11 @@ Import functions and variables from another file:
 
 ```nari
 // math_utils.nari
-func add(a, b) {
+func add(a: number, b: number) -> number {
     return a + b;
 }
 
-func multiply(a, b) {
+func multiply(a: number, b: number) -> number {
     return a * b;
 }
 
@@ -135,7 +135,7 @@ if (DEBUG) {
 
 global connection = null;
 
-func __init__() {
+func __init__() -> void {
     // This runs when module is imported
     connection = { 
         host: "localhost",
@@ -173,7 +173,7 @@ global DB = {
 // lib.nari
 print("Lib module loaded");  // Printed once
 
-func helper() {
+func helper() -> int {
     return 42;
 }
 ```
@@ -200,25 +200,29 @@ import "third.nari";   // Finally this
 
 ## Standard Library
 
-The standard library is automatically imported:
+The prelude is automatically available in every file, while the rest of the
+standard library is imported explicitly:
 
 ```nari
-// No import needed for these globals:
-// - Math, fs, http, net, JSON, Object, Array, String
-// - platform, process, Spawn, yield, stdlib_version
+// Prelude globals (no import needed):
+// - Math, Object, Array, String, Spawn
+// - yield, stdlib_version
 // - Ok, Err, Some, None
 
 print(Math.sqrt(16));        // 4
 print(stdlib_version);       // release version, e.g. "0.5.0"
+
+// Standard modules use explicit imports:
+import { JSON } from "std/serialization";
+import net from "std/net";
 ```
 
 There is no `system` module and no `io` module. Standard input lives on
-`process.stdin`, and file operations live on `fs`.
+`process.stdin` (import `process` from `"std/process"`), and file operations
+live on `fs` (`import fs from "std/fs"`).
 
-These names are already bound, so do not reuse them. A top-level
-`func process(x) { ... }` is **silently ignored** because the `process` global
-wins, and the same declaration nested inside another function is a parse error.
-Pick a different name.
+Prelude names are already bound, so do not reuse them. A top-level
+`func process(x: any) -> void { ... }` can shadow an imported module binding, pick a different name for user functions.
 
 See [Standard Library](12-stdlib.md) for details.
 
@@ -382,7 +386,7 @@ Make it clear what's exported:
 // user.nari
 
 // Private helper
-func validateEmail(email) {
+func validateEmail(email: string) -> bool {
     return email.index_of("@") != -1;
 }
 

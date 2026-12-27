@@ -618,7 +618,7 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                     if (!sym->inferred_type.empty()) {
                         return sym->inferred_type;
                     }
-                    // let r = some.call(...) — resolve the assigned call.
+                    // let r = some.call(...), resolve the assigned call.
                     for (const auto &dl : lsp_split_lines(docs[uri].content)) {
                         std::string t = dl;
                         size_t tb = t.find_first_not_of(" \t");

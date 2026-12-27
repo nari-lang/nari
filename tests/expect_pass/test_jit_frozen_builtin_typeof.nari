@@ -2,7 +2,7 @@ import { assert } from "../lib/assert.nari";
 
 class Sample {}
 
-func start() {
+func start() -> void {
     let values = [none, 42, 1.5, "text", true, [1], { key: 1 }, start, /x/, Sample()];
     let expected = ["null", "int", "float", "string", "bool", "array", "object", "function", "regex", "Sample"];
 

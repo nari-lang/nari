@@ -40,6 +40,7 @@ inline const char *dlerror() {
 #endif
 
 #include "core_types.h"
+#include "util.h"
 #include <ffi.h>
 
 class ScriptRuntime;
@@ -65,40 +66,40 @@ enum class FFIType {
 
 // Shared name -> FFIType mapping (single source for builtins/ffi.cpp + ffi.cpp).
 inline FFIType ffi_type_from_name(const std::string &name, FFIType fallback) {
-    if (name == "f32" || name == "float") {
+    if (is_one_of(name, {"f32", "float"})) {
         return FFIType::Float;
     }
-    if (name == "f64" || name == "double") {
+    if (is_one_of(name, {"f64", "double"})) {
         return FFIType::Double;
     }
-    if (name == "i8" || name == "int8" || name == "char") {
+    if (is_one_of(name, {"i8", "int8", "char"})) {
         return FFIType::Int8;
     }
-    if (name == "u8" || name == "uint8" || name == "uchar" || name == "byte") {
+    if (is_one_of(name, {"u8", "uint8", "uchar", "byte"})) {
         return FFIType::UInt8;
     }
-    if (name == "i16" || name == "int16" || name == "short") {
+    if (is_one_of(name, {"i16", "int16", "short"})) {
         return FFIType::Int16;
     }
-    if (name == "u16" || name == "uint16" || name == "ushort" || name == "word") {
+    if (is_one_of(name, {"u16", "uint16", "ushort", "word"})) {
         return FFIType::UInt16;
     }
-    if (name == "i32" || name == "int" || name == "int32") {
+    if (is_one_of(name, {"i32", "int", "int32"})) {
         return FFIType::Int32;
     }
-    if (name == "i64" || name == "long" || name == "int64") {
+    if (is_one_of(name, {"i64", "long", "int64"})) {
         return FFIType::Int64;
     }
-    if (name == "u32" || name == "uint" || name == "uint32") {
+    if (is_one_of(name, {"u32", "uint", "uint32"})) {
         return FFIType::UInt32;
     }
-    if (name == "u64" || name == "ulong" || name == "uint64") {
+    if (is_one_of(name, {"u64", "ulong", "uint64"})) {
         return FFIType::UInt64;
     }
-    if (name == "bool" || name == "boolean") {
+    if (is_one_of(name, {"bool", "boolean"})) {
         return FFIType::Bool;
     }
-    if (name == "string" || name == "pointer") {
+    if (is_one_of(name, {"string", "pointer"})) {
         return FFIType::Pointer;
     }
     if (name == "void") {

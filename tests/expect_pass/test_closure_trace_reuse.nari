@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func make_counter() {
+func make_counter() -> any {
     let n = 0;
     return func() {
         n = n + 1;
@@ -8,7 +8,7 @@ func make_counter() {
     };
 }
 
-func run_counter_loop(limit) {
+func run_counter_loop(limit: int) -> int {
     let counter = make_counter();
     let total = 0;
     for (let i = 0; i < limit; i++) {

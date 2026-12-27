@@ -2,7 +2,7 @@ import platform from "std/platform";
 import process from "std/process";
 import fs from "std/fs";
 import { JSON } from "std/serialization";
-func usage() {
+func usage() -> void {
     print("Usage: ffi_bindgen.nari --input <header.h> --output <bindings.nari> [options]")
     print("Options:")
     print("  --cc <compiler>        C preprocessor driver to use (default: cc)")
@@ -22,15 +22,15 @@ func usage() {
     print("  --help                 Show this help")
 }
 
-func die(message) {
+func die(message: string) -> void {
     panic("ffi_bindgen: " + message);
 }
 
-func isWindows() {
+func isWindows() -> bool {
     return platform.os == "windows";
 }
 
-func shellQuote(text) {
+func shellQuote(text: string) -> string {
     if (isWindows()) {
         if (!text.contains(" ") && !text.contains("\"")) {
             return text
@@ -40,24 +40,24 @@ func shellQuote(text) {
     return "'" + text.replace_all("'", "'\"'\"'") + "'"
 }
 
-func isMSVCCompiler(cc) {
+func isMSVCCompiler(cc: string) -> bool {
     let base = compilerBasename(cc)
     return base == "cl" || base == "cl.exe"
 }
 
-func compilerBasename(cc) {
+func compilerBasename(cc: string) -> string {
     let slash = cc.last_index_of("/")
     let backslash = cc.last_index_of("\\")
     let cut = slash > backslash ? slash : backslash
     return (cut >= 0 ? cc.substr(cut + 1) : cc).to_lower()
 }
 
-func isClangClCompiler(cc) {
+func isClangClCompiler(cc: string) -> bool {
     let base = compilerBasename(cc)
     return base == "clang-cl" || base == "clang-cl.exe"
 }
 
-func pathJoin(base, name) {
+func pathJoin(base: string, name: string) -> string {
     if (base == null || base == "") return name
     if (name == null || name == "") return base
     let last = base.char_at(base.length() - 1)
@@ -68,29 +68,29 @@ func pathJoin(base, name) {
 }
 
 // fs.exists is async (returns a Spawn handle), so always await it.
-func pathExists(path) {
+func pathExists(path: string) -> bool {
     return fs.exists(path).await == true
 }
 
-func is_whitespace(ch) {
+func is_whitespace(ch: string) -> bool {
     return ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
 }
 
-func isAlpha(ch) {
+func isAlpha(ch: string) -> bool {
     let c = ch.char_code_at(0)
     return ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || ch == "_")
 }
 
-func isDigit(ch) {
+func isDigit(ch: string) -> bool {
     let c = ch.char_code_at(0)
     return c >= 48 && c <= 57
 }
 
-func isAlnum(ch) {
+func isAlnum(ch: string) -> bool {
     return isAlpha(ch) || isDigit(ch)
 }
 
-func isQualifier(tok) {
+func isQualifier(tok: string) -> bool {
     return tok == "const" || tok == "volatile" || tok == "restrict" || tok == "__restrict" ||
         tok == "__restrict__" || tok == "register" ||
         tok == "extern" || tok == "static" || tok == "inline" || tok == "__inline" ||
@@ -98,11 +98,11 @@ func isQualifier(tok) {
         tok == "__attribute__" || tok == "__extension__"
 }
 
-func trim(text) {
+func trim(text: string) -> string {
     return text.trim()
 }
 
-func basenameNoExt(path) {
+func basenameNoExt(path: string) -> string {
     let slash = path.last_index_of("/")
     let backslash = path.last_index_of("\\")
     let cut = slash > backslash ? slash : backslash
@@ -114,7 +114,7 @@ func basenameNoExt(path) {
     return name
 }
 
-func dirBasename(path) {
+func dirBasename(path: string) -> string {
     let slash = path.last_index_of("/")
     let backslash = path.last_index_of("\\")
     let cut = slash > backslash ? slash : backslash
@@ -126,7 +126,7 @@ func dirBasename(path) {
     return cut2 >= 0 ? dir.substr(cut2 + 1) : dir
 }
 
-func sanitizeIdentifier(text) {
+func sanitizeIdentifier(text: string) -> string {
     let out = ""
     let i = 0
     while (i < text.length()) {
@@ -150,7 +150,7 @@ func sanitizeIdentifier(text) {
 // Nari reserved words that can't be used as plain identifiers.
 // C parameter names sometimes collide with these (e.g. a parameter literally named `func`),
 // so we suffix any such name with an underscore.
-func isNariKeyword(word) {
+func isNariKeyword(word: string) -> bool {
     let kw = {
         "func": true, "async": true, "let": true, "global": true,
         "return": true, "if": true, "else": true, "for": true, "while": true,
@@ -163,7 +163,7 @@ func isNariKeyword(word) {
     return kw.has_key(word)
 }
 
-func safeParamName(name) {
+func safeParamName(name: string) -> string {
     let ident = sanitizeIdentifier(name)
     if (isNariKeyword(ident)) {
         return ident + "_"
@@ -171,7 +171,7 @@ func safeParamName(name) {
     return ident
 }
 
-func pascalCaseName(text) {
+func pascalCaseName(text: string) -> string {
     let clean = sanitizeIdentifier(text)
     let parts = clean.split("_")
     let out = ""
@@ -184,7 +184,7 @@ func pascalCaseName(text) {
     return out == "" ? "Bindings" : out
 }
 
-func tokenize(text) {
+func tokenize(text: string) -> string[] {
     let tokens = []
     let i = 0
     let len = text.length()
@@ -293,14 +293,14 @@ func tokenize(text) {
     return tokens
 }
 
-func arrayInner(value) {
+func arrayInner(value: any) -> any[] {
     if (value == null || typeof(value) != "array") {
         return []
     }
     return value
 }
 
-func objectProp(obj, key) {
+func objectProp(obj: any, key: string) -> any {
     if (obj == null || typeof(obj) != "object") {
         return null
     }
@@ -308,7 +308,7 @@ func objectProp(obj, key) {
     return obj[key]
 }
 
-func joinTokens(tokens, sep) {
+func joinTokens(tokens: string[], sep: string) -> string {
     if (tokens.length() == 0) {
         return ""
     }
@@ -322,7 +322,7 @@ func joinTokens(tokens, sep) {
     return out
 }
 
-func removeQualifiers(tokens) {
+func removeQualifiers(tokens: string[]) -> string[] {
     let out = []
     for (tok in tokens) {
         if (!isQualifier(tok)) {
@@ -332,7 +332,7 @@ func removeQualifiers(tokens) {
     return out
 }
 
-func splitTopLevel(tokens, sep) {
+func splitTopLevel(tokens: string[], sep: string) -> string[][] {
     let groups = []
     let current = []
     let paren = 0
@@ -369,7 +369,7 @@ func splitTopLevel(tokens, sep) {
     return groups
 }
 
-func collectDeclarations(text) {
+func collectDeclarations(text: string) -> string[][] {
     let decls = []
     let current = []
     let paren = 0
@@ -417,7 +417,7 @@ func collectDeclarations(text) {
     return decls
 }
 
-func primitiveNariType(baseTokens, abi) {
+func primitiveNariType(baseTokens: string[], abi: string) -> string | null {
     let text = joinTokens(baseTokens, " ")
 
     if (text == "void") return "void"
@@ -446,7 +446,7 @@ func primitiveNariType(baseTokens, abi) {
     return null
 }
 
-func ffiStringForPrimitive(nariType) {
+func ffiStringForPrimitive(nariType: string) -> string {
     if (nariType == "void") return "void"
     if (nariType == "i8") return "i8"
     if (nariType == "u8") return "u8"
@@ -463,7 +463,7 @@ func ffiStringForPrimitive(nariType) {
     return nariType
 }
 
-func hexDigitValue(ch) {
+func hexDigitValue(ch: string) -> int {
     let code = ch.char_code_at(0)
     if (code >= 48 && code <= 57) return code - 48
     if (code >= 65 && code <= 70) return code - 55
@@ -471,7 +471,7 @@ func hexDigitValue(ch) {
     return -1
 }
 
-func parseIntegerLiteral(tok) {
+func parseIntegerLiteral(tok: string | null) -> number | null {
     if (tok == null || tok == "") return null
     let end = tok.length()
     while (end > 0) {
@@ -503,7 +503,7 @@ func parseIntegerLiteral(tok) {
     return to_number(core)
 }
 
-func stripNumericSuffix(tok) {
+func stripNumericSuffix(tok: string) -> string {
     if (tok == null || tok == "") return tok
     // C numeric literals can have any combination of u/U/l/L/f/F suffixes,
     // and MSVC also accepts i8/i16/i32/i64/ui8/ui16/ui32/ui64 ("1ui64", "0xFFi64", ...).
@@ -545,7 +545,7 @@ func stripNumericSuffix(tok) {
 // Strip C-style casts from a token stream: `( type ) value` and `( type * ) value`.
 // Used by the macro renderer so common patterns like `((HWND)-1)` or `((void*)0)`
 // come through as `-1` and `0` instead of mangled syntax that won't parse as Nari.
-func looksLikeCTypeName(tok, typeNames) {
+func looksLikeCTypeName(tok: string, typeNames: object | null) -> bool {
     if (tok == null || tok == "") return false
     if (!isAlpha(tok.char_at(0))) return false
     // Known typedef / struct names from the header (e.g. Sint8, Uint32).
@@ -577,7 +577,7 @@ func looksLikeCTypeName(tok, typeNames) {
     return false
 }
 
-func canStartExpression(tok) {
+func canStartExpression(tok: string | null) -> bool {
     if (tok == null) return false
     if (tok == "(" || tok == "-" || tok == "+" || tok == "!" || tok == "~") return true
     if (tok.length() == 0) return false
@@ -589,7 +589,7 @@ func canStartExpression(tok) {
     return false
 }
 
-func stripCStyleCasts(tokens, typeNames) {
+func stripCStyleCasts(tokens: string[], typeNames: object | null) -> string[] {
     // walk through tokens, collapsing `( <typename> [*]* )` cast expressions.
     let out = []
     let i = 0
@@ -622,7 +622,7 @@ func stripCStyleCasts(tokens, typeNames) {
     return out
 }
 
-func renderedMacroBodyLooksValid(tokens) {
+func renderedMacroBodyLooksValid(tokens: string[]) -> bool {
     if (tokens == null || tokens.length() == 0) return false
     let depth = 0
     let i = 0
@@ -693,7 +693,7 @@ func renderedMacroBodyLooksValid(tokens) {
 
 // A "value operand" token is a literal or identifier (as opposed to an operator or bracket).
 // Two of them in a row means an implicit concatenation we can't render.
-func isMacroOperandToken(tok) {
+func isMacroOperandToken(tok: string) -> bool {
     if (tok == null || tok == "") return false
     let c = tok.char_at(0)
     if (c == "\"") return true
@@ -702,7 +702,7 @@ func isMacroOperandToken(tok) {
     return false
 }
 
-func renderMacroExprTokens(tokens, typeNames, valueIdents) {
+func renderMacroExprTokens(tokens: string[], typeNames: object | null, valueIdents: object) -> string | null {
     let processed = stripCStyleCasts(tokens, typeNames)
     if (!renderedMacroBodyLooksValid(processed)) {
         return null
@@ -742,7 +742,7 @@ func renderMacroExprTokens(tokens, typeNames, valueIdents) {
     return joinTokens(out, " ")
 }
 
-func evalEnumExpr(tokens, values) {
+func evalEnumExpr(tokens: string[], values: object) -> number | null {
     if (tokens == null || tokens.length() == 0) {
         return null
     }
@@ -888,7 +888,7 @@ func evalEnumExpr(tokens, values) {
     return value
 }
 
-func parseEnumDecl(tokens, globalEnumValues) {
+func parseEnumDecl(tokens: string[], globalEnumValues: object) -> null | object {
     let isTypedef = tokens.length() > 0 && tokens[0] == "typedef"
     let pos = isTypedef ? 1 : 0
     if (pos >= tokens.length() || tokens[pos] != "enum") {
@@ -999,7 +999,7 @@ func parseEnumDecl(tokens, globalEnumValues) {
     }
 }
 
-func enumAliasInfo(tokens) {
+func enumAliasInfo(tokens: string[]) -> object {
     let isTypedef = tokens.length() > 0 && tokens[0] == "typedef"
     let pos = isTypedef ? 1 : 0
     if (pos >= tokens.length() || tokens[pos] != "enum") {
@@ -1048,7 +1048,7 @@ func enumAliasInfo(tokens) {
     return { name: aliases.length() > 0 ? aliases[0] : tagName, aliases: aliases }
 }
 
-func stripLineComment(text) {
+func stripLineComment(text: string) -> string {
     let inString = false
     let i = 0
     while (i + 1 < text.length()) {
@@ -1067,7 +1067,7 @@ func stripLineComment(text) {
     return text.trim()
 }
 
-func collectObjectMacros(text) {
+func collectObjectMacros(text: string) -> object[] {
     let macros = []
     let lines = text.split("\n")
     for (line in lines) {
@@ -1107,7 +1107,7 @@ func collectObjectMacros(text) {
 
 // collect every object-like #define from a preprocessor defines dump.
 // this pulls in macros transitively from every #include the preprocessor expanded.
-func parseLineMarkerPath(trimmed) {
+func parseLineMarkerPath(trimmed: string) -> string | null {
     if (!trimmed.starts_with("# ")) return null
     let q1 = trimmed.index_of("\"")
     if (q1 < 0) return null
@@ -1125,7 +1125,7 @@ func parseLineMarkerPath(trimmed) {
 
 // decide whether a macro from `origin` belongs to the library being bound.
 // `wantedDir` is the directory basename of the user's input header
-func macroOriginWanted(origin, wantedDir, inputPath) {
+func macroOriginWanted(origin: string, wantedDir: string, inputPath: string) -> bool {
     if (origin == null) return true
     if (origin == inputPath) return true
     if (origin.starts_with("<")) return false
@@ -1138,7 +1138,7 @@ func macroOriginWanted(origin, wantedDir, inputPath) {
     return true
 }
 
-func collectObjectMacrosFromDefs(text, wantedDir, inputPath) {
+func collectObjectMacrosFromDefs(text: string | null, wantedDir: string, inputPath: string) -> object[] {
     let macros = []
     if (text == null || text == "") return macros
     let lines = text.split("\n")
@@ -1188,7 +1188,7 @@ func collectObjectMacrosFromDefs(text, wantedDir, inputPath) {
 // Scan a preprocessor-defines dump for `#define <name> ...` lines, marking
 // any name in `wantedMacros` (a dict of user-declared macros) as a survivor
 // in the `survived` dict. Avoids materializing a names-of-everything dict.
-func scanDefsForMacroSurvivors(text, wantedMacros, survived) {
+func scanDefsForMacroSurvivors(text: string, wantedMacros: object, survived: object) -> void {
     let lines = text.split("\n")
     for (line in lines) {
         let trimmed = line.trim()
@@ -1219,7 +1219,7 @@ func scanDefsForMacroSurvivors(text, wantedMacros, survived) {
     }
 }
 
-func renderStructMacroLiteral(typeName, innerTokens, structMap, typeNames, valueIdents) {
+func renderStructMacroLiteral(typeName: string, innerTokens: string[], structMap: object, typeNames: object, valueIdents: object) -> null | string {
     if (!structMap.has_key(typeName)) {
         return null
     }
@@ -1239,7 +1239,7 @@ func renderStructMacroLiteral(typeName, innerTokens, structMap, typeNames, value
     return "{ " + joinTokens(parts, ", ") + " }"
 }
 
-func classifyMacroValue(body, structMap, functionNames, typeNames, valueIdents) {
+func classifyMacroValue(body: string, structMap: object, functionNames: object, typeNames: object, valueIdents: object) -> null | object {
     let tokens = tokenize(body)
     if (tokens.length() == 0) {
         return null
@@ -1301,11 +1301,11 @@ func classifyMacroValue(body, structMap, functionNames, typeNames, valueIdents) 
     return { kind: "value", expr: rendered }
 }
 
-func makeUnsupportedType(text) {
+func makeUnsupportedType(text: string) -> string[] {
     return ["unsupported", text]
 }
 
-func parseTypeSpec(tokens, abi) {
+func parseTypeSpec(tokens: string[], abi: string) -> any[] {
     let cleaned = removeQualifiers(tokens)
     let pointerCount = 0
     let base = []
@@ -1355,42 +1355,42 @@ func parseTypeSpec(tokens, abi) {
     return makeUnsupportedType(joinTokens(tokens, " "))
 }
 
-func cloneType(typeRef) {
+func cloneType(typeRef: any) -> any {
     if (typeRef == null) return null
     return JSON.parse(JSON.stringify(typeRef).unwrap()).unwrap()
 }
 
-func makePrimitiveType(value) {
+func makePrimitiveType(value: string) -> string[] {
     return ["primitive", value]
 }
 
-func makeNamedType(value) {
+func makeNamedType(value: string) -> string[] {
     return ["named", value]
 }
 
-func makeStructType(value) {
+func makeStructType(value: string) -> string[] {
     return ["struct", value]
 }
 
-func makePointerType(target) {
+func makePointerType(target: any) -> any[] {
     return ["pointer", target]
 }
 
-func typeTag(typeRef) {
+func typeTag(typeRef: any) -> string | null {
     if (typeRef == null || typeof(typeRef) != "array" || typeRef.length() == 0) {
         return null
     }
     return typeRef[0]
 }
 
-func typeValue(typeRef) {
+func typeValue(typeRef: any) -> any {
     if (typeRef == null || typeof(typeRef) != "array" || typeRef.length() < 2) {
         return null
     }
     return typeRef[1]
 }
 
-func normalizeTypeRef(typeRef) {
+func normalizeTypeRef(typeRef: any) -> any {
     if (typeRef == null) {
         return null
     }
@@ -1448,7 +1448,7 @@ func normalizeTypeRef(typeRef) {
     return typeRef
 }
 
-func safeName(obj, fallback) {
+func safeName(obj: any, fallback: any) -> any {
     if (obj == null || typeof(obj) != "object") {
         return fallback
     }
@@ -1456,7 +1456,7 @@ func safeName(obj, fallback) {
     return name == null ? fallback : name
 }
 
-func resolveAlias(typeRef, aliases, seen) {
+func resolveAlias(typeRef: any, aliases: object, seen: object) -> any {
     let normalized = normalizeTypeRef(typeRef)
     if (normalized == null) return null
 
@@ -1480,7 +1480,7 @@ func resolveAlias(typeRef, aliases, seen) {
     return normalized
 }
 
-func toNariTypeName(typeRef, aliases) {
+func toNariTypeName(typeRef: any, aliases: object) -> string | null {
     let resolved = resolveAlias(typeRef, aliases, {})
     if (resolved == null) {
         return null
@@ -1501,7 +1501,7 @@ func toNariTypeName(typeRef, aliases) {
     return null
 }
 
-func toFfiExpr(typeRef, aliases, aggregateNames) {
+func toFfiExpr(typeRef: any, aliases: object, aggregateNames: object) -> null | string {
     let resolved = resolveAlias(typeRef, aliases, {})
     if (resolved == null) {
         return null
@@ -1538,7 +1538,7 @@ func toFfiExpr(typeRef, aliases, aggregateNames) {
     return null
 }
 
-func parseNamedDeclarator(tokens, abi) {
+func parseNamedDeclarator(tokens: string[], abi: string) -> any[] | null {
     let cleaned = removeQualifiers(tokens)
     if (cleaned.length() == 0) return null
 
@@ -1573,7 +1573,7 @@ func parseNamedDeclarator(tokens, abi) {
     return [name, typeRef]
 }
 
-func parseFixedArrayDims(tokens) {
+func parseFixedArrayDims(tokens: string[]) -> number[] | null {
     let dims = []
     let i = 0
     while (i < tokens.length()) {
@@ -1601,7 +1601,7 @@ func parseFixedArrayDims(tokens) {
     return dims
 }
 
-func fixedArrayElementCount(dims) {
+func fixedArrayElementCount(dims: number[]) -> number | null {
     let total = 1
     for (dim in dims) {
         // Larger generated fields are not practical and cannot be represented
@@ -1614,7 +1614,7 @@ func fixedArrayElementCount(dims) {
     return total
 }
 
-func parseFieldPart(tokens, abi) {
+func parseFieldPart(tokens: string[], abi: string) -> null | object[] {
     let cleaned = removeQualifiers(tokens)
     if (cleaned.length() == 0) {
         return null
@@ -1674,7 +1674,7 @@ func parseFieldPart(tokens, abi) {
     return [{ name: fieldName, type: fieldType, fixedArrayCount: total }]
 }
 
-func parseParamType(tokens, abi) {
+func parseParamType(tokens: string[], abi: string) -> any[] | null {
     let cleaned = removeQualifiers(tokens)
     if (cleaned.length() == 0) {
         return null
@@ -1706,7 +1706,7 @@ func parseParamType(tokens, abi) {
     return ["param", null, parseTypeSpec(cleaned, abi)]
 }
 
-func parseFieldDecl(tokens, abi) {
+func parseFieldDecl(tokens: string[], abi: string) -> null | object[] {
     let parts = splitTopLevel(tokens, ",")
     let fields = []
     let sharedBase = null
@@ -1753,7 +1753,7 @@ func parseFieldDecl(tokens, abi) {
     return fields
 }
 
-func parseStructDecl(tokens, abi) {
+func parseStructDecl(tokens: string[], abi: string) -> null | object {
     let isTypedef = tokens.length() > 0 && tokens[0] == "typedef"
     let pos = isTypedef ? 1 : 0
     if (pos >= tokens.length() || (tokens[pos] != "struct" && tokens[pos] != "union")) {
@@ -1886,7 +1886,7 @@ func parseStructDecl(tokens, abi) {
     }
 }
 
-func parseTypedef(tokens, abi) {
+func parseTypedef(tokens: string[], abi: string) -> null | object {
     if (tokens.length() < 3 || tokens[0] != "typedef") {
         return null
     }
@@ -1954,7 +1954,7 @@ func parseTypedef(tokens, abi) {
     return { kind: "typedef", baseType: baseType, aliases: aliases }
 }
 
-func parseFunction(tokens, abi) {
+func parseFunction(tokens: string[], abi: string) -> null | object {
     if (tokens.length() == 0) return null
 
     let filtered = []
@@ -2072,7 +2072,7 @@ func parseFunction(tokens, abi) {
     }
 }
 
-func preprocessHeader(inputPath, ppPath, cc, cppflags) {
+func preprocessHeader(inputPath: string, ppPath: string, cc: string, cppflags: string) -> int {
     if (isClangClCompiler(cc) || isMSVCCompiler(cc)) {
         let defs = [
             "/D__attribute__(x)=",
@@ -2121,7 +2121,7 @@ func preprocessHeader(inputPath, ppPath, cc, cppflags) {
     }
 }
 
-func preprocessDefines(inputPath, defsPath, cc, cppflags) {
+func preprocessDefines(inputPath: string, defsPath: string, cc: string, cppflags: string) -> int {
     if (isClangClCompiler(cc)) {
         let defs = [
             "/D__attribute__(x)=",
@@ -2172,7 +2172,7 @@ func preprocessDefines(inputPath, defsPath, cc, cppflags) {
     }
 }
 
-func dumpClangJsonAst(inputPath, astPath, cc, cppflags) {
+func dumpClangJsonAst(inputPath: string, astPath: string, cc: string, cppflags: string) -> int {
     if (isClangClCompiler(cc)) {
         let defs = [
             "/D__attribute__(x)=",
@@ -2221,7 +2221,7 @@ func dumpClangJsonAst(inputPath, astPath, cc, cppflags) {
     }
 }
 
-func signatureReturnCode(typeRef, aliases) {
+func signatureReturnCode(typeRef: any, aliases: object) -> string | null {
     let resolved = resolveAlias(typeRef, aliases, {})
     if (resolved == null) {
         return null
@@ -2256,7 +2256,7 @@ func signatureReturnCode(typeRef, aliases) {
     return null
 }
 
-func signatureParamCode(typeRef, aliases) {
+func signatureParamCode(typeRef: any, aliases: object) -> string | null {
     let resolved = resolveAlias(typeRef, aliases, {})
     if (resolved == null) {
         return null
@@ -2291,7 +2291,7 @@ func signatureParamCode(typeRef, aliases) {
     return null
 }
 
-func buildSignatureName(returnType, paramTypes, variadic, fixedCount, aliases) {
+func buildSignatureName(returnType: any, paramTypes: any[], variadic: bool, fixedCount: number, aliases: object) -> string | null {
     let retCode = signatureReturnCode(returnType, aliases)
     if (retCode == null) {
         return null
@@ -2314,7 +2314,7 @@ func buildSignatureName(returnType, paramTypes, variadic, fixedCount, aliases) {
     return name
 }
 
-func qualTypeText(typeObj) {
+func qualTypeText(typeObj: any) -> string | null {
     if (typeObj == null || typeof(typeObj) != "object") {
         return null
     }
@@ -2325,7 +2325,7 @@ func qualTypeText(typeObj) {
     return objectProp(typeObj, "desugaredQualType")
 }
 
-func parseAstTypeString(text, abi) {
+func parseAstTypeString(text: string | null, abi: string) -> any {
     if (text == null || text == "") {
         return null
     }
@@ -2338,7 +2338,7 @@ func parseAstTypeString(text, abi) {
     return normalizeTypeRef(parseTypeSpec(tokenize(text), abi))
 }
 
-func parseAstFieldQualType(name, qualText, abi) {
+func parseAstFieldQualType(name: string, qualText: string | null, abi: string) -> null | object[] {
     if (qualText == null || qualText == "") {
         return null
     }
@@ -2381,7 +2381,7 @@ func parseAstFieldQualType(name, qualText, abi) {
     return [{ name: name, type: baseType, fixedArrayCount: total }]
 }
 
-func findAstChildrenByKind(node, kind) {
+func findAstChildrenByKind(node: any, kind: string) -> any[] {
     let result = []
     for (child in arrayInner(objectProp(node, "inner"))) {
         if (objectProp(child, "kind") == kind) {
@@ -2391,7 +2391,7 @@ func findAstChildrenByKind(node, kind) {
     return result
 }
 
-func collectAstNodes(node, out) {
+func collectAstNodes(node: any, out: any[]) -> void {
     if (node == null || typeof(node) != "object") {
         return
     }
@@ -2401,7 +2401,7 @@ func collectAstNodes(node, out) {
     }
 }
 
-func parseClangJsonAst(astRoot, abi) {
+func parseClangJsonAst(astRoot: any, abi: string) -> object {
     let aliases = {}
     let enumAliasNames = []
     let enumAliasSeen = {}
@@ -2532,18 +2532,19 @@ func parseClangJsonAst(astRoot, abi) {
             let paramNames = []
             let variadic = false
             let fixedCount = 0
+            let paramsOk = true
             for (paramNode in findAstChildrenByKind(node, "ParmVarDecl")) {
                 let paramQual = qualTypeText(objectProp(paramNode, "type"))
                 let paramType = parseAstTypeString(paramQual, abi)
                 if (paramType == null || typeTag(paramType) == "unsupported") {
-                    params = null
+                    paramsOk = false
                     break
                 }
                 params.push(paramType)
                 paramNames.push(objectProp(paramNode, "name"))
                 fixedCount = fixedCount + 1
             }
-            if (params == null) {
+            if (!paramsOk) {
                 skipped.push("unsupported parameter type for " + name)
                 continue
             }
@@ -2573,7 +2574,7 @@ func parseClangJsonAst(astRoot, abi) {
     }
 }
 
-func libBaseName(libName) {
+func libBaseName(libName: string) -> string {
     // Strip the platform extension/prefix to derive a stable identifier.
     let name = libName
     if (name.starts_with("lib")) {
@@ -2587,7 +2588,7 @@ func libBaseName(libName) {
 }
 
 // Returns true if `text` is a syntactically valid Nari type identifier (alphanumeric / underscore, doesn't start with a digit)
-func isValidNariTypeName(text) {
+func isValidNariTypeName(text: string | null) -> bool {
     if (text == null || text == "") return false
     let i = 0
     while (i < text.length()) {
@@ -2599,7 +2600,7 @@ func isValidNariTypeName(text) {
     return isAlpha(text.char_at(0))
 }
 
-func quoteString(text) {
+func quoteString(text: string) -> string {
     let out = "\""
     let i = 0
     while (i < text.length()) {
@@ -2614,7 +2615,7 @@ func quoteString(text) {
     return out + "\""
 }
 
-func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macros, skipped, exportOut) {
+func emitBindings(opts: any, aliases: object, enumAliasNames: string[], enums: any[], structs: any[], functions: any[], macros: any[], skipped: any[], exportOut: any) -> string {
     let inputPath = opts.input
     let abi = opts.abi
     let lines = []
@@ -3086,7 +3087,7 @@ func emitBindings(opts, aliases, enumAliasNames, enums, structs, functions, macr
 
 // emit a single-module npkg package: nari.toml + src/<module>.nari.
 // The module file is the same output as single-file mode, but with an `export { ... }` block so it can be consumed by named imports.
-func emitPackage(opts, aliases, enumAliasNames, enums, structs, functions, macros, skipped) {
+func emitPackage(opts: any, aliases: object, enumAliasNames: string[], enums: any[], structs: any[], functions: any[], macros: any[], skipped: any[]) -> void {
     let outDir = opts.output
     let srcDir = pathJoin(outDir, "src")
     fs.mkdir_all(srcDir)
@@ -3128,7 +3129,7 @@ func emitPackage(opts, aliases, enumAliasNames, enums, structs, functions, macro
     print("  structs: " + to_string(structs.length()) + ", typedefs: " + to_string(aliases.keys().length()) + ", functions: " + to_string(functions.length()))
 }
 
-func parseArgs(argv) {
+func parseArgs(argv: string[]) -> object {
     let opts = {
         input: null,
         output: null,
@@ -3229,7 +3230,7 @@ func parseArgs(argv) {
     return opts
 }
 
-func main() {
+func main() -> void {
     let opts = parseArgs(process.argv)
 
     // in package mode `opts.output` is the package root directory.

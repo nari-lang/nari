@@ -1,14 +1,14 @@
 import { assert } from "../lib/assert.nari";
 
-func typeof(value) {
+func typeof(value: int) -> any {
     return value + 1;
 }
 
-func __js_to_number(value) {
+func __js_to_number(value: int) -> any {
     return value + 2;
 }
 
-func start() {
+func start() -> void {
     let type_result = 0;
     let number_result = 0;
     for (let i = 0; i < 100; i++) {

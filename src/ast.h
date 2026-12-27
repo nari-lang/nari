@@ -22,41 +22,260 @@ using StmtPtr = std::unique_ptr<Stmt>;
 using BlockPtr = std::unique_ptr<BlockStmt>;
 using FunctionPtr = std::unique_ptr<Function>;
 
-struct TypeAnnotation {
-    std::string name;                        // "number", "string", "bool", etc.
-    std::vector<std::string> generic_params; // T params, any type
-    bool is_array = false;                   // type[]
-    size_t fixed_array_count = 0;            // type[N], used for inline FFI fields
+enum class TypeKind : uint8_t {
+    Named,    // int, string, Foo, Array<T>, Map<K, V>, T[], T[N], void, any, unknown, never, null
+    Array,    // compound array: (int | string)[], int[][], { x: int }[]
+    Union,    // A | B | C (also T? desugars to T | null)
+    Tuple,    // [int, string]
+    Object,   // { x: int, y?: string }
+    Function, // (a: int, b?: string, ...rest: any[]) => bool
+};
 
-    TypeAnnotation() = default;
+struct TypeAnnotation;
+using TypeAnnotationPtr = std::unique_ptr<TypeAnnotation>;
 
-    explicit TypeAnnotation(std::string n, bool arr = false) : name(std::move(n)), is_array(arr) {
-    }
+struct ObjectTypeField {
+    std::string name;
+    TypeAnnotationPtr type;
+    bool optional = false;
 
-    std::string to_string() const {
-        std::string result;
-        if (generic_params.empty()) {
-            result = name;
-        } else {
-            result = name + "<";
-            for (size_t i = 0; i < generic_params.size(); i++) {
-                if (i > 0) {
-                    result += ", ";
-                }
-                result += generic_params[i];
-            }
-            result += ">";
-        }
-        if (is_array) {
-            result += "[]";
-        } else if (fixed_array_count > 0) {
-            result += "[" + std::to_string(fixed_array_count) + "]";
-        }
-        return result;
+    ObjectTypeField(std::string n, TypeAnnotationPtr t, bool opt = false) : name(std::move(n)), type(std::move(t)), optional(opt) {
     }
 };
 
-using TypeAnnotationPtr = std::unique_ptr<TypeAnnotation>;
+struct FuncTypeParam {
+    std::string name; // optional parameter name
+    TypeAnnotationPtr type;
+    bool optional = false;
+    bool is_rest = false;
+
+    FuncTypeParam(std::string n, TypeAnnotationPtr t, bool opt = false, bool rest = false)
+        : name(std::move(n)), type(std::move(t)), optional(opt), is_rest(rest) {
+    }
+};
+
+struct TypeAnnotation {
+    TypeKind kind = TypeKind::Named;
+    std::string name;                            // for Named: "int", "string", "Array", "void", "any", etc.
+    std::vector<std::string> generic_params;     // stringified generic args (kept for FFI / TypeRegistry / LSP compat)
+    std::vector<TypeAnnotationPtr> generic_args; // structured generic args: Map<string, int[]>
+    bool is_array = false;                       // simple Named[] (e.g. int[])
+    size_t fixed_array_count = 0;                // Named[N], used for inline FFI fields
+    TypeAnnotationPtr element_type;              // for TypeKind::Array
+    std::vector<TypeAnnotationPtr> union_types;  // for TypeKind::Union
+    std::vector<TypeAnnotationPtr> tuple_types;  // for TypeKind::Tuple
+    std::vector<ObjectTypeField> object_fields;  // for TypeKind::Object
+    std::vector<FuncTypeParam> func_params;      // for TypeKind::Function
+    TypeAnnotationPtr return_type;               // for TypeKind::Function
+
+    TypeAnnotation() = default;
+
+    explicit TypeAnnotation(std::string n, bool arr = false) : kind(TypeKind::Named), name(std::move(n)), is_array(arr) {
+    }
+
+    TypeAnnotationPtr clone() const {
+        auto c = std::make_unique<TypeAnnotation>();
+        c->kind = kind;
+        c->name = name;
+        c->generic_params = generic_params;
+        for (const auto &ga : generic_args) {
+            c->generic_args.push_back(ga ? ga->clone() : nullptr);
+        }
+        c->is_array = is_array;
+        c->fixed_array_count = fixed_array_count;
+        if (element_type) {
+            c->element_type = element_type->clone();
+        }
+        for (const auto &ut : union_types) {
+            c->union_types.push_back(ut ? ut->clone() : nullptr);
+        }
+        for (const auto &tt : tuple_types) {
+            c->tuple_types.push_back(tt ? tt->clone() : nullptr);
+        }
+        for (const auto &of : object_fields) {
+            c->object_fields.emplace_back(of.name, of.type ? of.type->clone() : nullptr, of.optional);
+        }
+        for (const auto &fp : func_params) {
+            c->func_params.emplace_back(fp.name, fp.type ? fp.type->clone() : nullptr, fp.optional, fp.is_rest);
+        }
+        if (return_type) {
+            c->return_type = return_type->clone();
+        }
+        return c;
+    }
+
+    static TypeAnnotationPtr make_named(std::string n, bool arr = false) {
+        return std::make_unique<TypeAnnotation>(std::move(n), arr);
+    }
+
+    static TypeAnnotationPtr make_array(TypeAnnotationPtr elem) {
+        if (elem && elem->kind == TypeKind::Named && !elem->is_array && elem->fixed_array_count == 0) {
+            elem->is_array = true;
+            return elem;
+        }
+        auto a = std::make_unique<TypeAnnotation>();
+        a->kind = TypeKind::Array;
+        a->element_type = std::move(elem);
+        return a;
+    }
+
+    static TypeAnnotationPtr make_union(std::vector<TypeAnnotationPtr> members) {
+        std::vector<TypeAnnotationPtr> flat;
+        auto push_unique = [&](TypeAnnotationPtr m) {
+            if (!m) {
+                return;
+            }
+            if (m->kind == TypeKind::Union) {
+                for (auto &sub : m->union_types) {
+                    if (!sub) {
+                        continue;
+                    }
+                    std::string s = sub->to_string();
+                    bool dup = false;
+                    for (const auto &ex : flat) {
+                        if (ex->to_string() == s) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        flat.push_back(std::move(sub));
+                    }
+                }
+                return;
+            }
+            std::string s = m->to_string();
+            for (const auto &ex : flat) {
+                if (ex->to_string() == s) {
+                    return;
+                }
+            }
+            flat.push_back(std::move(m));
+        };
+        for (auto &m : members) {
+            push_unique(std::move(m));
+        }
+        if (flat.size() == 1) {
+            return std::move(flat[0]);
+        }
+        auto u = std::make_unique<TypeAnnotation>();
+        u->kind = TypeKind::Union;
+        u->union_types = std::move(flat);
+        return u;
+    }
+
+    static TypeAnnotationPtr make_optional(TypeAnnotationPtr inner) {
+        std::vector<TypeAnnotationPtr> parts;
+        parts.push_back(std::move(inner));
+        parts.push_back(make_named("null"));
+        return make_union(std::move(parts));
+    }
+
+    std::string to_string() const {
+        switch (kind) {
+            case TypeKind::Named: {
+                std::string result = name;
+                if (!generic_args.empty()) {
+                    result += "<";
+                    for (size_t i = 0; i < generic_args.size(); i++) {
+                        if (i > 0) {
+                            result += ", ";
+                        }
+                        result += generic_args[i] ? generic_args[i]->to_string() : "any";
+                    }
+                    result += ">";
+                } else if (!generic_params.empty()) {
+                    result += "<";
+                    for (size_t i = 0; i < generic_params.size(); i++) {
+                        if (i > 0) {
+                            result += ", ";
+                        }
+                        result += generic_params[i];
+                    }
+                    result += ">";
+                }
+                if (is_array) {
+                    result += "[]";
+                } else if (fixed_array_count > 0) {
+                    result += "[" + std::to_string(fixed_array_count) + "]";
+                }
+                return result;
+            }
+            case TypeKind::Array: {
+                std::string inner = element_type ? element_type->to_string() : "any";
+                if (element_type && (element_type->kind == TypeKind::Union || element_type->kind == TypeKind::Function)) {
+                    return "(" + inner + ")[]";
+                }
+                return inner + "[]";
+            }
+            case TypeKind::Union: {
+                std::string result;
+                for (size_t i = 0; i < union_types.size(); i++) {
+                    if (i > 0) {
+                        result += " | ";
+                    }
+                    std::string part = union_types[i] ? union_types[i]->to_string() : "any";
+                    if (union_types[i] && union_types[i]->kind == TypeKind::Function) {
+                        result += "(" + part + ")";
+                    } else {
+                        result += part;
+                    }
+                }
+                return result;
+            }
+            case TypeKind::Tuple: {
+                std::string result = "[";
+                for (size_t i = 0; i < tuple_types.size(); i++) {
+                    if (i > 0) {
+                        result += ", ";
+                    }
+                    result += tuple_types[i] ? tuple_types[i]->to_string() : "any";
+                }
+                result += "]";
+                return result;
+            }
+            case TypeKind::Object: {
+                std::string result = "{ ";
+                for (size_t i = 0; i < object_fields.size(); i++) {
+                    if (i > 0) {
+                        result += ", ";
+                    }
+                    result += object_fields[i].name;
+                    if (object_fields[i].optional) {
+                        result += "?";
+                    }
+                    result += ": ";
+                    result += object_fields[i].type ? object_fields[i].type->to_string() : "any";
+                }
+                result += object_fields.empty() ? "}" : " }";
+                return result;
+            }
+            case TypeKind::Function: {
+                std::string result = "(";
+                for (size_t i = 0; i < func_params.size(); i++) {
+                    if (i > 0) {
+                        result += ", ";
+                    }
+                    if (func_params[i].is_rest) {
+                        result += "...";
+                    }
+                    if (!func_params[i].name.empty()) {
+                        result += func_params[i].name;
+                        if (func_params[i].optional) {
+                            result += "?";
+                        }
+                        result += ": ";
+                    }
+                    result += func_params[i].type ? func_params[i].type->to_string() : "any";
+                }
+                result += ") => ";
+                result += return_type ? return_type->to_string() : "void";
+                return result;
+            }
+        }
+        return name;
+    }
+};
 
 struct ASTNode {
     std::string filename;
@@ -81,10 +300,11 @@ struct Param {
     std::string name;
     ExprPtr default_value;
     bool is_rest = false;
+    bool is_optional = false;
     TypeAnnotationPtr type;
 
-    Param(std::string n, ExprPtr def = nullptr, bool rest = false, TypeAnnotationPtr t = nullptr)
-        : name(std::move(n)), default_value(std::move(def)), is_rest(rest), type(std::move(t)) {
+    Param(std::string n, ExprPtr def = nullptr, bool rest = false, TypeAnnotationPtr t = nullptr, bool opt = false)
+        : name(std::move(n)), default_value(std::move(def)), is_rest(rest), is_optional(opt), type(std::move(t)) {
     }
 };
 
@@ -366,6 +586,7 @@ enum class DestructureKind {
 
 struct VarDeclStmt : Stmt {
     std::string name;        // for simple declarations
+    TypeAnnotationPtr type;  // optional explicit type annotation: let x: int = 1; or let x: int;
     ExprPtr initializerExpr; // optional initializer
     VarDeclCtrl is_global = LOCAL;
     bool is_const = false;
@@ -375,8 +596,8 @@ struct VarDeclStmt : Stmt {
     std::vector<std::string> array_names;                             // for array destructuring: [a, b, c]
     std::vector<std::pair<std::string, std::string>> object_bindings; // for object destructuring: {key: name}
 
-    VarDeclStmt(std::string n, ExprPtr i, VarDeclCtrl g = LOCAL, bool c = false)
-        : name(std::move(n)), initializerExpr(std::move(i)), is_global(g), is_const(c) {
+    VarDeclStmt(std::string n, ExprPtr i, VarDeclCtrl g = LOCAL, bool c = false, TypeAnnotationPtr t = nullptr)
+        : name(std::move(n)), type(std::move(t)), initializerExpr(std::move(i)), is_global(g), is_const(c) {
         stmt_kind = StmtKind::VarDecl;
     }
 };
@@ -384,6 +605,9 @@ struct VarDeclStmt : Stmt {
 struct AssignStmt : Stmt {
     std::string target;
     ExprPtr value;
+    // Set by the type checker when the target is an explicitly typed binding:
+    // the runtime re-checks the assigned value at dynamic boundaries.
+    mutable TypeAnnotationPtr runtime_check_type;
 
     AssignStmt(std::string t, ExprPtr v) : target(std::move(t)), value(std::move(v)) {
         stmt_kind = StmtKind::Assign;
@@ -394,6 +618,9 @@ struct AssignStmt : Stmt {
 struct IndexAssignStmt : Stmt {
     ExprPtr target; // should be IndexExpr or MemberExpr
     ExprPtr value;
+    // Declared target field/element type when the write targets a typed class
+    // field, annotated variable, or declared container schema.
+    mutable TypeAnnotationPtr runtime_check_type;
 
     IndexAssignStmt(ExprPtr t, ExprPtr v) : target(std::move(t)), value(std::move(v)) {
         stmt_kind = StmtKind::IndexAssign;
@@ -506,8 +733,9 @@ struct SwitchStmt : Stmt {
 struct TypeField {
     std::string name;
     TypeAnnotationPtr type;
+    bool optional = false;
 
-    TypeField(std::string n, TypeAnnotationPtr t) : name(std::move(n)), type(std::move(t)) {
+    TypeField(std::string n, TypeAnnotationPtr t, bool opt = false) : name(std::move(n)), type(std::move(t)), optional(opt) {
     }
 };
 
@@ -615,7 +843,6 @@ struct ClassDecl : ASTNode {
 
     explicit ClassDecl(std::string n) : name(std::move(n)) {
     }
-
 };
 
 using ClassDeclPtr = std::unique_ptr<ClassDecl>;
@@ -700,11 +927,11 @@ struct Function : ASTNode {
     std::string name;
     std::vector<Param> params;
     BlockPtr body;
-    TypeAnnotationPtr return_type;    // optional return type annotation
-    bool strict_mode = false;         // "use strict"
-    bool is_enum_ctor = false;        // synthesized from an enum variant, not written by the user
-    std::string enum_name;            // owning enum when is_enum_ctor
-    uint8_t variant_payload_kind = 0; // 0 none, 1 single, 2 tuple, 3 struct
+    TypeAnnotationPtr return_type;           // return type annotation
+    std::vector<std::string> generic_params; // function-level generic params: func id<T>(...)
+    bool is_enum_ctor = false;               // synthesized from an enum variant, not written by the user
+    std::string enum_name;                   // owning enum when is_enum_ctor
+    uint8_t variant_payload_kind = 0;        // 0 none, 1 single, 2 tuple, 3 struct
     std::vector<std::string> variant_struct_fields;
     ModuleOrigin origin_module = ModuleOrigin::None;
 

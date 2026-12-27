@@ -7,12 +7,12 @@ const values = [1];
 values.push(2);
 assert(values.length() == 2, "const should prevent rebinding, not mutation");
 
-func readAnswer() {
+func readAnswer() -> any {
     return answer;
 }
 assert(readAnswer() == 42, "functions should read top-level const bindings");
 
-func localConst() {
+func localConst() -> any {
     const local = 7;
     let readLocal = func() {
         return local;
@@ -25,14 +25,14 @@ const [first, second] = [1, 2];
 const {value: destructured} = {value: 3};
 assert(first + second + destructured == 6, "const destructuring should bind values");
 
-func shadowConst() {
+func shadowConst() -> int {
     let answer = 5;
     answer = 6;
     return answer;
 }
 assert(shadowConst() == 6, "a local let should shadow a top-level const");
 
-func identity(var) {
+func identity(var: int) -> int {
     return var;
 }
 assert(identity(9) == 9, "var should remain valid as an ordinary identifier");

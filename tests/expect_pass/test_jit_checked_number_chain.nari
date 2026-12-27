@@ -1,21 +1,21 @@
 import { assert } from "../lib/assert.nari";
 
-func add_chain(a, b, c) {
+func add_chain(a: int, b: int, c: int) -> any {
     let first = a + b;
     return first + c;
 }
 
-func sub_chain(a, b, c) {
+func sub_chain(a: int, b: int, c: int) -> any {
     let first = a - b;
     return first - c;
 }
 
-func mul_chain(a, b) {
+func mul_chain(a: int, b: int) -> any {
     let product = a * b;
     return product + 5;
 }
 
-func start() {
+func start() -> void {
     let positive = null;
     let negative = null;
     let product = null;

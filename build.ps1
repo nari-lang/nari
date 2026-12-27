@@ -16,17 +16,17 @@ param(
 function Invoke-VsVars64 {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
   if (-not (Test-Path $vswhere)) {
-  Write-Warning 'vswhere.exe not found; skipping VS environment activation. If you see x86 linker errors, run from an x64 Native Tools Command Prompt instead.'
+  Write-Warning 'vswhere.exe not found, skipping VS environment activation. If you see x86 linker errors, run from an x64 Native Tools Command Prompt instead.'
   return
   }
   $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
   if (-not $vsPath) {
-  Write-Warning 'No VS installation with MSVC tools found; skipping VS environment activation.'
+  Write-Warning 'No VS installation with MSVC tools found, skipping VS environment activation.'
   return
   }
   $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvarsall.bat'
   if (-not (Test-Path $vcvars)) {
-  Write-Warning "vcvarsall.bat not found at $vcvars; skipping."
+  Write-Warning "vcvarsall.bat not found at $vcvars. skipping."
   return
   }
 
@@ -128,6 +128,6 @@ if ($Emscripten) {
   Write-Host "Running wasm-opt on $WasmFile..."
   wasm-opt --generate-global-effects --monomorphize --pass-arg=monomorphize-min-benefit@75 -O4 --enable-bulk-memory --enable-sign-ext --gufa --closed-world -O4 --strip-toolchain-annotations --flatten --rereloop -O4 -O4 -o $WasmFile $WasmFile
   } else {
-  Write-Host 'wasm-opt not found; skipping (install binaryen to enable)'
+  Write-Host 'wasm-opt not found, skipping (install binaryen to enable)'
   }
 }

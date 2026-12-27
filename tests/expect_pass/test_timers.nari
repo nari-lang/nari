@@ -3,7 +3,7 @@
 // Section 4 arms timers with no spin at all, so it can only pass if the end-of-program
 // event loop drains them.
 
-func spin(n) {
+func spin(n: int) -> void {
     let i = 0;
     while (i < n) {
         yield();

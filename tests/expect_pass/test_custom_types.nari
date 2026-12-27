@@ -51,7 +51,7 @@ func get_top_scores(scores: Score[]) -> Score[] {
     return top;
 }
 
-func start() {
+func start() -> void {
     print("Custom Type System Tests");
     
     // Create some score objects

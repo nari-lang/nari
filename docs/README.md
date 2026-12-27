@@ -1,6 +1,6 @@
 # Nari Language Documentation
 
-Welcome to the Nari language documentation! Nari is a lightweight, dynamically-typed scripting language with features for asynchronous programming, closures, and custom type annotations.
+Welcome to the Nari language documentation! Nari is a lightweight, statically-typed scripting language with features for asynchronous programming, closures, and custom type declarations.
 
 ## Documentation Structure
 
@@ -25,7 +25,7 @@ Welcome to the Nari language documentation! Nari is a lightweight, dynamically-t
 ### Standard Library
 - [**Built-in Functions**](11-builtins.md) - Core functions available globally
 - [**Standard Library**](12-stdlib.md) - system, math, io, http, and net modules
-- [**Stdlib API Reference**](stdlib-reference.md) - Auto-generated reference for every prelude global and `std/*` module (regenerate with `tools/gen_stdlib_reference.py docs/stdlib-reference.md src/stdlib/std`)
+- [**Stdlib API Reference**](stdlib-reference.md) - Reference for the prelude globals and `std/*` modules
 
 ### Tooling
 - [**Package Management**](19-package-management.md) - `nari.toml` manifests, lockfiles, the shared store, and the separate `npkg` tool
@@ -50,7 +50,7 @@ type Person {
     age: number
 }
 
-func greet(person: Person) {
+func greet(person: Person) -> void {
     print("Hello, " + person.name + "!");
 }
 ```
@@ -67,8 +67,8 @@ print("Status:", handle.await);
 
 ## Language Features at a Glance
 
-- **Dynamic Typing** - No compile-time type checking
-- **Type Annotations** - Optional type hints for documentation
+- **Static Typing with Inference** - The compiler checks the whole program; named function/method parameters, return types, and class fields require annotations, while `let`/`const` infer their types from initializers
+- **Runtime Checks at Dynamic Boundaries** - Annotated types are enforced at runtime for values arriving through `any`/`unknown`, native modules, FFI, `eval`, or precompiled modules
 - **First-Class Functions** - Functions as values, closures
 - **Lexical Scoping** - Block-scoped variables
 - **Asynchronous** - spawn blocks with cooperative multitasking

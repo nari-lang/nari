@@ -1,7 +1,7 @@
 import libmath from "fixture/libmath";
 import { add as add_full_name } from "fixture/libmath";
 
-export func run_checks() {
+export func run_checks() -> string {
     if (libmath.add(2, 3) != 5) {
         panic("namespace package import failed");
     }

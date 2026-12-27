@@ -1,6 +1,6 @@
 import "raylib.nari"
 
-func distance(x1, y1, x2, y2) {
+func distance(x1: any, y1: any, x2: any, y2: any) -> any {
     let dx = x2 - x1
     let dy = y2 - y1
     return Math.sqrt(dx * dx + dy * dy)

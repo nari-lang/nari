@@ -20,7 +20,7 @@ class Book {
         return false;
     }
 
-    public returnBook() {
+    public returnBook() -> void {
         this.available = true;
     }
 
@@ -39,7 +39,7 @@ class Book {
 
 class Library {
     public name: string;
-    private books: object[];
+    private books: Book[];
     private bookCount: number = 0;
 
     public init(libraryName: string) {
@@ -47,13 +47,13 @@ class Library {
         this.books = [];
     }
 
-    public addBook(book: object) {
+    public addBook(book: Book) -> void {
         this.books.push(book);
         this.bookCount = this.bookCount + 1;
         print("Added book to library: " + book.title);
     }
 
-    public listBooks() {
+    public listBooks() -> void {
         print("\n" + this.name + " Library");
         print("Total Books: " + to_string(this.bookCount));
         print("\nBook Collection:");
@@ -63,7 +63,7 @@ class Library {
         }
     }
 
-    public findBook(title: string) -> object {
+    public findBook(title: string) -> Book | null {
         for (book in this.books) {
             if (book.title == title) {
                 return book;
@@ -98,7 +98,7 @@ class Library {
         return false;
     }
 
-    public getStats() {
+    public getStats() -> void {
         let available = 0;
         let checkedOut = 0;
 

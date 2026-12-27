@@ -6,7 +6,7 @@
 
 import { Regex } from "std/regex";
 
-func test(label, expected, actual) {
+func test(label: any, expected: any, actual: any) -> bool {
     if (expected != actual) {
         print("FAIL " + label + ": expected=" + expected + " actual=" + actual);
         return false;
@@ -17,7 +17,7 @@ func test(label, expected, actual) {
 let ok = true;
 
 // --- Pattern A: regex.exec returning {value, index, groups} ---
-func first_value(re, str) {
+func first_value(re: any, str: string) -> any {
     return re.exec(str).value;  // GET_PROPERTY immediately on returned object
 }
 let r = Regex.new("a", "").unwrap();
@@ -27,7 +27,7 @@ ok = ok && test("exec.value c3", "a", first_value(r, "banana"));
 ok = ok && test("exec.value c4", "a", first_value(r, "banana"));
 
 // --- Pattern B: read .index (different field, same object shape) ---
-func first_index(re, str) {
+func first_index(re: any, str: string) -> any {
     return re.exec(str).index;
 }
 ok = ok && test("exec.index c1", 1, first_index(r, "banana"));
@@ -35,7 +35,7 @@ ok = ok && test("exec.index c2", 1, first_index(r, "banana"));
 ok = ok && test("exec.index c3", 1, first_index(r, "banana"));
 
 // --- Pattern C: with intermediate let binding (the original repro) ---
-func plain(re, str, repl) {
+func plain(re: any, str: string, repl: string) -> any {
     let out = ""; let rest = str;
     while (true) {
         let m = re.exec(rest);

@@ -1,10 +1,10 @@
-func call_on_last_iteration(callee, iteration) {
+func call_on_last_iteration(callee: any, iteration: int) -> void {
     if (iteration == 55) {
         callee();
     }
 }
 
-func start() {
+func start() -> void {
     let not_a_function = "jit_target";
 
     for (let i = 0; i <= 55; i++) {

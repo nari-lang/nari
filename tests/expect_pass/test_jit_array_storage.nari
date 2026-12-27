@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func exercise_array(seed) {
+func exercise_array(seed: int) -> any {
     let values = [];
     values.push(seed);
     values.push(seed + 1);
@@ -11,7 +11,7 @@ func exercise_array(seed) {
     return values[0] + values[1] + values[2] + values[3] + values[4];
 }
 
-func exercise_index_semantics(seed) {
+func exercise_index_semantics(seed: int) -> void {
     let values = [seed, seed + 1];
     let text = "ab";
     let whole_float = 1.0 - 1.0;

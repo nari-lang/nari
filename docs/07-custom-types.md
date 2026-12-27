@@ -1,6 +1,6 @@
 # Custom Types
 
-Custom types allow you to define structured data types with named fields and optional type annotations.
+Custom types allow you to define structured data types with named, typed fields. Like every other annotation in Nari, custom-type fields are checked at compile time and at runtime boundaries.
 
 ## Type Declarations
 
@@ -145,8 +145,7 @@ type Employee {
     salary: number
 }
 
-// Note: Currently custom types can't reference other custom types
-// But you can use objects for nesting:
+// Custom types can reference other custom types in their fields:
 
 let employee = {
     id: 1,
@@ -257,21 +256,32 @@ if (!validation.isValid) {
 
 ### Important Notes
 
-1. **Documentation Only**: Type annotations are primarily for documentation and code clarity
-2. **No Runtime Enforcement**: Currently, types are not enforced at runtime
-3. **Object Implementation**: Custom types are implemented as regular objects
+1. **Statically Checked**: Annotations are verified at compile time. Passing a
+   value of the wrong type to an annotated parameter, or returning one from an
+   annotated function, is a compile error.
+2. **Runtime Boundary Checks**: Values arriving from dynamic sources (`any`,
+   native modules, FFI, `eval`, `.naric` imports) are re-checked against the
+   annotated type when they flow into a parameter, return, or annotated
+   variable. A mismatch raises a runtime `TypeError` instead of running with a
+   value of the wrong shape.
+3. **Object Implementation**: Custom types materialize as regular objects
+   (struct declarations expand to structural object types for checking).
 
 ```nari
 type Boxed {
     value: number
 }
 
-// A parameter annotation is documentation only. Nothing rejects the string.
 func unwrap(b: Boxed) -> number {
     return b.value;
 }
 
-let wrong = "not a number";   // No error, and no check against Boxed
+// Compile-time error: "not a number" is not a Boxed.
+// unwrap("not a number");
+
+let from_config: any = load_something();
+print(unwrap(from_config));  // Runtime TypeError if from_config is not a
+                              // Boxed-shaped object with a numeric value.
 ```
 
 ### Best Practices
@@ -309,7 +319,7 @@ type HttpRequest {
     body: string
 }
 
-func createRequestBuilder() {
+func createRequestBuilder() -> object {
     let request = {
         method: "GET",
         url: "",
@@ -353,11 +363,11 @@ type Guest {
     sessionId: string
 }
 
-func isAdmin(user) -> bool {
+func isAdmin(user: object) -> bool {
     return user.has_key("permissions");
 }
 
-func processUser(user) {
+func processUser(user: Admin | Guest) -> void {
     if (isAdmin(user)) {
         print("Admin user with " + user.permissions.length() + " permissions");
     } else {
@@ -370,10 +380,14 @@ func processUser(user) {
 
 Current limitations of the type system:
 
-1. **No type checking**: Types are not enforced at runtime
-2. **No inheritance**: Types cannot extend other types
-3. **No union types**: Cannot express "Type A or Type B"
-4. **No interfaces**: No formal interface declarations
+1. **No inheritance for `type` declarations**: Struct types cannot extend other
+   types. Use a `class` for inheritance, use structural object types
+   (`{ x: int }`) or unions (`A | B`) when a shape or alternative is all you need.
+2. **No intersection types**: `A & B` is not supported, structural object types
+   cover most interface-style uses.
+3. **Generic arguments are erased**: `Array<T>` and `Map<K, V>` check their
+   elements/values at runtime boundaries, but a bare `T` (and user generics
+   like `Box<T>`) do not recover `T` at runtime.
 
 Note: Generics and enums are supported. see [Generics and Enums](16-generics-enums.md).
 
@@ -381,10 +395,9 @@ Note: Generics and enums are supported. see [Generics and Enums](16-generics-enu
 
 Possible future improvements:
 
-- Runtime type validation
-- Type inheritance
-- Union and intersection types
-- Structural type checking
+- Intersection types
+- Type inheritance for `type` declarations
+- Deeper inference for unannotated lambdas
 
 ## Next Steps
 

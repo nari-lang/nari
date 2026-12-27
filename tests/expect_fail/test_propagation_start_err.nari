@@ -1,7 +1,7 @@
 import { JSON } from "std/serialization";
 // An Err propagated out of the auto-called start() entry point is reported
 // (Error: ...) and the program exits nonzero.
-func start() {
+func start() -> void {
     let value = JSON.parse("{ fail }")?;
     print("execution continued after start propagation");
 }

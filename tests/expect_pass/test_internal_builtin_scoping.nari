@@ -45,7 +45,7 @@ if (is_function(via_eval)) {
     panic("__fs_readFile reachable through eval");
 }
 
-func probe() {
+func probe() -> any {
     let hidden = __net_connect;
     return is_function(hidden);
 }
@@ -58,7 +58,7 @@ if (Math.sqrt(16) != 4) {
 }
 
 // A user local with the same name shadows as usual.
-func shadow() {
+func shadow() -> any {
     let __fs_readFile = func(x) { 
         return x + 1;
     };

@@ -3,7 +3,7 @@
 class Counter {
   static count: number = 0;
 
-  static increment() {
+  static increment() -> void {
     Counter.count = Counter.count + 1;
   }
 

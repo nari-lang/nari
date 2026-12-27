@@ -2,7 +2,7 @@
 // Comprehensive example showing Result<T, E> and Option<T> types
 
 // Safe division that returns Result<number, string>
-func safeDivide(a, b) {
+func safeDivide(a: any, b: int) -> any {
     if (b == 0) {
         let err = Err("Cannot divide by zero");
         return err;
@@ -12,7 +12,7 @@ func safeDivide(a, b) {
 }
 
 // Parse a string to number, returns Result<number, string>
-func parseNumber(str) {
+func parseNumber(str: string) -> any {
     // Check if string contains only digits (and optionally a decimal point)
     let isValid = true;
     let len = str.length();
@@ -43,7 +43,7 @@ func parseNumber(str) {
 }
 
 // Find element in array, returns Option<T>
-func find(arr, predicate) {
+func find(arr: any, predicate: any) -> any {
     for (item in arr) {
         if (predicate(item)) {
             let some = Some(item);
@@ -54,7 +54,7 @@ func find(arr, predicate) {
 }
 
 // Get value from object, returns Option<T>
-func getKey(obj, key) {
+func getKey(obj: any, key: string) -> any {
     if (has_key(obj, key)) {
         let some = Some(obj[key]);
         return some;
@@ -63,7 +63,7 @@ func getKey(obj, key) {
 }
 
 // Handle Result with match expression
-func handleDivision(a, b) {
+func handleDivision(a: int, b: int) -> any {
     let result = safeDivide(a, b);
 
     let message = match result {
@@ -75,7 +75,7 @@ func handleDivision(a, b) {
 }
 
 // Handle Option with match expression
-func describeOption(opt) {
+func describeOption(opt: any) -> any {
     return match opt {
         Some(value) => "Got value: " + to_string(value),
         None => "No value found"
@@ -83,7 +83,7 @@ func describeOption(opt) {
 }
 
 // Pattern matching with literals and wildcards
-func classifyNumber(n) {
+func classifyNumber(n: int) -> any {
     return match n {
         0 => "zero",
         1 => "one",
@@ -93,7 +93,7 @@ func classifyNumber(n) {
 }
 
 // Map over Result (transform Ok value, preserve Err)
-func mapResult(result, transform) {
+func mapResult(result: any, transform: any) -> any {
     return match result {
         Ok(value) => Ok(transform(value)),
         Err(error) => Err(error)
@@ -101,7 +101,7 @@ func mapResult(result, transform) {
 }
 
 // Calculate percentage with error handling
-func calculatePercentage(part, whole) {
+func calculatePercentage(part: int, whole: int) -> any {
     let divisionResult = safeDivide(part, whole);
 
     return match divisionResult {
@@ -111,7 +111,7 @@ func calculatePercentage(part, whole) {
 }
 
 // Process user input with validation
-func processInput(input) {
+func processInput(input: string) -> any {
     let parseResult = parseNumber(input);
 
     return match parseResult {
@@ -120,7 +120,7 @@ func processInput(input) {
     };
 }
 
-func validateNumber(num) {
+func validateNumber(num: int) -> any {
     if (num < 0) {
         let err = Err("Number must be positive");
         return err;
@@ -214,7 +214,7 @@ match pct2 {
     Err(e) => print(`Error: {e}`)
 };
 
-func match_input(input) {
+func match_input(input: any) -> any {
     return match input {
         Ok(n) => print(`Valid input: {to_string(n)}`),
         Err(e) => print(`Invalid input: {e}`)

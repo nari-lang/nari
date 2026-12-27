@@ -6,7 +6,7 @@ let s = "hello";
 let b = true;
 let a = [1, 2, 3];
 let o = {name: "Alice"};
-let null_val;
+let null_val: any;
 
 print("typeof(42): " + typeof(n));
 print("typeof('hello'): " + typeof(s));
@@ -50,7 +50,7 @@ process_value("hello");
 process_value([1, 2, 3]);
 process_value({x: 10});
 
-func process_value(val) {
+func process_value(val: any) -> void {
     if (is_number(val)) {
         print("Processing number: " + (val * 2));
     } else if (is_string(val)) {

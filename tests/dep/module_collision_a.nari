@@ -1,4 +1,4 @@
-func describe() {
+func describe() -> string {
     return "module-a";
 }
 

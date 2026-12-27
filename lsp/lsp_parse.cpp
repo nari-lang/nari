@@ -6,6 +6,7 @@
 #include "common_data.h"
 #include "lsp_server.h"
 #include "parser_api.h"
+#include "util.h"
 
 #include <cstdio>
 #include <fstream>
@@ -646,7 +647,7 @@ void NariLspServer::parse_document(const std::string &uri, const std::string &co
         }
     }
     emit_unused_warnings(result.functions, filename, source_lines, diagnostics);
-    emit_strict_type_warnings(result.functions, filename, source_lines, diagnostics);
+    emit_type_check_diagnostics(result.functions, filename, diagnostics);
     new_classes = collect_classes();
     new_symbols = collect_symbols(result.functions, filename, source_lines, &new_object_literals, &new_classes);
     result.functions.clear(); // free all AST unique_ptrs now
@@ -684,7 +685,7 @@ void NariLspServer::parse_document(const std::string &uri, const std::string &co
                     }
                     std::string var_name = sl.substr(i, id_end - i);
 
-                    if (var_name == "return" || var_name == "if" || var_name == "while" || var_name == "for" || var_name == "let" || var_name == "func") {
+                    if (is_one_of(var_name, {"return", "if", "while", "for", "let", "func"})) {
                         i = id_end - 1;
                         continue;
                     }

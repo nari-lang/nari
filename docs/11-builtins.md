@@ -149,7 +149,7 @@ is_function("not a function");   // false
 ### to_number
 
 Convert a value to a number. String conversion trims surrounding whitespace and
-requires the entire remaining string to be numeric; invalid or empty strings
+requires the entire remaining string to be numeric, invalid or empty strings
 return zero. Integers outside the signed 48-bit range promote to floats.
 
 ```nari
@@ -712,7 +712,7 @@ whereas statement sequences return the value of an explicit `return` (or `null` 
 ```nari
 eval("1 + 2");                        // 3
 eval("let x = 40; return x + 2");     // 42
-eval("func helper() { return 7; }");  // defines helper for later evals
+eval("func helper() -> int { return 7; }");  // defines helper for later evals
 ```
 
 Evaluated code can call global functions and read globals, and functions it

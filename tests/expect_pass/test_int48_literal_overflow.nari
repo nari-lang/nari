@@ -2,7 +2,7 @@ import { assert } from "../lib/assert.nari";
 
 // passing a value through a function parameter forces a real Value to be materialized
 // this bypasses the constant folder, but probably should not eventually.
-func id(x) {
+func id(x: float) -> float {
     return x;
 }
 

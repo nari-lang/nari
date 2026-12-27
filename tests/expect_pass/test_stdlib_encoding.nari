@@ -3,7 +3,7 @@
 
 import { Hex, Base64 } from "std/encoding";
 
-func check(name, cond) {
+func check(name: string, cond: any) -> void {
     if (!cond) {
         panic("encoding test failed: " + name);
     }

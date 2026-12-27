@@ -7,6 +7,7 @@
 #include "builtins/builtin_lists.h"
 #include "common_data.h"
 #include "module_origin.h"
+#include "type_checker/checker.h"
 
 #include <cctype>
 #include <fstream>
@@ -258,108 +259,31 @@ void collect_local_decls_stmt(const nari::Stmt *stmt, std::vector<LocalDecl> &ou
     }
 }
 
-void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics) {
-    auto find_word_col = [](const std::string &src_line, const std::string &word, size_t search_from = 0) -> int {
-        size_t pos = search_from;
-        while ((pos = src_line.find(word, pos)) != std::string::npos) {
-            bool left_ok = (pos == 0) || (!std::isalnum(static_cast<unsigned char>(src_line[pos - 1])) && src_line[pos - 1] != '_');
-            size_t end = pos + word.size();
-            bool right_ok = (end >= src_line.size()) || (!std::isalnum(static_cast<unsigned char>(src_line[end])) && src_line[end] != '_');
-            if (left_ok && right_ok) {
-                return static_cast<int>(pos) + 1; // 1-based
-            }
-            pos++;
+// Type-system diagnostics: run the same compile-time checker the compiler
+// uses (required annotations, assignability, arity, definite returns) over
+// the parsed document and surface its errors for this file.
+void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics) {
+    std::vector<nari::TypeCheckError> errors;
+    nari::type_check_program(funcs, errors);
+    for (const auto &err : errors) {
+        if (!err.filename.empty() && err.filename != doc_filename) {
+            continue;
         }
-        return -1;
-    };
-
-    auto make_range = [](int line_1based, int col_1based, int length) -> json {
-        int l = std::max(0, line_1based - 1);
-        int c = std::max(0, col_1based - 1);
+        int lsp_line = std::max(0, err.line - 1);
+        int lsp_col = std::max(0, err.col - 1);
         json rs, re, rng;
-        rs["line"] = int64_t(l);
-        rs["character"] = int64_t(c);
-        re["line"] = int64_t(l);
-        re["character"] = int64_t(c + length);
+        rs["line"] = int64_t(lsp_line);
+        rs["character"] = int64_t(lsp_col);
+        re["line"] = int64_t(lsp_line);
+        re["character"] = int64_t(lsp_col + 1);
         rng["start"] = std::move(rs);
         rng["end"] = std::move(re);
-        return rng;
-    };
-
-    for (const auto &fn : funcs) {
-        if (!fn || !fn->body) {
-            continue;
-        }
-        if (!fn->strict_mode) {
-            continue;
-        }
-        if (fn->filename != doc_filename) {
-            continue;
-        }
-        if (starts_with(fn->name, "__top_level__")) {
-            continue;
-        }
-        if (starts_with(fn->name, "__module_namespace_")) {
-            continue;
-        }
-        if (starts_with(fn->name, "__module_export_")) {
-            continue;
-        }
-
-        for (const auto &p : fn->params) {
-            if (p.name.empty() || p.name[0] == '_') {
-                continue; // _ prefix = intentionally untyped
-            }
-            if (p.is_rest) {
-                continue; // rest params are always arrays
-            }
-            if (p.type) {
-                continue; // already annotated
-            }
-
-            // The parameter has no type annotation in strict mode.
-            // Find the column of the param name on the function's line.
-            int param_line = fn->line > 0 ? fn->line : 1;
-            int param_col = fn->col > 0 ? fn->col : 1;
-            if (param_line >= 1 && param_line <= static_cast<int>(source_lines.size())) {
-                const std::string &sig = source_lines[param_line - 1];
-                size_t paren = sig.find('(');
-                int found = find_word_col(sig, p.name, paren != std::string::npos ? paren : 0);
-                if (found > 0) {
-                    param_col = found;
-                }
-            }
-
-            json diag;
-            diag["range"] = make_range(param_line, param_col, static_cast<int>(p.name.size()));
-            diag["severity"] = int64_t(1); // Error
-            diag["message"] = "Strict mode: parameter '" + p.name + "' has no type annotation. Add ': <type>' for runtime type checking.";
-            diag["source"] = "nari";
-            diagnostics.push_back(std::move(diag));
-        }
-
-        // Warn if the function has a body but no return type annotation.
-        // Only warn for non-trivial functions (those that likely return something).
-        // We approximate "returns something" by checking if the name is non-empty
-        // (i.e., it's a named function, not a helper, the user presumably knows the return type).
-        if (!fn->return_type && !fn->name.empty()) {
-            int fn_line = fn->line > 0 ? fn->line : 1;
-            int fn_col = fn->col > 0 ? fn->col : 1;
-            const std::string &label = fn->name.empty() ? "<anonymous>" : fn->name;
-            if (fn_line >= 1 && fn_line <= static_cast<int>(source_lines.size())) {
-                const std::string &sig = source_lines[fn_line - 1];
-                int found = find_word_col(sig, fn->name, static_cast<size_t>((fn_col > 1 ? fn_col - 1 : 0)));
-                if (found > 0) {
-                    fn_col = found;
-                }
-            }
-            json diag;
-            diag["range"] = make_range(fn_line, fn_col, static_cast<int>(label.size()));
-            diag["severity"] = int64_t(1); // Error
-            diag["message"] = "Strict mode: '" + label + "' has no return type annotation. Add '-> <type>' for return-value checking.";
-            diag["source"] = "nari";
-            diagnostics.push_back(std::move(diag));
-        }
+        json diag;
+        diag["range"] = std::move(rng);
+        diag["severity"] = int64_t(1); // Error
+        diag["message"] = err.message;
+        diag["source"] = "nari";
+        diagnostics.push_back(std::move(diag));
     }
 }
 
@@ -1509,8 +1433,7 @@ std::vector<SymInfo> collect_symbols(
                 }
             }
         }
-        // Walk body for locals, always for non-mangled functions, 
-        // and also exported functions defined in the current document.
+        // Walk body for locals, always for non-mangled functions and exported functions defined in the current document.
         const bool is_local_def = (display_name == fn->name) || (!doc_filename.empty() && fn->filename == doc_filename);
         if (is_local_def) {
             size_t fn_param_search_from = 0;

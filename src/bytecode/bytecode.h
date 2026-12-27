@@ -290,15 +290,13 @@ struct FunctionMeta {
     int8_t rest_param_index; // index of rest param (-1 if none)
     bool is_lambda;
     bool js_undefined_params; // omitted parameters use the global JavaScript undefined singleton
-    bool strict_mode;         // true when function was compiled under "use strict"
-    int8_t return_vt;         // JIT vt of return value: 0=unknown, 1=int, 2=float (set
-    // for strict-mode annotated functions)
+    int8_t return_vt;         // JIT vt of return value: 0=unknown, 1=int, 2=float
     JitInlineKind jit_inline_kind = JitInlineKind::None;
     int64_t jit_inline_imm = 0;
     mutable void (*jit_entry)(VM *) = nullptr;
     mutable LeafMethodFn leaf_method = nullptr;
 
-    FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), strict_mode(false), return_vt(0) {
+    FunctionMeta() : param_count(0), capture_count(0), rest_param_index(-1), is_lambda(false), js_undefined_params(false), return_vt(0) {
     }
 
     // Module ranges inside merged <main>, built lazily by source_file_for_pc.
@@ -388,9 +386,26 @@ struct InlineClassification {
 inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     const auto &func_code = func_meta.code;
 
-    // Skip the strict-mode CHECK_TYPE parameter preamble if it exists.
+    // Never inline a function whose bytecode contains a runtime type check.
+    // The trace JIT does not execute OP_CHECK_TYPE in its inlined fast paths,
+    // so treating such a function as an inlineable shape would silently bypass
+    // parameter/return boundary enforcement (e.g. `any` flowing across a typed
+    // return). Fall back to the interpreter, which executes the checks.
+    for (size_t p = 0; p < func_code.size();) {
+        OpCode op = static_cast<OpCode>(func_code[p]);
+        if (op == OpCode::OP_CHECK_TYPE) {
+            return { JitInlineKind::None, 0 };
+        }
+        size_t w = decoded_instruction_size(func_code, p);
+        if (w == 0) {
+            break;
+        }
+        p += w;
+    }
+
+    // Skip any leading CHECK_TYPE parameter preamble if it exists.
     size_t base = 0;
-    if (func_meta.strict_mode) {
+    {
         size_t pc = 0;
         while (pc + 11 <= func_code.size()) {
             if (static_cast<OpCode>(func_code[pc]) != OpCode::OP_LOAD_VAR) {

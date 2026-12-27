@@ -52,7 +52,7 @@ print("row1 = [" + row1[0] + ", " + row1[1] + "]\n");
 print("row2 = [" + row2[0] + ", " + row2[1] + "]\n");
 
 // Function returning array
-func getCoordinates() {
+func getCoordinates() -> int[] {
     return [42, 84];
 }
 let [coordX, coordY] = getCoordinates();
@@ -61,7 +61,7 @@ print("coordX = " + coordX + "\n");
 print("coordY = " + coordY + "\n");
 
 // Function returning object
-func getUserInfo() {
+func getUserInfo() -> object {
     return { username: "bob123", email: "bob@example.com" };
 }
 let {username, email} = getUserInfo();

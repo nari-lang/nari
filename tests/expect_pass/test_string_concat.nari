@@ -48,7 +48,7 @@ let arr = ["red", "green", "blue"];
 assert("Colors: " + arr[0] + ", " + arr[1] + ", " + arr[2] == "Colors: red, green, blue", "array elements");
 
 // Literal and dynamic operands must use the same number formatting.
-func describe(value) { return "value=" + value; }
+func describe(value: float) -> string { return "value=" + value; }
 assert("value=" + 0.5 == "value=0.5", "literal float formatting");
 assert(describe(0.5) == "value=0.5", "dynamic float formatting");
 assert(true + " or " + false == "true or false", "boolean on left");

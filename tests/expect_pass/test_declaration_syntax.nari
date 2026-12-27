@@ -1,5 +1,5 @@
 class Client {
-    request(path: string, timeout: number = null) -> Promise<string> {}
+    request(path: string, timeout: number? = null) -> Promise<string> {}
 }
 
 func create_client() -> Client {}

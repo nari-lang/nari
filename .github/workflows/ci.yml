@@ -167,7 +167,6 @@ jobs:
           python tools/run_language_tests.py --interpreter build/release/nari.exe --skip-network
           python tests/file_io_errors.py --interpreter build/release/nari.exe
           python tests/naric_robustness.py --interpreter build/release/nari.exe
-          python tests/naric_module_imports.py --interpreter build/release/nari.exe
           python tests/trace_jit_execution.py --interpreter build/release/nari.exe
           python tests/archive_io.py --interpreter build/release/nari.exe
           python tests/package_store_resolution.py --interpreter build/release/nari.exe

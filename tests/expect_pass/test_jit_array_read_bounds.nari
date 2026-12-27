@@ -1,31 +1,31 @@
 import { assert } from "../lib/assert.nari";
 
-func read_at(index) {
+func read_at(index: int) -> any {
     let values = [7, 11];
     return values[index];
 }
 
-func read_fixed_oob() {
+func read_fixed_oob() -> any {
     let values = [];
     values.push(7);
     return values[3];
 }
 
-func conditionally_initialized(flag) {
-    let values;
+func conditionally_initialized(flag: bool) -> any {
+    let values: any[];
     if (flag) { values = []; }
     values[0] = 4;
     return values[0];
 }
 
-func conditional_push(flag) {
-    let values;
+func conditional_push(flag: bool) -> any {
+    let values: any[];
     if (flag) { values = []; }
     values.push(4);
     return values;
 }
 
-func start() {
+func start() -> void {
     let inside = null;
     let before = null;
     let after = null;

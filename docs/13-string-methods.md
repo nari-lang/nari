@@ -428,7 +428,7 @@ print(`Upper: {"hello".to_upper()}`);  // "Upper: HELLO"
 ### Parse CSV Line
 
 ```nari
-func parseCSVLine(line) {
+func parseCSVLine(line: string) -> string[] {
     return line.split(",");
 }
 
@@ -441,7 +441,7 @@ print(fields[1]);  // "30"
 ### Clean User Input
 
 ```nari
-func cleanInput(input) {
+func cleanInput(input: string) -> string {
     let cleaned = input.trim();
     cleaned = cleaned.to_lower();
     return cleaned;
@@ -454,7 +454,7 @@ print(cleanInput(userInput));  // "hello"
 ### URL Builder
 
 ```nari
-func buildURL(base, params) {
+func buildURL(base: string, params: object) -> string {
     let url = base;
     let keys = params.keys(); 
     if (keys.length() > 0) {
@@ -480,7 +480,7 @@ print(url);  // "https://api.example.com/search?q=nari&limit=10"
 ### String Capitalization
 
 ```nari
-func capitalize(str) {
+func capitalize(str: string) -> string {
     if (str.length() == 0) { return str }
     
     let first = str.char_at(0).to_upper();
@@ -494,7 +494,7 @@ print(capitalize("hello"));  // "Hello"
 ### Word Count
 
 ```nari
-func count_words(text) {
+func count_words(text: string) -> int {
     let trimmed = text.trim();
     if (trimmed.length() == 0) { return 0 }
     
@@ -508,7 +508,7 @@ print(count_words("Hello world"));     // 2
 ### String Truncation
 
 ```nari
-func truncate(str, max_length) {
+func truncate(str: string, max_length: int) -> string {
     if (str.length() <= max_length) {
         return str;
     }

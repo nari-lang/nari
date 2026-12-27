@@ -50,7 +50,7 @@ Private fields can only be accessed from within the class methods:
 class BankAccount {
     private balance: number = 0;
     
-    public deposit(amount: number) {
+    public deposit(amount: number) -> void {
         this.balance = this.balance + amount;
     }
     
@@ -107,6 +107,11 @@ Big TLDR:
 ## Methods
 
 Methods are functions defined within a class that operate on instance data.
+Like named functions, every method parameter and return type must be annotated
+(`init` constructors are exempt from the return type). Field and argument
+types are checked at compile time, and values crossing dynamic boundaries are
+re-checked at runtime. A subclass instance is assignable anywhere its parent
+class is expected.
 
 ### Public Methods
 
@@ -135,11 +140,11 @@ class Person {
     public name: string;
     private age: number;
     
-    private incrementAge() {
+    private incrementAge() -> void {
         this.age = this.age + 1;
     }
     
-    public birthday() {
+    public birthday() -> void {
         this.incrementAge();
         print(this.name + " is now " + to_string(this.age));
     }
@@ -245,11 +250,11 @@ class Animal {
         this.age = a;
     }
     
-    speak() {
+    speak() -> void {
         print(this.name + " makes a sound");
     }
     
-    getInfo() {
+    getInfo() -> string {
         return this.name + " is " + this.age + " years old";
     }
 }
@@ -266,12 +271,12 @@ class Dog extends Animal {
     }
     
     // Override parent method
-    speak() {
+    speak() -> void {
         print(this.name + " barks: Woof!");
     }
     
     // New method specific to Dog
-    getBreed() {
+    getBreed() -> any {
         return this.breed;
     }
 }
@@ -294,11 +299,11 @@ class Shape {
         this.name = n;
     }
     
-    area() {
+    area() -> int {
         return 0;
     }
     
-    describe() {
+    describe() -> void {
         print("This is a " + this.name);
     }
 }
@@ -314,7 +319,7 @@ class Rectangle extends Shape {
     }
     
     // Override the area method
-    area() {
+    area() -> any {
         return this.width * this.height;
     }
 }
@@ -336,7 +341,7 @@ class Animal {
         this.name = n;
     }
     
-    move() {
+    move() -> void {
         print(this.name + " moves");
     }
 }
@@ -349,7 +354,7 @@ class Dog extends Animal {
         this.breed = b;
     }
     
-    bark() {
+    bark() -> void {
         print("Woof!");
     }
 }
@@ -364,7 +369,7 @@ class Puppy extends Dog {
     }
     
     // Override move from Animal
-    move() {
+    move() -> void {
         print(this.name + " bounces playfully");
     }
 }
@@ -386,7 +391,7 @@ class Base {
         this.secret = s;
     }
     
-    public revealSecret() {
+    public revealSecret() -> any {
         return this.secret;  // OK: accessed from within Base
     }
 }
@@ -396,7 +401,7 @@ class Derived extends Base {
         this.secret = s;  // OK: field exists in Derived
     }
     
-    public tryAccess() {
+    public tryAccess() -> string {
         // Note: this.secret is accessible in methods,
         // but only within the class that originally defined it
         return "Cannot directly access parent's private field";
@@ -419,7 +424,7 @@ print(obj.revealSecret());  // hidden (inherited method works)
 **1. Initialize all fields in constructors:**
 ```nari
 class Child extends Parent {
-    init(parentField, childField) {
+    init(parentField: any, childField: any) {
         // Initialize parent fields first
         this.parentField = parentField;
         // Then child fields
@@ -464,7 +469,7 @@ class BankAccount {
         this.owner = ownerName;
     }
     
-    public deposit(amount: number) {
+    public deposit(amount: number) -> bool {
         if (amount > 0) {
             this.balance = this.balance + amount;
             return true;
@@ -488,7 +493,7 @@ class BankAccount {
         return this.owner;
     }
     
-    private log(message: string) {
+    private log(message: string) -> void {
         print("[" + this.accountNumber + "] " + message);
     }
 }

@@ -737,32 +737,9 @@ Value ScriptRuntime::builtin_ffi_create_callback(Value *argvals, size_t argc, co
                 return nari::FFIType::Pointer;
             }
 
-            if (type_str == "void") {
-                return nari::FFIType::Void;
-            } else if (type_str == "i8" || type_str == "int8" || type_str == "char") {
-                return nari::FFIType::Int8;
-            } else if (type_str == "u8" || type_str == "uint8" || type_str == "uchar" || type_str == "byte") {
-                return nari::FFIType::UInt8;
-            } else if (type_str == "i16" || type_str == "int16" || type_str == "short") {
-                return nari::FFIType::Int16;
-            } else if (type_str == "u16" || type_str == "uint16" || type_str == "ushort" || type_str == "word") {
-                return nari::FFIType::UInt16;
-            } else if (type_str == "int" || type_str == "i32" || type_str == "int32") {
-                return nari::FFIType::Int32;
-            } else if (type_str == "long" || type_str == "i64" || type_str == "int64") {
-                return nari::FFIType::Int64;
-            } else if (type_str == "uint" || type_str == "u32") {
-                return nari::FFIType::UInt32;
-            } else if (type_str == "ulong" || type_str == "u64") {
-                return nari::FFIType::UInt64;
-            } else if (type_str == "float") {
-                return nari::FFIType::Float;
-            } else if (type_str == "double") {
-                return nari::FFIType::Double;
-            } else if (type_str == "bool") {
-                return nari::FFIType::Bool;
-            } else if (type_str == "string" || type_str == "pointer") {
-                return nari::FFIType::Pointer;
+            nari::FFIType mapped = nari::ffi_type_from_name(type_str, nari::FFIType::Struct);
+            if (mapped != nari::FFIType::Struct) {
+                return mapped;
             }
         }
 

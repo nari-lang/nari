@@ -263,11 +263,11 @@ switch (value) {
 Exit a function and optionally return a value:
 
 ```nari
-func add(a, b) {
+func add(a: int, b: int) -> int {
     return a + b;  // Return value and exit
 }
 
-func checkAge(age) {
+func checkAge(age: int) -> void {
     if (age < 18) {
         return;  // Return without value (returns null)
     }
@@ -275,7 +275,7 @@ func checkAge(age) {
 }
 
 // Early return pattern
-func findValue(arr, target) {
+func findValue(arr: any[], target: any) -> any {
     for (item in arr) {
         if (item == target) {
             return item;  // Exit early when found
@@ -319,7 +319,7 @@ let value = a ?? b ?? c ?? "default";
 Nari supports `match` expressions for concise pattern matching:
 
 ```nari
-func classify(val) {
+func classify(val: int) -> string {
     return match val {
         0 => "zero",
         1 => "one",
@@ -352,7 +352,7 @@ See [Generics and Enums](16-generics-enums.md) for more on pattern matching.
 
 ```nari
 // Good
-func validate(user) {
+func validate(user: object) -> bool {
     if (!user) return false;
     if (!user.name) return false;
     if (user.age < 0) return false;
@@ -360,7 +360,7 @@ func validate(user) {
 }
 
 // Less clear
-func validate(user) {
+func validate(user: object) -> bool {
     let valid = true;
     if (user) {
         if (user.name) {
@@ -383,7 +383,7 @@ func validate(user) {
 
 ```nari
 let items = [1, 2, 3];
-func handleItem(x) { print(x); }
+func handleItem(x: int) -> void { print(x); }
 
 // Good
 for (item in items) {
@@ -400,7 +400,7 @@ for (let i = 0; i < items.length(); i++) {
 
 ```nari
 // Good
-func handleData(data) {
+func handleData(data: any) -> void {
     if (!isValid(data)) return;
     
     let result = transform(data);
@@ -410,7 +410,7 @@ func handleData(data) {
 }
 
 // Deep nesting (avoid)
-func handleData(data) {
+func handleData(data: any) -> void {
     if (isValid(data)) {
         let result = transform(data);
         if (result) {

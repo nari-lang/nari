@@ -223,7 +223,7 @@ print("2. After set_timeout");
 Yield control to allow other tasks to run:
 
 ```nari
-func longRunningTask() {
+func longRunningTask() -> void {
     for (let i = 0; i < 1000000; i++) {
         if (i % 10000 == 0) {
             yield();  // Allow other tasks to run
@@ -284,7 +284,7 @@ Read, write and close go through the module functions `net.read`, `net.write`
 and `net.close`. A connection is plain data (`{ fd, ip, port }`) and has no
 methods. `net.write(conn, data)` takes two arguments and returns a handle.
 The `fd` field is an opaque ID owned by the current runtime. Pass the object to
-the network functions; the ID is not an operating-system file descriptor.
+the network functions, the ID is not an operating-system file descriptor.
 Closing a socket cancels pending operations, and closing it again is harmless.
 The runtime closes any remaining sockets when it exits.
 
@@ -294,13 +294,13 @@ Shutdown cancels outstanding network requests, including requests waiting for
 DNS or an HTTP response. Callbacks run on the runtime thread.
 
 Shutdown also cancels pending pipe reads and writes and discards file jobs that
-have not started. File transfers check for shutdown between chunks; native
+have not started. File transfers check for shutdown between chunks, native
 storage calls still depend on the operating system's cancellation support.
 
 ### TCP Server
 
 ```nari
-func on_connection(conn) {
+func on_connection(conn: object) -> void {
     net.read(conn, func(err, data) {
         if (err != null) {
             print("Read error: " + to_string(err));
@@ -322,7 +322,7 @@ print("Server listening on port 8080");
 ### HTTP Server Example
 
 ```nari
-func handleRequest(conn) {
+func handleRequest(conn: object) -> void {
     net.read(conn, func(err, request) {
         if (err != null) {
             net.close(conn);
@@ -344,7 +344,7 @@ print("HTTP server running on port 8080");
 ```
 
 `net.create_server` schedules its listener and returns, so code after the call
-can run. Active servers keep the event loop open until shutdown; no keep-alive
+can run. Active servers keep the event loop open until shutdown, no keep-alive
 timer is needed.
 
 ## Async Patterns
@@ -352,7 +352,7 @@ timer is needed.
 ### Promise-like Pattern
 
 ```nari
-func fetchData(url) {
+func fetchData(url: string) -> handle {
     return spawn {
         return http.fetch(url).await;
     };
@@ -366,7 +366,7 @@ print("Got data: " + result.unwrap().body);
 ### Parallel Processing
 
 ```nari
-func processItems(items) {
+func processItems(items: int[]) -> any {
     let handles = Spawn.map(items, func(item) {
         // Process each item concurrently
         return processItem(item);
@@ -375,7 +375,7 @@ func processItems(items) {
     return Spawn.all(handles);
 }
 
-func processItem(item) {
+func processItem(item: int) -> int {
     // Expensive operation
     return item * 2;
 }
@@ -399,7 +399,7 @@ let response = handle.await;
 ### Timeout Pattern
 
 ```nari
-func withTimeout(handle, timeout_ms) {
+func withTimeout(handle: handle, timeout_ms: number) -> any {
     let timeoutHandle = spawn {
         set_timeout(func() {}, timeout_ms);
         return null;
@@ -440,8 +440,8 @@ spawn {
 ### 2. Handle Errors in Async Operations
 
 ```nari
-func riskyOperation() { return Err("something broke"); }
-func handleResult(v) { print("got " + to_string(v)); }
+func riskyOperation() -> Result<any, string> { return Err("something broke"); }
+func handleResult(v: any) -> void { print("got " + to_string(v)); }
 
 spawn {
     let result = riskyOperation();   // returns Result

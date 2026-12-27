@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     print("Dead code elimination");
     return;
     print("should not print");

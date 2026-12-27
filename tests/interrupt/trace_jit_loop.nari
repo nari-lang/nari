@@ -1,10 +1,10 @@
-func spin() {
+func spin() -> void {
     let value = 0;
     while (true) {
         value = value + 1;
     }
 }
 
-func start() {
+func start() -> void {
     spin();
 }

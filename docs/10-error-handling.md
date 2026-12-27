@@ -35,7 +35,7 @@ if (result.is_ok()) {
 Use the `Ok` and `Err` constructors:
 
 ```nari
-func safeDivide(a, b) {
+func safeDivide(a: number, b: number) -> Result<number, string> {
     if (b == 0) {
         return Err("Division by zero");
     }
@@ -68,7 +68,7 @@ if (r.is_err()) {
 `Option` represents a value that may be absent:
 
 ```nari
-func find(list, target) {
+func find(list: any[], target: any) -> Option<any> {
     for (item in list) {
         if (item == target) {
             return Some(item);
@@ -90,21 +90,21 @@ Attach `?` to a `Result` expression to unwrap `Ok(value)` or return the original
 error skips the rest of the current expression and function.
 
 ```nari
-func loadConfig(path) {
+func loadConfig(path: string) -> Result<any, string> {
     let text = fs.read_file(path).await?;
     let config = JSON.parse(text)?;
     return Ok(config);
 }
 ```
 
-Wrap a successful return in `Ok(...)` when the caller expects a `Result`; `?`
+Wrap a successful return in `Ok(...)` when the caller expects a `Result`, `?`
 does not add that wrapper. Error payloads and the original `Err` are preserved.
 You can add context before propagation with `operation().map_err(...)?`.
 
 `?` works inside named functions, anonymous functions, methods, arrow functions
 and `spawn` blocks. In a closure or `spawn` it returns from that body, rather
 than the function that created it. It also works in default parameter values
-and string interpolation. A propagated return follows the same strict-mode
+and string interpolation. A propagated return follows the same
 return-type checks as an explicit `return`.
 
 The operator expects a `Result`. Applying it to an `Option`, an I/O handle or
@@ -118,7 +118,7 @@ so the runtime reports it instead of silently discarding it, it prints `Error: <
 // Either entry form reports a failed parse and exits nonzero:
 let config = JSON.parse(text)?;          // top-level
 
-func start() {
+func start() -> void {
     let config = JSON.parse(text)?;      // auto-called entry point
 }
 ```
@@ -144,7 +144,7 @@ a builtin function and can be used anywhere an expression is accepted. Use it
 only for programmer errors and truly unrecoverable conditions.
 
 ```nari
-func mustBePositive(n) {
+func mustBePositive(n: int) -> int {
     if (n <= 0) {
         panic("expected a positive number");  // aborts the program
     }
@@ -164,7 +164,7 @@ Use `?` to forward errors and let the caller decide how to handle them.
 The explicit equivalent is:
 
 ```nari
-func loadConfig(path) {
+func loadConfig(path: string) -> Result<any, string> {
     let raw = fs.read_file(path).await;   // gives a Result
     if (raw.is_err()) {
         return raw;                       // propagate the Err
@@ -181,7 +181,7 @@ if (cfg.is_err()) {
 `and_then` expresses the same chaining more compactly:
 
 ```nari
-func loadConfig(path) {
+func loadConfig(path: string) -> Result<any, string> {
     return fs.read_file(path).await.and_then(func(raw) {
         return JSON.parse(raw);
     });
@@ -191,7 +191,7 @@ func loadConfig(path) {
 ### Fallback values
 
 ```nari
-func getConfigValue(config, key, fallback) {
+func getConfigValue(config: object, key: string, fallback: any) -> any {
     if (config.has_key(key)) {
         return config[key];
     }
@@ -203,7 +203,7 @@ Objects have no `get` method and never give an `Option`. If you want the
 `Option` shape, build it yourself:
 
 ```nari
-func lookup(config, key) {
+func lookup(config: object, key: string) -> Option<any> {
     if (config.has_key(key)) {
         return Some(config[key]);
     }
@@ -216,7 +216,7 @@ func lookup(config, key) {
 The `Err` payload can be any value, including an object with context:
 
 ```nari
-func processRequest(request) {
+func processRequest(request: any) -> Result<any, any> {
     if (!request) {
         return Err({ type: "ValueError", message: "Request is null" });
     }
@@ -236,7 +236,7 @@ if (r.is_err()) {
 ### Retry logic
 
 ```nari
-func retry(operation, maxAttempts) {
+func retry(operation: () => Result<any, any>, maxAttempts: number) -> Result<any, any> {
     let attempts = 0;
     while (attempts < maxAttempts) {
         let r = operation();          // returns Result
@@ -252,12 +252,9 @@ func retry(operation, maxAttempts) {
 
 ## Best Practices
 
-- Return `Result`/`Option` for anything that can fail as part of normal
-  operation; reserve `panic` for bugs and unrecoverable states.
-- Prefer `is_ok()`/`is_err()` checks or `unwrap_or` over bare `unwrap()` so an
-  expected error does not turn into a panic.
-- Put contextual information in the `Err` payload (type, message, offending
-  value) to make failures easier to diagnose.
+- Return `Result`/`Option` for anything that can fail as part of normal operation, reserve `panic` for bugs and unrecoverable states.
+- Prefer `is_ok()`/`is_err()` checks or `unwrap_or` over bare `unwrap()` so an expected error does not turn into a panic.
+- Put contextual information in the `Err` payload (type, message, offending value) to make failures easier to diagnose.
 - Propagate errors with `?`, `and_then`, or an explicit early `return`.
 
 ## Next Steps

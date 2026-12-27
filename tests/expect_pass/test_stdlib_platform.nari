@@ -4,7 +4,7 @@ import platform from "std/platform";
 // true when JIT is compiled in (and not disabled via NARI_DISABLE_JIT),
 // false for interpreter-only builds.
 
-func check(name, cond) {
+func check(name: string, cond: any) -> void {
     if (!cond) {
         panic("platform test failed: " + name);
     }

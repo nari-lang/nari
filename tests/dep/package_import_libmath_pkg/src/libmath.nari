@@ -1,3 +1,3 @@
-export func add(a, b) {
+export func add(a: number, b: number) -> number {
     return a + b;
 }

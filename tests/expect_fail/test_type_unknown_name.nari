@@ -1,0 +1,2 @@
+func f(x: itn) -> int { return x; }
+print(f(1));

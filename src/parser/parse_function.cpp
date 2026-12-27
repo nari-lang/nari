@@ -29,6 +29,11 @@ bool Parser::parse_parameter_list(std::vector<nari::Param> &out, const char *ope
                 return false;
             }
             std::string pname = next().text;
+            bool is_optional = false;
+            if (!is_rest && (peek().kind == TokenKind::TK_PROPAGATE || peek().kind == TokenKind::TK_QUESTION)) {
+                next();
+                is_optional = true;
+            }
             nari::TypeAnnotationPtr param_type = nullptr;
             if (peek().kind == TokenKind::TK_COLON) {
                 next();
@@ -48,7 +53,7 @@ bool Parser::parse_parameter_list(std::vector<nari::Param> &out, const char *ope
                 error_and_exit("Rest parameter cannot have a default value");
                 return false;
             }
-            out.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type));
+            out.emplace_back(pname, std::move(default_value), is_rest, std::move(param_type), is_optional);
             if (is_rest) {
                 if (peek().kind == TokenKind::TK_COMMA) {
                     error_and_exit("Rest parameter must be last");
@@ -84,6 +89,10 @@ FunctionPtr Parser::parse_function() {
     fn->col = nameTok.col;
     fn->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
     fn->origin_module = current_origin_module;
+    parse_generic_arguments(fn.get());
+    if (recover_failed_) {
+        return {};
+    }
     if (!parse_parameter_list(fn->params, "function params start '('", "function params end ')'")) {
         return {};
     }
@@ -101,7 +110,6 @@ FunctionPtr Parser::parse_function() {
     if (recover_failed_) {
         return {};
     }
-    fn->strict_mode = this->strict_mode;
     return fn;
 }
 

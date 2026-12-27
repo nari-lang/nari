@@ -24,7 +24,7 @@ print("arr?.[1]:", arr?.[1])
 print("nothing?.[0]:", nothing?.[0])
 
 // Optional function call
-func greet(name) {
+func greet(name: string) -> string {
   return "Hello, " + name
 }
 let fn = greet

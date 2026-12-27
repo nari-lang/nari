@@ -1,10 +1,10 @@
 import { assert } from "../lib/assert.nari";
 
-func js_truthy(value) {
+func js_truthy(value: any) -> any {
     return __js_truthy(value);
 }
 
-func sample_function() {
+func sample_function() -> int {
     return 1;
 }
 

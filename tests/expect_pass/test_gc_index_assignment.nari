@@ -1,9 +1,9 @@
-func collect_and_return_key() {
+func collect_and_return_key() -> string {
     __gc_collect();
     return "answer";
 }
 
-func make_value() {
+func make_value() -> object {
     return { marker: 42 };
 }
 

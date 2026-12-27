@@ -1,4 +1,4 @@
-func make_pair() {
+func make_pair() -> any {
     let state = null;
     let set_state = func(value) {
         state = value;

@@ -267,7 +267,6 @@ std::vector<std::string> ObjectObj::get_keys() const {
     return out;
 }
 
-
 Value *ObjectObj::get_field(const std::string &name) noexcept {
     return get_field_by_id(intern_field(name));
 }

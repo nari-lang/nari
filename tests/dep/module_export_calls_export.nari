@@ -1,7 +1,7 @@
-export func helper_value() {
+export func helper_value() -> int {
     return 42;
 }
 
-export func use_helper() {
+export func use_helper() -> any {
     return helper_value();
 }

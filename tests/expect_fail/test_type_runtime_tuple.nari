@@ -1,0 +1,3 @@
+func f(p: [int, string]) -> int { return p[0]; }
+let dyn: any = [1, 2];
+print(f(dyn));

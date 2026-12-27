@@ -5,10 +5,13 @@
 #include "common_data.h"
 #include "parser_api.h"
 #include "runtime.h"
+#include "type_checker/checker.h"
+#include "util.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -248,6 +251,109 @@ struct CompilerContext {
     }
 };
 
+// Resolve a written type annotation to the runtime type string embedded in
+// OP_CHECK_TYPE instructions: type aliases and struct type declarations are
+// expanded (with generic substitution) so the VM matcher only has to understand
+// primitive names, compound forms, class names, and enum names.
+static TypeAnnotationPtr resolve_runtime_type(const TypeAnnotation *t, int depth = 0) {
+    if (!t || depth > 16) {
+        return t ? t->clone() : TypeAnnotation::make_named("any");
+    }
+    // Substitute a generic parameter name with its argument, recursively.
+    auto substitute = [&](TypeAnnotationPtr target, const std::vector<std::string> &params, const std::vector<TypeAnnotationPtr> &args) {
+        std::function<void(TypeAnnotation *)> walk = [&](TypeAnnotation *node) {
+            if (!node) {
+                return;
+            }
+            if (node->kind == TypeKind::Named && node->generic_args.empty() && !node->is_array && node->fixed_array_count == 0) {
+                for (size_t i = 0; i < params.size() && i < args.size(); ++i) {
+                    if (node->name == params[i] && args[i]) {
+                        *node = std::move(*args[i]->clone());
+                        break;
+                    }
+                }
+            }
+            for (auto &ga : node->generic_args) {
+                walk(ga.get());
+            }
+            walk(node->element_type.get());
+            for (auto &u : node->union_types) {
+                walk(u.get());
+            }
+            for (auto &tt : node->tuple_types) {
+                walk(tt.get());
+            }
+            for (auto &f : node->object_fields) {
+                walk(f.type.get());
+            }
+            for (auto &fp : node->func_params) {
+                walk(fp.type.get());
+            }
+            walk(node->return_type.get());
+        };
+        walk(target.get());
+        return target;
+    };
+
+    if (t->kind == TypeKind::Named) {
+        const auto &types = Parser::get_all_registered_types();
+        auto it = types.find(t->name);
+        if (it != types.end() && it->second && !t->is_array && t->fixed_array_count == 0) {
+            const TypeDecl *td = it->second;
+            if (td->is_alias() && td->alias_target) {
+                auto expanded = substitute(td->alias_target->clone(), td->generic_params, t->generic_args);
+                return resolve_runtime_type(expanded.get(), depth + 1);
+            }
+            if (td->kind == TypeDeclKind::Struct) {
+                auto obj = std::make_unique<TypeAnnotation>();
+                obj->kind = TypeKind::Object;
+                for (const auto &f : td->fields) {
+                    obj->object_fields.emplace_back(f.name, f.type ? f.type->clone() : TypeAnnotation::make_named("any"), false);
+                }
+                auto substituted = substitute(std::move(obj), td->generic_params, t->generic_args);
+                return resolve_runtime_type(substituted.get(), depth + 1);
+            }
+        }
+        // Rebuild with resolved generic arguments.
+        auto copy = t->clone();
+        for (auto &ga : copy->generic_args) {
+            ga = resolve_runtime_type(ga.get(), depth + 1);
+        }
+        if (copy->name == "Array" && copy->generic_args.size() == 1 && copy->generic_args[0]) {
+            return TypeAnnotation::make_array(copy->generic_args[0]->clone());
+        }
+        return copy;
+    }
+    auto copy = t->clone();
+    if (copy->element_type) {
+        copy->element_type = resolve_runtime_type(copy->element_type.get(), depth + 1);
+    }
+    for (auto &u : copy->union_types) {
+        u = resolve_runtime_type(u.get(), depth + 1);
+    }
+    for (auto &tt : copy->tuple_types) {
+        tt = resolve_runtime_type(tt.get(), depth + 1);
+    }
+    for (auto &f : copy->object_fields) {
+        if (f.type) {
+            f.type = resolve_runtime_type(f.type.get(), depth + 1);
+        }
+    }
+    for (auto &fp : copy->func_params) {
+        if (fp.type) {
+            fp.type = resolve_runtime_type(fp.type.get(), depth + 1);
+        }
+    }
+    if (copy->return_type) {
+        copy->return_type = resolve_runtime_type(copy->return_type.get(), depth + 1);
+    }
+    return copy;
+}
+
+static std::string runtime_type_string(const TypeAnnotation *t) {
+    return resolve_runtime_type(t)->to_string();
+}
+
 class Compiler {
   private:
     Chunk *chunk;
@@ -267,8 +373,7 @@ class Compiler {
 
     bool is_main_scope;               // true when compiling the <main> function body
     int try_depth = 0;                // nesting depth of try blocks (TCO forbidden when > 0)
-    bool strict_mode = false;         // true when the current file has "use strict" at the top level
-    std::string current_return_type_; // e.g. "int", "string", "bool"
+    std::string current_return_type_; // e.g. "int", "string", "int | null"
     std::set<std::string> global_consts;
 #ifdef NARI_EXTENDED_JSRT
     std::unordered_map<std::string, OpCode> extended_jsrt_helpers;
@@ -276,6 +381,21 @@ class Compiler {
 
     void compile_expr(const Expr *expr);
     void emit_return();
+    // Emit OP_CHECK_TYPE for a value on top of the stack when a concrete type
+    // was declared (annotated variable, class field, parameter/return).
+    void emit_runtime_check(const TypeAnnotation *type, uint8_t ctx_byte) {
+        if (!type) {
+            return;
+        }
+        std::string tstr = runtime_type_string(type);
+        if (tstr.empty() || is_one_of(tstr, {"any", "unknown", "void", "never"})) {
+            return;
+        }
+        uint32_t type_idx = chunk->add_string(tstr);
+        ctx->emit_op(OpCode::OP_CHECK_TYPE);
+        ctx->emit_short(static_cast<uint16_t>(type_idx));
+        ctx->emit_byte(ctx_byte);
+    }
     // Ends a loop iteration by dropping the upvalue cells for locals the loop declared
     void emit_close_upvalues_for_loop(uint16_t first_slot) {
         if (!ctx->any_captured_local_at_or_above(first_slot)) {
@@ -347,7 +467,7 @@ bool Compiler::is_const_binding(const std::string &name) const {
 }
 
 void Compiler::emit_return() {
-    if (strict_mode && !current_return_type_.empty()) {
+    if (!current_return_type_.empty() && current_return_type_ != "any" && current_return_type_ != "unknown" && current_return_type_ != "void") {
         uint32_t type_idx = chunk->add_string(current_return_type_);
         ctx->emit_op(OpCode::OP_CHECK_TYPE);
         ctx->emit_short(static_cast<uint16_t>(type_idx));
@@ -822,7 +942,7 @@ void Compiler::compile_expr(const Expr *expr) {
             return;
         }
         // increment/decrement operators (++x, --x, x++, x--)
-        if (unary->op == "++" || unary->op == "--" || unary->op == "post++" || unary->op == "post--") {
+        if (is_one_of(unary->op, {"++", "--", "post++", "post--"})) {
             auto *ident =
                 ((unary->operand.get()) != nullptr && (unary->operand.get())->kind == ExprKind::Ident ? static_cast<const IdentExpr *>(unary->operand.get())
                                                                                                       : nullptr);
@@ -834,8 +954,8 @@ void Compiler::compile_expr(const Expr *expr) {
                 emit_const_assignment_error(ident->name);
                 return;
             }
-            bool is_increment = (unary->op == "++" || unary->op == "post++");
-            bool is_postfix = (unary->op == "post++" || unary->op == "post--");
+            bool is_increment = is_one_of(unary->op, {"++", "post++"});
+            bool is_postfix = is_one_of(unary->op, {"post++", "post--"});
             uint16_t local_idx = ctx->resolve_local(ident->name);
             bool is_local = (local_idx != 0xFFFF);
             auto cap_it = ctx->capture_map.find(ident->name);
@@ -1282,7 +1402,7 @@ void Compiler::compile_expr(const Expr *expr) {
         meta.capture_count = static_cast<uint16_t>(captures.size());
 
         std::string saved_return_type = current_return_type_;
-        current_return_type_ = (strict_mode && func_expr->return_type) ? func_expr->return_type->name : "";
+        current_return_type_ = func_expr->return_type ? runtime_type_string(func_expr->return_type.get()) : "";
 
         // declare params as locals
         for (size_t i = 0; i < func_expr->params.size(); ++i) {
@@ -1812,6 +1932,15 @@ void Compiler::compile_stmt(const Stmt *stmt) {
                 }
                 compile_expr(var_decl->initializerExpr.get());
                 lambda_name_hint.clear();
+                if (var_decl->type) {
+                    std::string tstr = runtime_type_string(var_decl->type.get());
+                    if (tstr != "any" && tstr != "unknown" && tstr != "void") {
+                        uint32_t type_idx = chunk->add_string(tstr);
+                        ctx->emit_op(OpCode::OP_CHECK_TYPE);
+                        ctx->emit_short(static_cast<uint16_t>(type_idx));
+                        ctx->emit_byte(2); // variable check
+                    }
+                }
             } else {
                 ctx->emit_op(OpCode::OP_LOAD_NONE);
             }
@@ -1842,6 +1971,15 @@ void Compiler::compile_stmt(const Stmt *stmt) {
                 }
                 compile_expr(var_decl->initializerExpr.get());
                 lambda_name_hint.clear();
+                if (var_decl->type) {
+                    std::string tstr = runtime_type_string(var_decl->type.get());
+                    if (tstr != "any" && tstr != "unknown" && tstr != "void") {
+                        uint32_t type_idx = chunk->add_string(tstr);
+                        ctx->emit_op(OpCode::OP_CHECK_TYPE);
+                        ctx->emit_short(static_cast<uint16_t>(type_idx));
+                        ctx->emit_byte(2); // variable check
+                    }
+                }
             } else {
                 ctx->emit_op(OpCode::OP_LOAD_NONE);
             }
@@ -1942,6 +2080,9 @@ void Compiler::compile_stmt(const Stmt *stmt) {
         }
         compile_expr(assign->value.get());
         lambda_name_hint.clear();
+        if (assign->runtime_check_type) {
+            emit_runtime_check(assign->runtime_check_type.get(), 2);
+        }
 
         // Locals shadow captures (see IdentExpr handling above).
         uint16_t idx = ctx->resolve_local(assign->target);
@@ -1971,6 +2112,9 @@ void Compiler::compile_stmt(const Stmt *stmt) {
             const auto *member = static_cast<const MemberExpr *>(idx_assign->target.get());
             compile_expr(member->object.get());
             compile_expr(idx_assign->value.get());
+            if (idx_assign->runtime_check_type) {
+                emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
+            }
             uint32_t str_idx = chunk->add_string(member->member);
             ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(str_idx));
             ctx->emit_op(OpCode::OP_POP);
@@ -1981,6 +2125,9 @@ void Compiler::compile_stmt(const Stmt *stmt) {
             compile_expr(index->object.get());
             compile_expr(index->index.get());
             compile_expr(idx_assign->value.get());
+            if (idx_assign->runtime_check_type) {
+                emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
+            }
             ctx->emit_op(OpCode::OP_SET_INDEX);
             ctx->emit_op(OpCode::OP_POP);
         }
@@ -1993,7 +2140,7 @@ void Compiler::compile_stmt(const Stmt *stmt) {
             // tail-call self-recursion -> OP_SELF_TAIL_CALL
             // Detect `return current_func(arg0, arg1, ...)` with no rest params not
             // inside a try block.
-            if (this->try_depth == 0 && ctx->function->rest_param_index < 0 && (strict_mode ? current_return_type_.empty() : true)) {
+            if (this->try_depth == 0 && ctx->function->rest_param_index < 0) {
                 if ((ret->value.get()) != nullptr && (ret->value.get())->kind == ExprKind::Call) {
                     const auto *tcall = static_cast<const CallExpr *>(ret->value.get());
                     if (!tcall->has_spread && !tcall->optional && (tcall->callee.get()) != nullptr && (tcall->callee.get())->kind == ExprKind::Ident) {
@@ -2323,14 +2470,6 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     CompilerContext *saved_ctx = ctx;
     ctx = &context;
 
-    // Propagate strict_mode from the AST Function node.
-    bool saved_strict = strict_mode;
-    if constexpr (is_plain_function) {
-        if (func->strict_mode) {
-            strict_mode = true;
-        }
-    }
-    meta.strict_mode = strict_mode;
     meta.source_file = func->filename;
     meta.origin_module = static_cast<uint8_t>(func->origin_module);
     if constexpr (is_plain_function) {
@@ -2348,42 +2487,9 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
         ctx->emit_line(func->line);
     }
 
-    // strict mode enforcement: named non-lambda functions
-    // MUST have type annotations on all non-rest, non-ignored parameters and a return type.
-    if constexpr (is_plain_function) {
-        if (strict_mode && !meta.is_lambda && !func->name.empty() && func->name.find("__top_level__") == std::string::npos &&
-            func->name.find("__module_") == std::string::npos) {
-            bool had_error = false;
-            for (const auto &param : func->params) {
-                if (param.is_rest) {
-                    continue;
-                }
-                if (!param.name.empty() && param.name[0] == '_') {
-                    continue;
-                }
-                if (!param.type) {
-                    fprintf(
-                        stderr, "StrictModeError: parameter '%s' of function '%s' has no type annotation%s\n", param.name.c_str(), func->name.c_str(),
-                        func->loc_str().c_str()
-                    );
-                    had_error = true;
-                }
-            }
-            if (!func->return_type) {
-                fprintf(
-                    stderr, "StrictModeError: function '%s' has no return type annotation (add '-> <type>')%s\n", func->name.c_str(), func->loc_str().c_str()
-                );
-                had_error = true;
-            }
-            if (had_error) {
-                exit(1);
-            }
-        }
-    } // if constexpr (is_plain_function)
-
     // track return type for OP_RETURN injection.
     std::string saved_return_type = current_return_type_;
-    current_return_type_ = (strict_mode && func->return_type) ? func->return_type->name : "";
+    current_return_type_ = func->return_type ? runtime_type_string(func->return_type.get()) : "";
     // Store the JIT vt of the return value for call-site optimization.
     if (current_return_type_ == "int") {
         meta.return_vt = 1;
@@ -2399,25 +2505,44 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     }
     collect_bindings(func->body.get(), ctx->lexical_bindings);
 
-    // in strict mode: emit a type check for each typed parameter right after
-    // the function frame is set up.
+    // Emit runtime parameter type checks at dynamic/any boundaries for typed parameters.
     //  LOAD_VAR(i)  CHECK_TYPE(type_str, 0)  STORE_VAR(i)  POP
     // context byte 0 = parameter check
-    if (strict_mode) {
-        for (size_t i = 0; i < func->params.size(); i++) {
-            const auto &param = func->params[i];
-            if (!param.type || param.is_rest) {
-                continue; // untyped or rest param
-            }
-            uint16_t var_idx = ctx->resolve_local(param.name);
-            uint32_t type_str_idx = chunk->add_string(param.type->name);
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, var_idx);
-            ctx->emit_op(OpCode::OP_CHECK_TYPE);
-            ctx->emit_short(static_cast<uint16_t>(type_str_idx));
-            ctx->emit_byte(0); // context: param check
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-            ctx->emit_op(OpCode::OP_POP);
+    for (size_t i = 0; i < func->params.size(); i++) {
+        const auto &param = func->params[i];
+        if (!param.type) {
+            continue;
         }
+        if (param.is_rest) {
+            std::string tstr = runtime_type_string(param.type.get());
+            if (!tstr.empty() && tstr != "any" && tstr != "unknown" && tstr != "void" && tstr != "never") {
+                uint16_t var_idx = ctx->resolve_local(param.name);
+                uint32_t type_str_idx = chunk->add_string(tstr);
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, var_idx);
+                ctx->emit_op(OpCode::OP_CHECK_TYPE);
+                ctx->emit_short(static_cast<uint16_t>(type_str_idx));
+                ctx->emit_byte(0); // context: param check
+                ctx->emit_op(OpCode::OP_POP);
+            }
+            continue;
+        }
+        std::string tstr = runtime_type_string(param.type.get());
+        if (param.is_optional || param.default_value) {
+            // Optional/defaulted parameters may receive null before default evaluation.
+            auto opt = nari::TypeAnnotation::make_optional(resolve_runtime_type(param.type.get()));
+            tstr = opt->to_string();
+        }
+        if (tstr == "any" || tstr == "unknown") {
+            continue;
+        }
+        uint16_t var_idx = ctx->resolve_local(param.name);
+        uint32_t type_str_idx = chunk->add_string(tstr);
+        ctx->emit_op_short(OpCode::OP_LOAD_VAR, var_idx);
+        ctx->emit_op(OpCode::OP_CHECK_TYPE);
+        ctx->emit_short(static_cast<uint16_t>(type_str_idx));
+        ctx->emit_byte(0); // context: param check
+        ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
+        ctx->emit_op(OpCode::OP_POP);
     }
 
     for (const auto &param : func->params) {
@@ -2428,6 +2553,7 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
             size_t end = ctx->emit_jump(OpCode::OP_JUMP);
             ctx->patch_jump(skip);
             compile_expr(param.default_value.get());
+            emit_runtime_check(param.type.get(), 0);
             ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
             ctx->emit_op(OpCode::OP_POP);
             ctx->patch_jump(end);
@@ -2453,7 +2579,6 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     meta.var_names = context.local_names;
 
     current_return_type_ = saved_return_type;
-    strict_mode = saved_strict;
     ctx = saved_ctx;
     return true;
 }
@@ -2533,6 +2658,7 @@ bool Compiler::compile_classes() {
                 }
                 ctx->emit_op(OpCode::OP_LOAD_THIS);
                 compile_expr(field->default_value.get());
+                emit_runtime_check(field->type.get(), 2);
                 uint32_t name_idx = chunk->add_string(field->name);
                 ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(name_idx));
                 ctx->emit_op(OpCode::OP_POP); // SET_PROPERTY leaves the value
@@ -2594,6 +2720,7 @@ bool Compiler::compile_classes() {
                 uint16_t const_idx = ctx->add_constant(Constant::make_string(cname_idx));
                 ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
                 compile_expr(field.default_value.get());
+                emit_runtime_check(field.type.get(), 2);
                 uint32_t name_idx = chunk->add_string(field.name);
                 ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(name_idx));
                 ctx->emit_op(OpCode::OP_POP);
@@ -2769,7 +2896,6 @@ Chunk *Compiler::compile(const FuncList &functions) {
         meta.capture_count = 0;
         meta.is_lambda = false;
         meta.js_undefined_params = std::any_of(func->params.begin(), func->params.end(), is_js_undefined_param);
-        // strict_mode is propagated inside compile_function_body from func->strict_mode
 
         if (!compile_function_body(func, meta)) {
             chunk = nullptr;
@@ -2855,6 +2981,13 @@ Chunk *Compiler::compile(const FuncList &functions) {
 }
 
 Chunk *compile_bytecode(const FuncList &functions) {
+    std::vector<TypeCheckError> tc_errors;
+    if (!type_check_program(functions, tc_errors)) {
+        for (const auto &err : tc_errors) {
+            fprintf(stderr, "%s\n", err.format().c_str());
+        }
+        return nullptr;
+    }
     Compiler compiler;
     std::unique_ptr<Chunk> chunk(compiler.compile(functions));
     if (chunk != nullptr) {
@@ -3174,6 +3307,18 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
 
 AppendedCode Compiler::compile_append(Chunk *existing, const FuncList &functions, const std::string &entry_name) {
     AppendedCode out;
+    // Eval'd / REPL / dynamically loaded source goes through the same static
+    // type checker as whole programs before it is appended to the live chunk.
+    {
+        std::vector<TypeCheckError> tc_errors;
+        if (!type_check_program(functions, tc_errors)) {
+            for (const auto &err : tc_errors) {
+                fprintf(stderr, "%s\n", err.format().c_str());
+            }
+            out.ok = false;
+            return out;
+        }
+    }
     chunk = existing; // borrowed: never deleted here, and main_func_idx is left alone
 
     for (const auto &fptr : functions) {

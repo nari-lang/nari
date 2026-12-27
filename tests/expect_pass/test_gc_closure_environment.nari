@@ -1,4 +1,4 @@
-func make_reader() {
+func make_reader() -> any {
     let state = { answer: 42 };
     return func() {
         return state.answer;

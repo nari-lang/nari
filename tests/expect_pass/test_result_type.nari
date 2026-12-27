@@ -4,7 +4,7 @@ import { JSON } from "std/serialization";
 import { assert } from "../lib/assert.nari";
 
 // Function that returns a Result
-func divide(a, b) {
+func divide(a: int, b: int) -> any {
     if (b == 0) {
         let err = Err("Division by zero");
         return err;
@@ -14,7 +14,7 @@ func divide(a, b) {
 }
 
 // Test match with Result
-func test_result_match() {
+func test_result_match() -> void {
     let result = divide(10, 2);
     
     let output = match result {
@@ -26,7 +26,7 @@ func test_result_match() {
 }
 
 // Test match with error case
-func test_error_match() {
+func test_error_match() -> void {
     let result = divide(10, 0);
     
     let output = match result {
@@ -38,7 +38,7 @@ func test_error_match() {
 }
 
 // Test Option type
-func test_option() {
+func test_option() -> void {
     let some_val = Some(42);
     let none_val = None();
     
@@ -57,7 +57,7 @@ func test_option() {
 }
 
 // Test pattern with literals
-func classify(x) {
+func classify(x: int) -> any {
     return match x {
         0 => "zero",
         1 => "one",
@@ -65,14 +65,14 @@ func classify(x) {
     };
 }
 
-func test_literal_patterns() {
+func test_literal_patterns() -> void {
     print(classify(0));  // "zero"
     print(classify(1));  // "one"
     print(classify(5));  // "other"
 }
 
 // Test binding patterns
-func test_binding() {
+func test_binding() -> void {
     let value = 42;
     
     let result = match value {
@@ -83,7 +83,7 @@ func test_binding() {
 }
 
 // Result methods are shared functions, called through the receiver like plain object methods.
-func test_shared_result_methods() {
+func test_shared_result_methods() -> void {
     let first = Ok(41);
     let second = Ok(99);
     assert(first.unwrap == second.unwrap, "Result methods are not shared between values");
@@ -95,7 +95,7 @@ func test_shared_result_methods() {
     assert(Ok(7).unwrap() == 7, "methods broke after other values were collected");
 }
 
-func test_overridden_result_constructors() {
+func test_overridden_result_constructors() -> void {
     let original_ok = Ok;
     let original_err = Err;
     Ok = func(value) { return { custom_ok: value }; };
@@ -108,7 +108,7 @@ func test_overridden_result_constructors() {
     Err = original_err;
 }
 
-func test_builtin_result_surface() {
+func test_builtin_result_surface() -> void {
     let ok = JSON.parse("7");
     let other = JSON.parse("8");
     assert(ok.is_ok() && !ok.is_err(), "fast Ok predicates differ");

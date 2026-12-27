@@ -38,7 +38,7 @@ void collect_local_decls_stmts(const std::vector<nari::StmtPtr> &stmts, std::vec
 
 void collect_local_decls_stmt(const nari::Stmt *stmt, std::vector<LocalDecl> &out);
 
-void emit_strict_type_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics);
+void emit_type_check_diagnostics(const FuncList &funcs, const std::string &doc_filename, json &diagnostics);
 
 void emit_unused_warnings(const FuncList &funcs, const std::string &doc_filename, const std::vector<std::string> &source_lines, json &diagnostics);
 

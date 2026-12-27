@@ -1,4 +1,4 @@
-func some_func() {
+func some_func() -> void {
     print("generic function here")
 }
 

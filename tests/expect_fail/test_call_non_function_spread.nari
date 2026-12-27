@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     let not_a_function = "spread_target";
     let args = [1, 2];
 

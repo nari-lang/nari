@@ -1,11 +1,20 @@
 # Functions
 
+Named functions and methods must annotate every parameter and their return
+type (`-> Type`). The compiler rejects unannotated declarations, mismatched
+arguments and returns, and functions that can fall off the end without
+returning a value of a non-`void` type. Lambdas (anonymous `func` expressions
+and arrow functions) may omit annotations, their parameter types are inferred
+from context and default to `any`. See
+[Data Types](03-data-types.md#type-expressions) for the full type syntax,
+including function types such as `(a: int) => bool`.
+
 ## Function Declarations
 
 ### Basic Function Declaration
 
 ```nari
-func greet(name) {
+func greet(name: string) -> void {
     print("Hello, " + name + "!");
 }
 
@@ -15,7 +24,7 @@ greet("Alice");  // Hello, Alice!
 ### Function with Return Value
 
 ```nari
-func add(a, b) {
+func add(a: int, b: int) -> int {
     return a + b;
 }
 
@@ -39,7 +48,7 @@ func formatName(first: string, last: string) -> string {
 ### Default Parameters
 
 ```nari
-func greet(name, greeting = "Hello") {
+func greet(name: string, greeting: string = "Hello") -> void {
     print(greeting + ", " + name + "!");
 }
 
@@ -52,7 +61,7 @@ greet("Bob", "Hi");          // Hi, Bob!
 Collect remaining arguments into an array:
 
 ```nari
-func sum(...numbers) {
+func sum(...numbers: int[]) -> int {
     let total = 0;
     for (num in numbers) {
         total = total + num;
@@ -66,7 +75,7 @@ print(sum(5, 10, 15, 20));  // 50
 
 **With other parameters:**
 ```nari
-func format(prefix, ...items) {
+func format(prefix: string, ...items: string[]) -> string {
     let result = prefix;
     for (item in items) {
         result = result + " " + item;
@@ -219,7 +228,7 @@ print(calculator.mul(4, 5));     // 20
 Arrow functions are ideal for callbacks:
 
 ```nari
-func applyToArray(arr, fn) {
+func applyToArray(arr: number[], fn: (item: number) => number) -> number[] {
     let result = [];
     for (item in arr) {
         result.push(fn(item));
@@ -240,7 +249,7 @@ print(squared);  // [1, 4, 9, 16, 25]
 Arrow functions can capture variables from their enclosing scope:
 
 ```nari
-func makeMultiplier(factor) {
+func makeMultiplier(factor: int) -> (x: number) => number {
     return (x) => x * factor;
 }
 
@@ -290,7 +299,7 @@ Functions that take other functions as parameters or return functions:
 ### Functions as Arguments
 
 ```nari
-func applyOperation(f, value) {
+func applyOperation(f: (value: int) => int, value: int) -> int {
     return f(value);
 }
 
@@ -304,7 +313,7 @@ print(applyOperation(square, 5));  // 25
 ### Returning Functions
 
 ```nari
-func makeMultiplier(factor) {
+func makeMultiplier(factor: int) -> (x: number) => number {
     return func(x) {
         return x * factor;
     };
@@ -320,7 +329,7 @@ print(triple(5));   // 15
 ### Function Composition
 
 ```nari
-func compose(f, g) {
+func compose(f: (value: number) => number, g: (value: number) => number) -> (value: number) => number {
     return func(x) {
         return f(g(x));
     };
@@ -340,7 +349,7 @@ Functions that capture variables from their enclosing scope:
 ### Basic Closure
 
 ```nari
-func makeCounter() {
+func makeCounter() -> () => number {
     let count = 0;
     
     return func() {
@@ -358,7 +367,7 @@ print(counter());  // 3
 ### Closure with Multiple Functions
 
 ```nari
-func createAccount(initialBalance) {
+func createAccount(initialBalance: int) -> object {
     let balance = initialBalance;
     
     return {
@@ -390,7 +399,7 @@ print(account.getBalance());     // 120
 ### Closure in Loops
 
 ```nari
-func createFunctions() {
+func createFunctions() -> (() => int)[] {
     let funcs = [];
     
     for (let i = 0; i < 3; i++) {
@@ -415,7 +424,7 @@ Functions calling themselves:
 ### Factorial
 
 ```nari
-func factorial(n) {
+func factorial(n: int) -> int {
     if (n <= 1) {
         return 1;
     }
@@ -428,7 +437,7 @@ print(factorial(5));  // 120
 ### Fibonacci
 
 ```nari
-func fibonacci(n) {
+func fibonacci(n: int) -> int {
     if (n <= 1) {
         return n;
     }
@@ -441,7 +450,7 @@ print(fibonacci(7));  // 13
 ### Array Processing
 
 ```nari
-func sumArray(arr, index) {
+func sumArray(arr: int[], index: int) -> int {
     if (index >= arr.length()) {
         return 0;
     }
@@ -467,7 +476,7 @@ print(result);  // 20
 ### Local Variables
 
 ```nari
-func example() {
+func example() -> void {
     let local = 10;   // Only accessible in function
     print(local);
 }
@@ -481,7 +490,7 @@ example();
 ```nari
 global shared = 100;
 
-func readGlobal() {
+func readGlobal() -> void {
     print(shared);  // reads are fine: 100
 }
 
@@ -496,20 +505,21 @@ readGlobal();
 > ```nari
 > global state = { count: 100 };
 >
-> func modify() {
+> func modify() -> void {
 >     state.count = 200;   // mutates the shared object
 > }
 >
 > modify();
 > print(state.count);      // 200
-> ```
+> 
+```
 
 ### Lexical Scoping
 
 ```nari
 let outer = "outer";
 
-func makeFunc() {
+func makeFunc() -> () => void {
     let inner = "inner";
     
     return func() {
@@ -530,7 +540,7 @@ Each function should do one thing well:
 
 ```nari
 // Good
-func calculateTotal(items) {
+func calculateTotal(items: { price: number }[]) -> number {
     let total = 0;
     for (item in items) {
         total = total + item.price;
@@ -538,7 +548,7 @@ func calculateTotal(items) {
     return total;
 }
 
-func formatCurrency(amount) {
+func formatCurrency(amount: number) -> string {
     return "$" + to_string(amount);
 }
 
@@ -552,12 +562,12 @@ print(formatCurrency(total));    // "$42"
 
 ```nari
 // Good
-func calculateMonthlyPayment(principal, rate, years) {
+func calculateMonthlyPayment(principal: number, rate: number, years: number) -> void {
     // ...
 }
 
 // Avoid
-func calc(p, r, y) {
+func calc(p: number, r: number, y: number) -> void {
     // ...
 }
 ```
@@ -568,12 +578,12 @@ If you need many parameters, consider using an object:
 
 ```nari
 // Instead of many parameters
-func createUser(id, name, email, age, city, country) {
+func createUser(id: number, name: string, email: string, age: number, city: string, country: string) -> void {
     // ...
 }
 
 // Use an options object
-func createUser(options) {
+func createUser(options: object) -> object {
     return {
         id: options.id,
         name: options.name,
@@ -601,13 +611,13 @@ Functions without side effects are easier to test and reason about:
 
 ```nari
 // Pure function
-func add(a, b) {
+func add(a: number, b: number) -> number {
     return a + b;
 }
 
 // Impure function (modifies external state)
 global counter = 0;
-func incrementCounter() {
+func incrementCounter() -> void {
     counter = counter + 1;
 }
 ```

@@ -56,7 +56,7 @@ assert(parse_int(infinity) > 9223372036854775808.0, "parse_int lost infinity");
 assert(parse_int(-infinity) < -9223372036854775808.0, "parse_int lost negative infinity");
 
 // Increment overflow ends the range instead of wrapping or looping forever.
-func assert_range(actual, expected, message) {
+func assert_range(actual: any, expected: int[] | float[], message: string) -> void {
     assert(actual.length == expected.length, message);
     for (i in range(expected.length)) { assert(actual[i] == expected[i], message); }
 }
@@ -70,7 +70,7 @@ assert_range(range(9223372036854773760.0, 9223372036854774784.0, 4096), [9223372
 assert_range(range(-9223372036854773760.0, -9223372036854774784.0, -4096), [-9223372036854773760.0], "negative range increment overflowed");
 
 // Exercise both bytecode and hot function execution, including int64 overflow.
-func power(base, exponent) { return base ** exponent; }
+func power(base: int, exponent: int) -> any { return base ** exponent; }
 for (i in range(200)) {
     assert(power(2, 47) == 140737488355328.0, "power wrapped at 48 bits");
     assert(power(-2, 47) == -140737488355328.0, "negative power wrapped");

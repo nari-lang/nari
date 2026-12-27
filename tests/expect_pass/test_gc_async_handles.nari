@@ -13,7 +13,7 @@ __gc_collect();
 
 // Await a temporary handle while another completion triggers GC. 
 // The array pop removes its last script reference before await pumps callbacks.
-func check_temporary_handle() {
+func check_temporary_handle() -> void {
     let pending = [fs.exists("tests/expect_pass/test_gc_async_handles.nari")];
     set_timeout(func() { __gc_collect(); }, 0);
     if (!pending.pop().await) {

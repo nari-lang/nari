@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     print("Constant folding");
     let a = 2 + 3 * 4;
     let b = (10 - 3) * 2;

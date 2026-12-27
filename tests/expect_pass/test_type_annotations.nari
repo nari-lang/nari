@@ -1,5 +1,5 @@
 // Basic parameter types
-func add(x: number, y: number) {
+func add(x: number, y: number) -> number {
     return x + y;
 }
 
@@ -8,8 +8,8 @@ func greet(name: string) -> string {
     return "Hello, " + name;
 }
 
-// Mixed typed and untyped parameters
-func scale(data, multiplier: number) {
+// Mixed int/number parameters
+func scale(data: int, multiplier: number) -> number {
     return data * multiplier;
 }
 
@@ -37,7 +37,7 @@ func sum_all(...values: number[]) -> number {
 }
 
 // Function without return type
-func log(msg: string) {
+func log(msg: string) -> void {
     print("LOG: " + msg);
 }
 
@@ -48,7 +48,7 @@ func make_adder(x: number) -> function {
     };
 }
 
-func start() {
+func start() -> void {
     print("Basic type annotations");
     print(add(5, 10));
     print(greet("World"));

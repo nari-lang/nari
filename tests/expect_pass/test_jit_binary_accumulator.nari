@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func binary_neighbors() {
+func binary_neighbors() -> int {
     let grid = [];
     for (let i = 0; i < 9; i++) { grid.push(i % 2); }
     let sum = 0;
@@ -16,7 +16,7 @@ func binary_neighbors() {
     return sum;
 }
 
-func wide_neighbors() {
+func wide_neighbors() -> number {
     let grid = [];
     for (let i = 0; i < 9; i++) { grid.push(140737488355327); }
     let sum = 0;
@@ -32,7 +32,7 @@ func wide_neighbors() {
     return sum;
 }
 
-func start() {
+func start() -> void {
     let narrow = 0;
     let wide = 0;
     for (let i = 0; i < 200; i++) {

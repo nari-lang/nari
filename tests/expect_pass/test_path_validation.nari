@@ -1,7 +1,7 @@
 import fs from "std/fs";
 import { Archive } from "std/archive";
 
-func expect(condition, message) {
+func expect(condition: any, message: string) -> void {
     if (!condition) { panic(message); }
 }
 

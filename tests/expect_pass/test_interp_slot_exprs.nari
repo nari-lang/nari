@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func start() {
+func start() -> void {
     let x = 7;
     let delta = 4;
 

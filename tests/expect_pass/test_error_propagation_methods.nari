@@ -1,7 +1,7 @@
 import { assert } from "../lib/assert.nari";
 
 class Worker {
-    run(result) { return Ok(result? + 1); }
+    run(result: Result<any, any>) -> Result<any, any> { return Ok(result? + 1); }
 }
 let worker = new Worker();
 assert(worker.run(Ok(41)).unwrap() == 42, "method propagation failed");

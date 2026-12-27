@@ -2,7 +2,7 @@
 
 import { assert } from "../lib/assert.nari";
 
-func sig(a, b) {
+func sig(a: any, b: any) -> string {
     let s = "";
     if (a < b) { s = s + "1"; } else { s = s + "0"; }
     if (a <= b) { s = s + "1"; } else { s = s + "0"; }
@@ -18,7 +18,7 @@ let GT = "0011";
 let UN = "0000";
 
 // pair list: [left, right, expected signature, label]
-func cases() {
+func cases() -> any {
     return [
         ["a", "b", LT, "'a' < 'b'"],
         ["b", "a", GT, "'b' > 'a'"],
@@ -51,7 +51,7 @@ func cases() {
 }
 
 // hot loop in its own function so the trace JIT records and compiles it
-func count_lt(a, b, n) {
+func count_lt(a: any, b: any, n: int) -> int {
     let c = 0;
     for (let i = 0; i < n; i++) {
         if (a < b) { c = c + 1; }
@@ -59,7 +59,7 @@ func count_lt(a, b, n) {
     return c;
 }
 
-func start() {
+func start() -> void {
     let cs = cases();
 
     // first pass runs in the interpreter

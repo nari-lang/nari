@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func sum_pairs() {
+func sum_pairs() -> int {
     let values = [2, 3, 5, 7, 11, 13];
     let limit = values.length();
     let index = 0;
@@ -12,7 +12,7 @@ func sum_pairs() {
     return sum;
 }
 
-func odd_length_read() {
+func odd_length_read() -> int | null {
     let values = [2, 3, 5];
     let limit = values.length();
     let index = 0;
@@ -24,7 +24,7 @@ func odd_length_read() {
     return last;
 }
 
-func alias_shrinks_array() {
+func alias_shrinks_array() -> int | null {
     let values = [2, 3, 5, 7];
     let limit = values.length();
     let alias = values;
@@ -38,7 +38,7 @@ func alias_shrinks_array() {
     return last;
 }
 
-func start() {
+func start() -> void {
     let sum = 0;
     let odd = 0;
     let shrunk = 0;

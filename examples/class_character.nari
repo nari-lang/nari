@@ -11,7 +11,7 @@ class Character {
         this.name = characterName;
     }
 
-    public takeDamage(damage: number) {
+    public takeDamage(damage: number) -> void {
         this.health = this.health - damage;
         if (this.health < 0) {
             this.health = 0;
@@ -19,7 +19,7 @@ class Character {
         print(this.name + " took " + to_string(damage) + " damage! Health: " + to_string(this.health));
     }
 
-    public heal(amount: number) {
+    public heal(amount: number) -> void {
         this.health = this.health + amount;
         if (this.health > this.maxHealth) {
             this.health = this.maxHealth;
@@ -27,7 +27,7 @@ class Character {
         print(this.name + " healed " + to_string(amount) + " HP! Health: " + to_string(this.health));
     }
 
-    public gainExperience(xp: number) {
+    public gainExperience(xp: number) -> void {
         this.experience = this.experience + xp;
         print(this.name + " gained " + to_string(xp) + " XP!");
 
@@ -37,7 +37,7 @@ class Character {
         }
     }
 
-    private levelUp() {
+    private levelUp() -> void {
         this.level = this.level + 1;
         this.experience = this.experience - 100;
         this.maxHealth = this.maxHealth + 20;

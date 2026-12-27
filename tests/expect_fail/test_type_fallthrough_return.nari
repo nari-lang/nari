@@ -1,0 +1,4 @@
+func f(x: int) -> int {
+    if (x > 0) { return 1; }
+}
+print(f(0));

@@ -1,25 +1,25 @@
 import { assert } from "../lib/assert.nari";
 
-func __js_bitnot(value) { return ~__js_to_int32(value); }
-func __js_bitand(a, b) { return __js_to_int32(a) & __js_to_int32(b); }
-func __js_bitor(a, b) { return __js_to_int32(a) | __js_to_int32(b); }
-func __js_bitxor(a, b) { return __js_to_int32(a) ^ __js_to_int32(b); }
+func __js_bitnot(value: any) -> any { return ~__js_to_int32(value); }
+func __js_bitand(a: any, b: any) -> any { return __js_to_int32(a) & __js_to_int32(b); }
+func __js_bitor(a: any, b: any) -> any { return __js_to_int32(a) | __js_to_int32(b); }
+func __js_bitxor(a: any, b: any) -> any { return __js_to_int32(a) ^ __js_to_int32(b); }
 
-func __js_shl(a, b) {
+func __js_shl(a: any, b: any) -> any {
     return __js_to_int32(__js_to_int32(a) << (__js_to_uint32(b) % 32));
 }
 
-func __js_shr(a, b) {
+func __js_shr(a: any, b: any) -> any {
     return __js_to_int32(a) >> (__js_to_uint32(b) % 32);
 }
 
-func __js_ushr(a, b) {
+func __js_ushr(a: any, b: any) -> any {
     let value = __js_to_uint32(a);
     let shift = __js_to_uint32(b) % 32;
     return Math.floor(value / __js_pow(2, shift));
 }
 
-func start() {
+func start() -> void {
     assert(__js_bitnot("0") == -1, "bitnot string coercion failed");
     assert(__js_bitand("7.9", true) == 1, "bitand coercion failed");
     assert(__js_bitor(4294967296, 5) == 5, "bitor wrapping failed");

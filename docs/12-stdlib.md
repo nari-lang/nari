@@ -1,20 +1,15 @@
 # Standard Library
 
-The Nari standard library provides high-level modules for common tasks. It is automatically loaded and available without imports.
+The Nari standard library provides high-level modules for common tasks. The
+prelude globals are always loaded; other modules require explicit imports.
 
 ## Implicit globals
 
-Every program gets these globals without an import:
+Every program gets these prelude globals without an import:
 
 | Global | Purpose |
 |---|---|
 | `Math` | Numeric functions and constants |
-| `fs` | Files and directories (async) |
-| `http` | HTTP requests (async) |
-| `net` | TCP and UDP sockets |
-| `JSON` | Parse and serialise JSON |
-| `platform` | Host machine facts |
-| `process` | Arguments, standard input, exit, shell |
 | `Spawn` | Combinators over spawn handles |
 | `Object`, `Array`, `String` | Extra helpers for those types |
 | `Ok`, `Err`, `Some`, `None` | `Result` and `Option` constructors |
@@ -24,9 +19,22 @@ Every program gets these globals without an import:
 print(stdlib_version); // plain release version, e.g. "0.5.0" (`nari --version` may add a git hash)
 ```
 
-Everything else needs an explicit import, for example
-`import { Date } from "std/date";`. Refer to
-[stdlib-reference.md](stdlib-reference.md) for the importable modules.
+The remaining modules are imported explicitly:
+
+| Module | Import | Purpose |
+|---|---|---|
+| `fs` | `import fs from "std/fs";` | Files and directories (async) |
+| `http` | `import http from "std/http";` | HTTP requests (async) |
+| `net` | `import net from "std/net";` | TCP and UDP sockets |
+| `JSON` | `import { JSON } from "std/serialization";` | Parse and serialise JSON |
+| `platform` | `import platform from "std/platform";` | Host machine facts |
+| `process` | `import process from "std/process";` | Arguments, standard input, exit, shell |
+| `ffi` | `import ffi from "std/ffi";` | C foreign function interface |
+
+Domain modules such as `Date`, `Map`/`Set`, `Regex`, `URL`, `Path`, `Random`,
+`Hash`, `Archive`, `Hex`/`Base64`, `Logger`, and `uuid` are imported the same
+way, for example `import { Date } from "std/date";`. Refer to
+[stdlib-reference.md](stdlib-reference.md) for the module APIs.
 
 ## Math Module
 
@@ -119,7 +127,7 @@ print(Math.log2(8));           // 3
 ### Example: Using math module
 
 ```nari
-func calculateDistance(x1, y1, x2, y2) {
+func calculateDistance(x1: number, y1: number, x2: number, y2: number) -> number {
     let dx = x2 - x1;
     let dy = y2 - y1;
     return Math.sqrt(Math.pow(dx, 2) + Math.pow(dy, 2));
@@ -138,8 +146,9 @@ File system operations.
 > read `.value`; a handle has no such member and you get `null`.
 >
 > Most of them then give a `Result`, so call `.unwrap()` to get the value. The
-> two exceptions are `fs.file_exists` and `fs.exists`, which give a plain
-> boolean. `fs.is_directory`, `fs.is_symlink` and `fs.mkdir_all` are synchronous
+> two exceptions are `fs.file_exists` and `fs.exists`, whose handles resolve
+> directly to a plain boolean (not a `Result`); awaiting them is still required.
+> `fs.is_directory`, `fs.is_symlink` and `fs.mkdir_all` are synchronous
 > and return a boolean directly. `fs.rename` is synchronous and returns a `Result`.
 
 | Call | Waiting gives |
@@ -321,7 +330,7 @@ print("Hello, " + name + "!");
 ### Example: File Processing
 
 ```nari
-func processLogFile(filename) {
+func processLogFile(filename: string) -> void {
     if (!fs.file_exists(filename).await) {
         print("File not found");
         return;
@@ -352,11 +361,9 @@ Information about the host platform.
 - `platform.endianness` - `"little"` or `"big"`.
 - `platform.jit` - `true` when the JIT is compiled in and usable in this process (also `false` if `NARI_DISABLE_JIT` is set, or the build used `-Ddisable_jit=true` or a bytecode-only target).
 - `platform.hostname` - The machine's hostname.
-- `platform.getenv(name)` - Read an environment variable (returns `""` if unset).
 
 ```nari
 print(platform.os + "/" + platform.arch);
-let home = platform.getenv("HOME");
 ```
 
 ## process Module
@@ -368,6 +375,7 @@ Process-level utilities.
 - `process.exit(code)` - Terminate the process with an exit code.
 - `process.exec(command)` - Run a shell command. The child writes straight to
   this program's output. The return value is the **exit code**, not the output.
+- `process.getenv(name)` - Read an environment variable (returns `""` if unset).
 - `process.stdin.read()` / `process.stdin.read_line()` - Read standard input.
 
 ```nari
@@ -434,7 +442,7 @@ let posted = http.fetch("https://api.example.com/items", {
 ### Example: API Client
 
 ```nari
-func fetchUser(userId) {
+func fetchUser(userId: number) -> Result<any, string> {
     let url = "https://api.example.com/users/" + to_string(userId);
 
     let result = http.fetch(url).await;
@@ -494,7 +502,7 @@ Read and write go through the module functions `net.read` and `net.write`. A
 connection object is plain data (`{ fd, ip, port }`) and has no methods.
 
 ```nari
-func handleConnection(conn) {
+func handleConnection(conn: object) -> void {
     net.read(conn, func(err, data) {
         if (err != null) {
             print("Read error: " + to_string(err));
@@ -524,7 +532,7 @@ Use the module functions `net.read(conn, cb)`, `net.write(conn, data)` and
 ### Example: Echo Server
 
 ```nari
-func on_connection(conn) {
+func on_connection(conn: object) -> void {
     net.read(conn, func(err, data) {
         if (err != null) {
             print("Read error: " + to_string(err));
@@ -624,7 +632,7 @@ print(urls[firstSuccess.index]);
 Yield control to the event loop.
 
 ```nari
-func longTask() {
+func longTask() -> void {
     for (let i = 0; i < 1000000; i++) {
         if (i % 10000 == 0) {
             yield();  // Allow other tasks to run

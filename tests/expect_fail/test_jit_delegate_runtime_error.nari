@@ -1,8 +1,8 @@
-func read_delegate(value) {
+func read_delegate(value: any) -> any {
     return value["/"];
 }
 
-func start() {
+func start() -> void {
     let valid = Delegate("package/name", {
         get: func(target, key) { return target.index_of(key); }
     });

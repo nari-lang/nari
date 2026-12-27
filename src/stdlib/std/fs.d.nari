@@ -1,26 +1,26 @@
 // std/fs is a native module. This file is declarations for the LSP only.
 
-// Reads a text file. The result handle resolves to the text.
-export func read_file(path: string) -> Result<string, error> {}
-// Reads a file as raw bytes.
-export func read_file_bytes(path: string) -> Result<bytes, error> {}
-// Writes text to a file.
-export func write_file(path: string, content: string) -> Result<any, error> {}
-// Adds text to the end of a file.
-export func append_file(path: string, content: string) -> Result<any, error> {}
-// True if the path exists.
-export func exists(path: string) -> bool {}
-// True if the path exists.
-export func file_exists(path: string) -> bool {}
-// True if the path is a folder.
+// Reads a text file. Await the returned handle to get Result<string, string>.
+export func read_file(path: string) -> handle {}
+// Reads a file as raw bytes. Await the handle to get Result<bytes, string>.
+export func read_file_bytes(path: string) -> handle {}
+// Writes text or bytes to a file. Await the handle to get Result<null, string>.
+export func write_file(path: string, content: string | bytes) -> handle {}
+// Appends text or bytes to a file. Await the handle to get Result<null, string>.
+export func append_file(path: string, content: string | bytes) -> handle {}
+// True if the path exists. Await the handle to get a bool.
+export func exists(path: string) -> handle {}
+// True if the path exists. Await the handle to get a bool.
+export func file_exists(path: string) -> handle {}
+// True if the path is a folder. Synchronous.
 export func is_directory(path: string) -> bool {}
-// True if the path is a link.
+// True if the path is a link. Synchronous.
 export func is_symlink(path: string) -> bool {}
-// Moves a file or folder.
-export func rename(source: string, destination: string) -> Result<any, error> {}
-// Makes a folder chain.
-export func mkdir_all(path: string) -> Result<any, error> {}
-// Deletes a file.
-export func delete_file(path: string) -> Result<any, error> {}
-// Lists a folder. The result handle resolves to an array of names.
-export func list_dir(path: string) -> Result<any, error> {}
+// Moves a file or folder. Synchronous; returns a Result directly.
+export func rename(source: string, destination: string) -> Result<any, string> {}
+// Makes a folder chain. Synchronous; returns a bool directly.
+export func mkdir_all(path: string) -> bool {}
+// Deletes a file. Await the handle to get Result<bool, string>.
+export func delete_file(path: string) -> handle {}
+// Lists a folder. Await the handle to get Result<string[], string>.
+export func list_dir(path: string) -> handle {}

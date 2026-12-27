@@ -1,6 +1,6 @@
 import net from "std/net";
 import fs from "std/fs";
-func get_mime_type(path) {
+func get_mime_type(path: string) -> string {
     let ext = "";
     let i = 0;
     let len = path.length();
@@ -60,7 +60,7 @@ func get_mime_type(path) {
     return "application/octet-stream";
 }
 
-func parse_request(request_text) {
+func parse_request(request_text: string) -> null | object {
     let lines = request_text.split("\n");
     if (lines.length() == 0) {
         return null;
@@ -93,7 +93,7 @@ func parse_request(request_text) {
     return request;
 }
 
-func sanitize_path(request_path) {
+func sanitize_path(request_path: string) -> string {
     let path = request_path;
     let i = 0;
     let len = path.length();
@@ -116,7 +116,7 @@ func sanitize_path(request_path) {
     return root_dir + path;
 }
 
-func build_response(status_code, status_text, content_type, body) {
+func build_response(status_code: string, status_text: string, content_type: string, body: string) -> string {
     let response = "HTTP/1.1 " + status_code + " " + status_text + "\r\n";
     response = response + "Content-Type: " + content_type + "\r\n";
     response = response + "Content-Length: " + to_string(body.length()) + "\r\n";
@@ -128,7 +128,7 @@ func build_response(status_code, status_text, content_type, body) {
 }
 
 // Generate directory listing HTML
-func generate_directory_listing(dir_path, request_path) {
+func generate_directory_listing(dir_path: string, request_path: string) -> string {
     let files_arr = fs.list_dir(dir_path)
         .await
         .unwrap();
@@ -184,7 +184,7 @@ func generate_directory_listing(dir_path, request_path) {
         `;
 }
 
-func handle_request(conn) {
+func handle_request(conn: object) -> void {
     print("Connection from " + conn.ip + ":" + conn.port);
 
     conn.read(conn, func(err, data) {
@@ -195,6 +195,11 @@ func handle_request(conn) {
             }
 
             let request = parse_request(data);
+            if (request == null) {
+                let response = build_response("400", "Bad Request", "text/plain", "Bad Request");
+                conn.write(conn, response);
+                return;
+            }
 
             print(request.method + " " + request.path);
 

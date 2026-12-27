@@ -9,11 +9,11 @@
 //
 // op() hides a value from the constant folder, so these are run-time answers.
 
-func op(x) {
+func op(x: any) -> any {
     return x;
 }
 
-func fail(label, i, j) {
+func fail(label: string, i: any, j: any) -> void {
     panic(label + " failed for pair (" + to_string(i) + ", " + to_string(j) + ")");
 }
 
@@ -123,10 +123,10 @@ if (f4 != (op(1) <= op(1.0))) {
 }
 
 // --- the JIT tiers must agree with the interpreter ---
-func is_lt(x, y) {
+func is_lt(x: int, y: string | int) -> any {
     return x < y;
 }
-func is_ge(x, y) {
+func is_ge(x: int, y: string) -> any {
     return x >= y;
 }
 let k = 0;

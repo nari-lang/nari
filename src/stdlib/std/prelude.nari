@@ -17,7 +17,7 @@ enum Option<T> {
     None
 }
 
-func __stdlib_init__() {
+func __stdlib_init__() -> void {
     global stdlib_version = __stdlib_version();
 
     // Result/Option methods are shared functions, registered once and
@@ -242,7 +242,7 @@ func __stdlib_init__() {
             return max;
         },
         sum: func(arr: number[]) {
-            let total = 0;
+            let total: number = 0;
             for (num in arr) {
                 total += num;
             }

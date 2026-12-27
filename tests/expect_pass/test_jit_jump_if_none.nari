@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func coalesce(value, fallback) {
+func coalesce(value: any, fallback: any) -> any {
     return value ?? fallback;
 }
 

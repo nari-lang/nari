@@ -5,11 +5,11 @@ import { assert } from "../lib/assert.nari";
 global state = { 
     calls: 0, later: 0, retained: null
 };
-func counted(value) {
+func counted(value: any) -> any {
     state.calls = state.calls + 1;
     return value;
 }
-func add_one(result) {
+func add_one(result: Result<any, any>) -> Result<any, any> {
     let value = counted(result)?;
     return Ok(value + 1);
 }
@@ -25,18 +25,18 @@ forwarded.extra = "same result";
 assert(original.extra == "same result", "Err was reconstructed");
 assert(forwarded.unwrap_err().message == "stop", "structured error was lost");
 
-func preserves_payload(value) { 
+func preserves_payload(value: Result<any, any>) -> Result<any, any> { 
     return Ok(value?);
 }
 for (value in [null, false, 0, "", [], {}]) {
     assert(preserves_payload(Ok(value)).unwrap() == value, "falsy or composite Ok payload changed");
 }
 
-func side_effect() { 
+func side_effect() -> int { 
     state.later = state.later + 1;
     return 7;
 }
-func arguments(result) {
+func arguments(result: Result<any, any>) -> Result<any, any> {
     return Ok([10, result?, side_effect()]);
 }
 assert(arguments(Err("argument")).unwrap_err() == "argument", "argument error was swallowed");
@@ -44,21 +44,21 @@ assert(state.later == 0, "later argument evaluated after Err");
 assert(arguments(Ok(20)).unwrap()[1] == 20, "argument success failed");
 assert(state.later == 1, "success skipped later argument");
 
-func combine(a, b, c) { 
+func combine(a: int, b: any, c: any) -> any { 
     return a + b + c;
 }
-func call_arguments(result) { 
+func call_arguments(result: Result<any, any>) -> Result<any, any> { 
     return Ok(combine(1, result?, side_effect()));
 }
 assert(call_arguments(Err("call")).unwrap_err() == "call", "call-argument error was swallowed");
 assert(state.later == 1, "later call argument ran after Err");
 
-func call_payload(result) { 
+func call_payload(result: Result<any, any>) -> Result<any, any> { 
     return Ok(result?(41));
 }
 assert(call_payload(Ok(func(n) { return n + 1; })).unwrap() == 42, "propagated function call failed");
 
-func recursive(depth, result) {
+func recursive(depth: int, result: Result<any, any>) -> any {
     if (depth == 0) { return Ok(result?); }
     return recursive(depth - 1, Ok(result?));
 }
@@ -71,24 +71,24 @@ overridden.is_err = func() { panic("operator called is_err"); };
 overridden.unwrap = func() { panic("operator called unwrap"); };
 assert(preserves_payload(overridden).unwrap() == 42, "Result methods affected propagation");
 
-func arithmetic(result) {
+func arithmetic(result: Result<any, any>) -> Result<any, any> {
     return Ok(100 + result? / 2 - 1);
 }
 assert(arithmetic(Ok(20)).unwrap() == 109, "postfix precedence or division lexing failed");
 assert(arithmetic(Err("arithmetic")).unwrap_err() == "arithmetic", "pending stack values broke return");
 
-func chaining(result) {
+func chaining(result: Result<any, any>) -> Result<any, any> {
     return Ok((result?).answer + result?["answer"]);
 }
 assert(chaining(Ok({ answer: 21 })).unwrap() == 42, "postfix property/index chaining failed");
 
-func nested(result) {
+func nested(result: Result<any, any>) -> Result<any, any> {
     return Ok((result?)?);
 }
 assert(nested(Ok(Ok(42))).unwrap() == 42, "nested Results failed");
 assert(nested(Ok(Err("inner"))).unwrap_err() == "inner", "inner Err was not propagated");
 
-func conditional(flag, result) {
+func conditional(flag: bool, result: Result<any, any>) -> Result<any, any> {
     return Ok(flag ? result? + 1 : 99);
 }
 
@@ -96,12 +96,12 @@ assert(conditional(false, Err("unused")).unwrap() == 99, "unevaluated ternary ar
 assert(conditional(true, Ok(41)).unwrap() == 42, "ternary and propagation conflicted");
 assert(conditional(true, Err("chosen")).unwrap_err() == "chosen", "selected ternary error lost");
 
-func boolean_branch(result) {
+func boolean_branch(result: Result<any, any>) -> Result<any, any> {
     return Ok(result? ? -1 : 1);
 }
 assert(boolean_branch(Ok(true)).unwrap() == -1, "spaced unary ternary failed");
 
-func short_circuit(result) {
+func short_circuit(result: Result<any, any>) -> Result<any, any> {
     let unused = false && result?;
     let first = true || result?;
     let present = 42 ?? result?;
@@ -118,10 +118,10 @@ assert(closure(Ok(40)).unwrap() == 42, "function-expression propagation failed")
 assert(arrow(Ok(39)).unwrap() == 42, "arrow propagation failed");
 assert(arrow(Err("arrow")).unwrap_err() == "arrow", "arrow did not return its Err");
 
-func default_success(value = Ok(42)?) {
+func default_success(value: any = Ok(42)?) -> Result<any, any> {
     return Ok(value);
 }
-func default_failure(value = Err("default")?) {
+func default_failure(value: int = Err("default")?) -> Result<any, any> {
     return Ok(value);
 }
 
@@ -129,7 +129,7 @@ assert(default_success().unwrap() == 42, "default parameter was not unwrapped");
 assert(default_failure().unwrap_err() == "default", "default parameter did not return Err");
 assert(default_failure(42).unwrap() == 42, "unused default was evaluated");
 
-func retain_capture(result) {
+func retain_capture(result: Result<any, any>) -> Result<any, any> {
     let local = 42;
     state.retained = func() { return local; };
     result?;
@@ -145,18 +145,18 @@ let task = spawn {
 };
 assert(task.await.unwrap_err() == "task", "spawn propagation failed");
 
-func interpolation(result) { 
+func interpolation(result: Result<any, any>) -> Result<any, any> { 
     return Ok(`answer={result?:.2f}`); 
 }
 assert(interpolation(Ok(42)).unwrap() == "answer=42.00", "interpolation propagation or formatting failed");
 assert(interpolation(Err("interpolation")).unwrap_err() == "interpolation", "interpolation Err was swallowed");
-func interpolated_ternary(flag) { return Ok(`answer={flag ? 42 : 7:.2f}`); }
+func interpolated_ternary(flag: bool) -> Result<any, any> { return Ok(`answer={flag ? 42 : 7:.2f}`); }
 assert(interpolated_ternary(true).unwrap() == "answer=42.00", "interpolated ternary format failed");
 
 let directory = "build/test-error-propagation";
 assert(fs.mkdir_all(directory), "could not create I/O fixture");
 fs.write_file(directory + "/config.json", "{\"answer\":42}").await.unwrap();
-func read_config(path) {
+func read_config(path: any) -> Result<any, any> {
     let text = fs.read_file(path).await?;
     return Ok(JSON.parse(text)?);
 }

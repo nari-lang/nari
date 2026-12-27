@@ -1,14 +1,14 @@
-func helper_double(x) {
+func helper_double(x: int) -> any {
     return x * 2;
 }
 
-export func times_two(x) {
+export func times_two(x: any) -> any {
     return helper_double(x);
 }
 
 let magic_number = 41;
 
-func plus_one(x) {
+func plus_one(x: int) -> any {
     return x + 1;
 }
 

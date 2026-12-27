@@ -1,7 +1,7 @@
 import { assert } from "../lib/assert.nari";
 
 // closure writes captured variable; outer scope must see the update
-func test_closure_writes_outer_reads() {
+func test_closure_writes_outer_reads() -> void {
     let x = 0;
     let set_x = func() { x = 77; };
     set_x();
@@ -10,7 +10,7 @@ func test_closure_writes_outer_reads() {
 test_closure_writes_outer_reads();
 
 // outer mutates variable after closure creation; closure must see the update
-func test_outer_mutates_closure_reads() {
+func test_outer_mutates_closure_reads() -> void {
     let x = 0;
     let get_x = func() { return x; };
     x = 42;
@@ -20,7 +20,7 @@ func test_outer_mutates_closure_reads() {
 test_outer_mutates_closure_reads();
 
 // capture-only getters preserve the current cell value and ignore extra args
-func test_capture_getter() {
+func test_capture_getter() -> void {
     let value = "first";
     let get = func() { return value; };
     assert(get(1, 2) == "first", "capture getter should ignore arguments");
@@ -30,7 +30,7 @@ func test_capture_getter() {
 test_capture_getter();
 
 // two closures sharing the same captured variable stay in sync
-func test_two_closures_shared_var() {
+func test_two_closures_shared_var() -> void {
     let count = 0;
     let inc = func() { count = count + 1; };
     let get = func() { return count; };
@@ -41,8 +41,8 @@ func test_two_closures_shared_var() {
 test_two_closures_shared_var();
 
 // closure passed to another function still mutates the outer scope
-func call_it(f) { f(); f(); f(); }
-func test_pass_through() {
+func call_it(f: any) -> void { f(); f(); f(); }
+func test_pass_through() -> void {
     let count = 0;
     let inc = func() { count = count + 1; };
     call_it(inc);
@@ -51,7 +51,7 @@ func test_pass_through() {
 test_pass_through();
 
 // inner closure created inside a closure mutates the outermost variable
-func test_nested_closures() {
+func test_nested_closures() -> void {
     let x = 0;
     let outer_fn = func() {
         let inner_fn = func() { x = x + 1; };
@@ -64,7 +64,7 @@ func test_nested_closures() {
 test_nested_closures();
 
 // classic counter object pattern
-func make_counter() {
+func make_counter() -> object {
     let n = 0;
     return {
         inc: func() { n = n + 1; },
@@ -76,7 +76,7 @@ c.inc(); c.inc(); c.inc();
 assert(c.get() == 3, "counter should be 3, got " + c.get());
 
 // returned closure retains its own independent state
-func make_adder(base) {
+func make_adder(base: int) -> any {
     return func(n) { return base + n; };
 }
 let add10 = make_adder(10);
@@ -86,7 +86,7 @@ assert(add20(5) == 25, "add20(5) should be 25");
 assert(add10(0) == 10, "add10(0) should be 10");
 
 // combine mutation and outer-mutation-visibility
-func test_combined() {
+func test_combined() -> void {
     let x = 5;
     let bump = func() { x = x + 1; return x; };
     x = 100;

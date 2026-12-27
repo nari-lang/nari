@@ -2,7 +2,7 @@
 
 import { uuid } from "std/uuid";
 
-func check(name, cond) {
+func check(name: string, cond: any) -> void {
     if (!cond) {
         panic("uuid test failed: " + name);
     }

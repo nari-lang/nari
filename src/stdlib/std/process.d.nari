@@ -1,14 +1,14 @@
 // std/process is a native module. This file is declarations for the LSP only.
 
 // Reads an env var. Empty string if it is not set.
-export func getenv(var: string) {}
-// Runs a shell command.
-export func exec(command: string) {}
+export func getenv(var: string) -> string {}
+// Runs a shell command and returns its exit code.
+export func exec(command: string) -> int {}
 // Exits the program with a code.
-export func exit(code: number) {}
+export func exit(code: number) -> never {}
 // Number of command line args.
 export const argc = 0;
 // Command line args as an array.
 export const argv = [];
 // stdin.read reads all of stdin. stdin.read_line reads one line.
-export const stdin = { read: func() {}, read_line: func() {} };
+export const stdin = { read: func() -> string {}, read_line: func() -> string {} };

@@ -25,7 +25,7 @@ type Result<T, E> {
 
 Generic parameters are identifiers (conventionally single uppercase letters) that represent type variables.
 
-**Note:** Generic parameters in type declarations are currently for documentation - runtime type checking is dynamic.
+**Note:** Generic parameters are erased at runtime: values are not checked against `T` at runtime boundaries, but annotations that mention them are still checked statically where the checker can prove a mismatch.
 
 ## Enum Types
 
@@ -132,7 +132,7 @@ let failure = Err("something went wrong");
 ```
 
 An enum value knows which variant it is without storing that in a visible
-field. `keys()` and printing only show real data and methods — for example,
+field. `keys()` and printing only show real data and methods, for example,
 `print(Ok(42))` prints `Ok(42)`. There is no supported way to fake an enum
 value with a hand-made object: `match` and the `?` operator only recognize
 values built by a variant constructor.
@@ -196,7 +196,7 @@ The pattern `Ok(value)` matches Ok variants and binds the data to `value`.
 Match specific values:
 
 ```nari
-func classify(n) {
+func classify(n: int) -> string {
     return match n {
         0 => "zero",
         1 => "one",
@@ -255,7 +255,7 @@ let result = match value {
 Represent optional values:
 
 ```nari
-func find(arr, predicate) {
+func find(arr: any[], predicate: (item: any) => bool) -> Option<any> {
     for (item in arr) {
         if (predicate(item)) {
             let some = Some(item);
@@ -280,7 +280,7 @@ match found {
 Represent operations that can fail:
 
 ```nari
-func safeDivide(a, b) {
+func safeDivide(a: number, b: number) -> Result<number, string> {
     if (b == 0) {
         let err = Err("Division by zero");
         return err;
@@ -303,14 +303,14 @@ match result {
 Transform Result values while preserving errors:
 
 ```nari
-func mapResult(result, transform) {
+func mapResult(result: Result<any, any>, transform: (value: any) => any) -> Result<any, any> {
     return match result {
         Ok(value) => Ok(transform(value)),
         Err(error) => Err(error)
     };
 }
 
-func unwrapOr(result, defaultValue) {
+func unwrapOr(result: Result<any, any>, defaultValue: any) -> any {
     return match result {
         Ok(value) => value,
         Err(_) => defaultValue
@@ -331,7 +331,7 @@ print(unwrapOr(attempted, -1));  // -1
 ### Input Validation
 
 ```nari
-func parseNumber(str) {
+func parseNumber(str: string) -> Result<number, string> {
     // Validation logic here
     let num = to_number(str);
     if (isValid) {
@@ -342,7 +342,7 @@ func parseNumber(str) {
     return err;
 }
 
-func processInput(input) {
+func processInput(input: string) -> Result<any, string> {
     let parseResult = parseNumber(input);
     
     return match parseResult {
@@ -361,7 +361,7 @@ match result {
 ### Safe Array Access
 
 ```nari
-func at(arr, index) {
+func at(arr: any[], index: int) -> Option<any> {
     if (index >= 0 && index < arr.length()) {
         let some = Some(arr[index]);
         return some;
@@ -382,7 +382,7 @@ match item {
 ### Error Propagation
 
 ```nari
-func readConfig(filename) {
+func readConfig(filename: string) -> Result<any, string> {
     let fileResult = read_file(filename);
     
     return match fileResult {
@@ -391,7 +391,7 @@ func readConfig(filename) {
     };
 }
 
-func parseConfig(content) {
+func parseConfig(content: string) -> Result<any, string> {
     // Parsing logic
     if (valid) {
         let ok = Ok(config);
@@ -408,7 +408,7 @@ func parseConfig(content) {
 
 1. **Generic constraints:** No way to constrain generic parameters
 2. **Nested patterns:** Complex nested pattern matching is limited
-3. **Type inference:** Generic types are not inferred, must be explicit in constructors
+3. **Type inference:** Generic type arguments are inferred at named call sites when structural unification can bind them, unconstrained parameters fall back to `any`.
 4. **Exhaustiveness checking:** No compile-time checks for missing match arms
 
 ## Best Practices
@@ -419,7 +419,7 @@ Prefer Result<T, E> over exceptions for expected errors:
 
 ```nari
 // Good
-func safeDivide(a, b) {
+func safeDivide(a: number, b: number) -> Result<number, string> {
     if (b == 0) {
         let err = Err("Division by zero");
         return err;
@@ -429,7 +429,7 @@ func safeDivide(a, b) {
 }
 
 // Avoid
-func unsafeDivide(a, b) {
+func unsafeDivide(a: number, b: number) -> number {
     if (b == 0) {
         panic("Division by zero");
     }
@@ -443,7 +443,7 @@ Prefer Option<T> over null:
 
 ```nari
 // Good
-func findUser(id) {
+func findUser(id: number) -> Option<any> {
     if (exists) {
         let some = Some(user);
         return some;
@@ -452,7 +452,7 @@ func findUser(id) {
 }
 
 // Avoid
-func findUser(id) {
+func findUser(id: number) -> any {
     if (exists) {
         return user;
     }
@@ -482,7 +482,7 @@ match result {
 
 Constructors are generated from the `enum` declaration, so there is nothing
 to write. If you define your own function with a variant's name (say, your
-own `Ok`), it shadows the generated constructor — downstream code that
+own `Ok`), it shadows the generated constructor, downstream code that
 expects real enum values (libraries returning `Result`, `match`, `?`) will
 no longer recognize what it produces.
 

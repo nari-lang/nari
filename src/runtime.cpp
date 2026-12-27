@@ -303,7 +303,9 @@ void ScriptRuntime::build_variant_descriptors() {
             std::vector<std::string> fields;
             if (variant.is_struct()) {
                 kind = 3;
-                for (const auto &[fname, ftype] : variant.named_fields) {
+                for (const auto &tf : variant.named_fields) {
+                    const auto &fname = tf.name;
+                    const auto &ftype = tf.type;
                     (void)ftype;
                     fields.push_back(fname);
                 }

@@ -1,6 +1,6 @@
 # Data Types
 
-Nari is dynamically typed, meaning variables can hold values of any type and types are determined at runtime.
+Nari is statically typed: named functions, methods, and class fields must declare their types, variables infer their types from initializers, and the compiler checks the whole program before any code runs. Values crossing dyn boundaries, anything typed as `any`/`unknown`, native modules, FFI, `eval`, or precompiled `.naric` modules, are re-checked at runtime against the annotated type they flow into.
 
 ## Primitive Types
 
@@ -57,7 +57,8 @@ Represents the absence of a value:
 
 ```nari
 let empty = null;
-let uninitialized;  // Also null
+let uninitialized: any;  // Also null (annotation required with no initializer)
+let maybe_count: int? = null;
 ```
 
 ## Composite Types
@@ -83,8 +84,10 @@ arr[2] = 40;        // Modify element
 
 **Array Type Annotation:**
 
-A `let` takes no annotation. Use `number[]` and `string[]` in the places that
-accept a type: a parameter, a `->` return type, or a `type` or `class` field.
+A `let` infers the array type from its initializer (`[1, 2, 3]` infers
+`int[]`), or you can pin it: `let xs: number[] = [];`. `number[]` and
+`string[]` are also used in parameters, `->` return types, and `type`/`class`
+fields, alongside the equivalent `Array<number>` spelling.
 
 ```nari
 type Config {
@@ -137,7 +140,7 @@ concatenation. Equality and ordering compare contents byte by byte, iteration
 and spread yield ints, and an empty bytes value is falsy like an empty array.
 `to_string()` decodes the bytes back into a string, and JSON renders bytes as
 an array of numbers. `fs.write_file`/`fs.append_file` accept bytes and write
-them raw; `fs.read_file_bytes` reads a file back as bytes.
+them raw. `fs.read_file_bytes` reads a file back as bytes.
 
 ### Objects
 
@@ -222,7 +225,93 @@ let user = {
 
 See [Custom Types](07-custom-types.md) for details.
 
+## Type Expressions
+
+Type annotations are full expressions, not just names:
+
+```nari
+func pick(flag: bool, x: int | string) -> int | string | null {
+    return x;
+}
+
+func maybe_len(s?: string) -> int {        // optional parameter
+    if (s != null) { return s.length(); }  // narrowing makes s a string here
+    return 0;
+}
+
+type Alias = { x: int, y?: string } | null;  // alias of a structural type
+
+func first(p: [int, string]) -> int {
+    return p[0];
+}
+
+func apply(f: (a: int) => int, v: int) -> int {
+    return f(v);
+}
+
+func total(groups: Array<Array<int>>) -> int {
+    let sum = 0;
+    for (g in groups) {
+        for (n in g) { sum = sum + n; }
+    }
+    return sum;
+}
+```
+
+The forms are:
+
+| Form | Meaning | Example |
+| --- | --- | --- |
+| Named | primitives (`int`, `float`, `number`, `string`, `bool`, `boolean`, `null`, `bytes`, `regex`, `handle`), classes, enums, `type` declarations, generic type parameters | `string`, `Point`, `T` |
+| Union / optional | `A \| B`, and `T?` as sugar for `T \| null` | `int \| string`, `string?` |
+| Array | postfix `[]`, fixed-size `[N]` (FFI fields), `Array<T>` | `int[]`, `u8[16]`, `Array<int>` |
+| Tuple | fixed-length, positional element types | `[int, string]` |
+| Object | structural shape; `?` marks an optional field | `{ x: int, y?: string }` |
+| Function | parameter types (named, `b?: T`, `...rest: T[]`) and result | `(a: int, b?: string) => bool` |
+| Generic | `Name<Arg, ...>`: `Array<T>`, `Map<K, V>`, `Result<T, E>`, user classes/types | `Map<string, int>` |
+| Special | `void` (no value), `any` (unchecked), `unknown` (must narrow first), `never` (unreachable) | `-> void`, `x: unknown` |
+
+Parenthesized types group as usual: `(int | string)[]` is an array of unions.
+Type aliases use `type Name = TypeExpr` (the older `type Name TypeExpr` form
+also works), and generic aliases substitute their parameters:
+`type Pair<T> = [T, T];`.
+
 ## Type Checking
+
+### Static and Runtime Checking
+
+The compiler checks the whole program before running it:
+
+- **Required annotations.** Every parameter and the return type of named
+  functions and methods, and every class field, must be annotated. Constructors
+  need no return type. Lambdas may omit annotations, their parameter types are
+  inferred from context and default to `any`.
+- **Variables.** `let`/`const` types are inferred from the initializer.
+  Annotating a variable pins its type, an uninitialized variable must be
+  annotated. Inferred variables widen by union when reassigned.
+- **Compatibility.** Assignments, arguments, returns, field defaults, and
+  operator operands are checked. `int` widens to `float`/`number`, a subclass
+  value fits a parent-typed slot, structural object types match by field.
+  Function-typed values follow the language's call semantics: extra arguments
+  are ignored and omitted ones arrive as `null`, policed at runtime for typed
+  parameters.
+- **Returns.** A non-`void` function must return on every path: falling off
+  the end (which produces `null`) is a compile-time error unless the return
+  type includes `null`. Declaration-only bodies (`func f() -> int {}`) are
+  exempt. `?` propagation returns are checked exactly like explicit `return`s.
+- **Unknown names.** Annotating with a type that is not a primitive, a
+  declared class/enum/type, or a generic parameter is an error.
+- **Narrowing.** After `x != null`, `x`'s type drops `null`. After
+  `typeof(x) == "int"`, `x` narrows to `int` in that branch. This is how
+  `unknown` values are used safely.
+
+Values that cross a dyn boundary, an argument arriving from an `any`
+variable, a native module, FFI, `eval`/`--repl` input, or a `.naric` module are re-checked when they enter a typed parameter, 
+return, or annotated variable. A mismatch is a runtime `TypeError` naming the expected type, the
+actual type, and the function involved. Union, tuple, object, array-element,
+and class-hierarchy rules apply at runtime just as they do statically. Generic
+arguments are erased except for container shapes (`Array<T>`, `Map<K, V>`),
+whose elements/values are checked.
 
 ### typeof Operator
 

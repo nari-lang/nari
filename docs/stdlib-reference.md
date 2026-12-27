@@ -2,10 +2,12 @@
 
 The Nari standard library is split into two surfaces:
 
-- **Prelude** - globals every program can use without an import (`Result` (`Ok`/`Err`), `Option` (`Some`/`None`), `yield`, `String`, `Array`, `Object`, `Spawn`,
-  `Math`, `platform`, `process`, `fs`, `net`, `http`, `JSON`).
-- **Importable modules** - opt-in domain modules pulled in via
-  `import { Name } from "std/<name>";`. They live under
+- **Prelude** - globals every program can use without an import (`Result` (`Ok`/`Err`), `Option` (`Some`/`None`), `yield`, `String`, `Array`, `Object`, `Spawn`, `Math`, `stdlib_version`).
+- **Standard modules** - imported explicitly:
+  `import fs from "std/fs";`, `import platform from "std/platform";`,
+  `import process from "std/process";`, `import ffi from "std/ffi";`,
+  `import http from "std/http";`, `import net from "std/net";`, and
+  `import { JSON } from "std/serialization";`. Source modules live under
   `src/stdlib/std/<name>.nari` and are embedded into the runtime by
   `tools/embed_std_modules.py`.
 
@@ -275,10 +277,6 @@ _No description._
 
 _No description._
 
-#### `getenv(var)`
-
-_No description._
-
 ### process
 
 #### `argc = __process_argc()`
@@ -290,6 +288,10 @@ _No description._
 _No description._
 
 #### `stdin =  { ... }`
+
+_No description._
+
+#### `getenv(var)`
 
 _No description._
 
@@ -350,7 +352,7 @@ Do **not** use this! I plan to remove it in a future release completely.
 
 TCP client. Returns an IO handle that resolves to a conn:
   { fd, ip, port }
-Read/write/close via net.read(conn, cb), net.write(conn, data, cb),
+Read/write/close via net.read(conn, cb), net.write(conn, data),
 net.close(conn). The conn object is also accepted directly.
 
 #### `listen(port)`
@@ -377,9 +379,10 @@ call accept() WITHOUT awaiting first, then await later.
 
 Read up to one chunk from a TCP connection. `cb(err, data)`.
 
-#### `write(conn, data, cb)`
+#### `write(conn, data)`
 
-Write data to a TCP connection. `cb(err)`.
+Write data to a TCP connection. Returns an IO handle; await it to be sure
+the write finished.
 
 #### `close(conn)`
 

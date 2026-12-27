@@ -1,4 +1,4 @@
-func makeWriter() {
+func makeWriter() -> any {
     const value = 1;
     return func() {
         value = 2;

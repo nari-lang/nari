@@ -1,0 +1,243 @@
+// Full type-system coverage: unions, optionals, function types, structural
+// object types, tuples, special types, aliases, generics, and runtime checks
+// at dynamic boundaries.
+import { assert } from "../lib/assert.nari";
+import { Map } from "std/collections";
+import { JSON } from "std/serialization";
+
+// Unions and optionals
+func pick(flag: bool, x: int | string) -> int | string {
+    return x;
+}
+assert(pick(true, 1) == 1, "union int");
+assert(pick(false, "s") == "s", "union string");
+
+func maybe_len(s?: string) -> int {
+    if (s != null) {
+        return s.length();
+    }
+    return 0;
+}
+assert(maybe_len("abcd") == 4, "optional present");
+assert(maybe_len(null) == 0, "optional null");
+assert(maybe_len() == 0, "optional omitted");
+
+func greet_or(maybe_name: string | null) -> string {
+    return maybe_name ?? "stranger";
+}
+assert(greet_or("Ada") == "Ada", "nullish keeps value");
+assert(greet_or(null) == "stranger", "nullish falls back");
+
+// Function types
+func apply_twice(f: (a: int) => int, v: int) -> int {
+    return f(f(v));
+}
+assert(apply_twice(func(n: int) -> int { return n + 3; }, 10) == 16, "function type param");
+
+func make_multiplier(k: int) -> (x: int) => int {
+    return func(x: int) -> int { return x * k; };
+}
+assert(make_multiplier(4)(5) == 20, "function type return");
+
+// Structural object types
+func get_x(o: { x: int, y?: string }) -> int {
+    return o.x;
+}
+assert(get_x({ x: 42 }) == 42, "object type without optional field");
+assert(get_x({ x: 1, y: "hi" }) == 1, "object type with optional field");
+
+func get_y(o: { x: int, y?: string }) -> string {
+    return o.y ?? "none";
+}
+assert(get_y({ x: 1 }) == "none", "absent optional field reads as null-ish");
+
+// Tuples
+func first(p: [int, string]) -> int {
+    return p[0];
+}
+func make_pair() -> [int, string] {
+    return [7, "seven"];
+}
+assert(first([3, "three"]) == 3, "tuple param");
+assert(make_pair()[1] == "seven", "tuple return");
+
+// Special types
+func do_nothing(x: int) -> void {
+    let _unused = x;
+}
+do_nothing(1);
+
+func identity_any(v: any) -> any {
+    return v;
+}
+assert(identity_any([1, "a", true]).length() == 3, "any passthrough");
+
+func describe(v: unknown) -> string {
+    if (typeof(v) == "int") {
+        return to_string(v + 1);
+    }
+    if (typeof(v) == "string") {
+        return v + "!";
+    }
+    return "other";
+}
+assert(describe(41) == "42", "unknown narrowed to int");
+assert(describe("hey") == "hey!", "unknown narrowed to string");
+assert(describe(true) == "other", "unknown other");
+
+func fail(msg: string) -> never {
+    panic(msg);
+}
+// A never-returning call is assignable to any return type.
+func unreachable_or_one() -> int {
+    if (true) {
+        return 1;
+    }
+    return fail("unreachable");
+}
+assert(unreachable_or_one() == 1, "never assignable to int return");
+
+// Arrays and generics
+func total(nums: Array<int>) -> int {
+    let sum = 0;
+    for (n in nums) {
+        sum = sum + n;
+    }
+    return sum;
+}
+assert(total([1, 2, 3, 4]) == 10, "Array<T>");
+
+func sum_nested(groups: Array<Array<int>>) -> int {
+    let sum = 0;
+    for (g in groups) {
+        for (n in g) {
+            sum = sum + n;
+        }
+    }
+    return sum;
+}
+assert(sum_nested([[1, 2], [3], []]) == 6, "nested generics >>");
+
+func is_empty_list(xs: any[]) -> bool {
+    return xs.length() == 0;
+}
+assert(is_empty_list([]), "any[] empty");
+assert(!is_empty_list([1]), "any[] nonempty");
+
+let scores = Map();
+scores.set("ada", 10);
+scores.set("alan", 20);
+assert(scores.get("ada").unwrap_or(0) + scores.get("alan").unwrap_or(0) == 30, "Map<K, V>");
+
+func sum_scores(m: Map<string, int>) -> int {
+    let total = 0;
+    for (k in m.keys()) {
+        total = total + m.get(k).unwrap_or(0);
+    }
+    return total;
+}
+assert(sum_scores(scores) == 30, "Map<K, V> passed as typed parameter");
+
+// Aliases
+type UserId = int;
+type Pair<T> = [T, T];
+type legacy_alias string;
+
+func by_id(id: UserId) -> int {
+    return id;
+}
+assert(by_id(7) == 7, "alias = int");
+let greeting: legacy_alias = "hi";
+assert(greeting == "hi", "legacy alias form");
+
+func both_same(p: Pair<int>) -> int {
+    return p[0] + p[1];
+}
+assert(both_same([2, 3]) == 5, "generic alias");
+
+// Variable annotations
+let annotated: int = 5;
+assert(annotated == 5, "annotated let");
+let uninitialized: string;
+uninitialized = "later";
+assert(uninitialized == "later", "uninitialized annotated let");
+const fixed: bool = true;
+assert(fixed, "annotated const");
+
+// Numeric widening
+func as_float(x: float) -> float {
+    return x;
+}
+assert(as_float(3) == 3, "int widens to float param");
+
+// Classes: typed fields, methods, inheritance
+class Animal {
+    public name: string;
+    public init(name: string) {
+        this.name = name;
+    }
+    public speak() -> string {
+        return this.name + " makes a sound";
+    }
+}
+
+class Dog extends Animal {
+    public speak() -> string {
+        return this.name + " barks";
+    }
+}
+
+func announce(a: Animal) -> string {
+    return a.speak();
+}
+assert(announce(new Dog("Rex")) == "Rex barks", "subclass assignable to parent param");
+assert(announce(new Animal("Generic")) == "Generic makes a sound", "parent instance");
+
+// Rest and defaults
+func sum_all(...values: int[]) -> int {
+    let sum = 0;
+    for (v in values) {
+        sum = sum + v;
+    }
+    return sum;
+}
+assert(sum_all(1, 2, 3, 4) == 10, "typed rest");
+
+func with_default(x: int, scale: int = 10) -> int {
+    return x * scale;
+}
+assert(with_default(2) == 20, "defaulted param omitted");
+assert(with_default(2, 3) == 6, "defaulted param supplied");
+
+// Runtime checks at dynamic boundaries (positive paths)
+let dyn: any = [10, "twenty"];
+assert(first(dyn) == 10, "any holding tuple passes runtime check");
+let dyn_num: any = 5;
+assert(as_float(dyn_num) == 5, "any holding int passes float check");
+
+// Generic functions and classes
+func generic_identity<T>(x: T) -> T {
+    return x;
+}
+assert(generic_identity(42) == 42, "generic function int");
+assert(generic_identity("hi") == "hi", "generic function string");
+
+class Box<T> {
+    public value: T;
+    init(v: T) {
+        this.value = v;
+    }
+    public get() -> T {
+        return this.value;
+    }
+}
+let boxed: Box<int> = new Box(7);
+assert(boxed.get() == 7, "generic class constructor inference");
+let inferred_box = new Box("text");
+assert(inferred_box.get() == "text", "generic class inferred field");
+
+// Imported module exports are statically typed
+let parsed: Result<any, string> = JSON.parse("{\"a\": 1}");
+assert(parsed.is_ok(), "imported JSON.parse typed call");
+
+print("test_type_system: PASS");

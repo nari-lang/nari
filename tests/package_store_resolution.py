@@ -17,7 +17,7 @@ def make_package(directory: Path, value: int):
         '[exports]\n"." = "value.nari"\n', encoding="utf-8"
     )
     _ = (directory / "value.nari").write_text(
-        f"export func answer() {{ return {value}; }}\n", encoding="utf-8"
+        f"export func answer() -> int {{ return {value}; }}\n", encoding="utf-8"
     )
 
 

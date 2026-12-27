@@ -98,7 +98,7 @@ let obj = { name: "Alice", age: 30, city: "Boston" };
 obj.city = null;
 
 // Rebuild without property
-func deleteKey(obj, keyToDelete) {
+func deleteKey(obj: object, keyToDelete: string) -> object {
     let newObj = {};
     let obj_keys = obj.keys();
     
@@ -210,7 +210,7 @@ for (entry in obj.entries()) {
 ### assign(...sources)
 
 Copy all properties from one or more source objects into this object. Existing
-keys are overwritten; new keys are added. Sources are applied left to right, and
+keys are overwritten, new keys are added. Sources are applied left to right, and
 non-object arguments are ignored.
 
 ```nari
@@ -311,7 +311,7 @@ for (let i = 0; i < personKeys.length(); i++) {
 ### Map Values
 
 ```nari
-func mapValues(obj, transform) {
+func mapValues(obj: object, transform: (value: any) => any) -> object {
     let result = {};
     let obj_keys = obj.keys();
     
@@ -332,7 +332,7 @@ print(scaled);  // { math: 9, english: 8.5, science: 9.2 }
 ### Filter Object
 
 ```nari
-func filterObject(obj, predicate) {
+func filterObject(obj: object, predicate: (key: string, value: any) => bool) -> object {
     let result = {};
     let obj_keys = obj.keys();
     
@@ -355,7 +355,7 @@ print(strings);  // { name: "Alice", city: "Boston" }
 ### Merge Objects
 
 ```nari
-func merge(obj1, obj2) {
+func merge(obj1: object, obj2: object) -> object {
     let result = {};
     
     // Copy first object
@@ -384,7 +384,7 @@ print(settings);
 ### Deep Clone
 
 ```nari
-func deep_clone(obj) {
+func deep_clone(obj: any) -> any {
     if (is_array(obj)) {
         let result = [];
         for (item in obj) {
@@ -420,7 +420,7 @@ print(copy.scores[0]);      // 100
 ### Object Equality
 
 ```nari
-func equals(obj1, obj2) {
+func equals(obj1: any, obj2: any) -> bool {
     if (!is_object(obj1) || !is_object(obj2)) {
         return obj1 == obj2;
     }
@@ -455,7 +455,7 @@ print(equals(a, c));  // false
 ### Pick Properties
 
 ```nari
-func pick(obj, selected_keys) {
+func pick(obj: object, selected_keys: string[]) -> object {
     let result = {};
     for (key in selected_keys) {
         if (obj.has_key(key)) {
@@ -480,7 +480,7 @@ print(publicInfo);  // { id: 123, name: "Alice", role: "admin" }
 ### Omit Properties
 
 ```nari
-func omit(obj, excluded_keys) {
+func omit(obj: object, excluded_keys: string[]) -> object {
     let result = {};
     let obj_keys = obj.keys();
     
@@ -513,7 +513,7 @@ print(safeUser);  // { id: 123, name: "Alice", email: "alice@example.com" }
 ### Get Nested Property
 
 ```nari
-func getProperty(obj, path) {
+func getProperty(obj: object, path: string) -> any {
     let pathKeys = path.split(".");
     let current = obj;
     
@@ -546,7 +546,7 @@ print(getProperty(data, "user.invalid.path"));           // null
 ### Set Nested Property
 
 ```nari
-func setProperty(obj, path, value) {
+func setProperty(obj: object, path: string, value: any) -> void {
     let pathKeys = path.split(".");
     let current = obj;
     
@@ -578,7 +578,7 @@ print(config);
 ### Group By
 
 ```nari
-func group_by(arr, key_fn) {
+func group_by(arr: any[], key_fn: (item: any) => any) -> object {
     let result = {};
     
     for (item in arr) {
@@ -617,7 +617,7 @@ print(byAge);
 ### Count Occurrences
 
 ```nari
-func countBy(arr, key_fn) {
+func countBy(arr: any[], key_fn: (item: any) => any) -> object {
     let result = {};
     
     for (item in arr) {
@@ -642,7 +642,7 @@ print(counts);  // { apple: 3, banana: 2, orange: 1 }
 ### Invert Object
 
 ```nari
-func invert(obj) {
+func invert(obj: object) -> object {
     let result = {};
     
     for (key in obj.keys()) {
@@ -666,18 +666,18 @@ print(nameToId);  // { Alice: "1", Bob: "2", Charlie: "3" }
 ```nari
 let store = {};
 
-func set(key, value) {
+func set(key: string, value: any) -> void {
     store[key] = value;
 }
 
-func get(key) {
+func get(key: string) -> any {
     if (store.has_key(key)) {
         return store[key];
     }
     return null;
 }
 
-func remove(key) {
+func remove(key: string) -> void {
     store = deleteKey(store, key);
 }
 
@@ -700,7 +700,7 @@ let config = {
     user: {}
 };
 
-func getConfig(key) {
+func getConfig(key: string) -> any {
     if (config.user.has_key(key)) {
         return config.user[key];
     }
@@ -710,7 +710,7 @@ func getConfig(key) {
     return null;
 }
 
-func setConfig(key, value) {
+func setConfig(key: string, value: any) -> void {
     config.user[key] = value;
 }
 

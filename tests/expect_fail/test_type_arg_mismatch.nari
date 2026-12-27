@@ -1,0 +1,2 @@
+func f(x: int) -> int { return x; }
+print(f("not an int"));

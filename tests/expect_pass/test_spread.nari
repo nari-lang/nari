@@ -19,7 +19,7 @@ let empty = []
 let f = [...empty, 1]
 print("Empty spread:", f)
 
-func spread_many(values) {
+func spread_many(values: int[]) -> any {
   let out = []
   let i = 0
   while (i < 100) {
@@ -30,7 +30,7 @@ func spread_many(values) {
 }
 print("JIT array spread:", spread_many([1, 2, 3]))
 
-func push_many(values) {
+func push_many(values: int[]) -> int {
   let total = 0
   let i = 0
   while (i < 100) {
@@ -58,20 +58,20 @@ let obj6 = {...obj4, ...obj5, c: 3}
 print("Multi obj spread:", obj6)
 
 // === Function call spread ===
-func sum(a, b, c) {
+func sum(a: any, b: any, c: any) -> any {
   return a + b + c
 }
 let args = [10, 20, 30]
 let result = sum(...args)
 print("Call spread:", result)
 
-func forward(f, values) {
+func forward(f: any, values: any) -> any {
   return f(...values)
 }
 print("Forwarded call spread:", forward(sum, args))
 
 // Mixed args with spread
-func add4(a, b, c, d) {
+func add4(a: int, b: int, c: any, d: any) -> any {
   return a + b + c + d
 }
 let partial = [3, 4]

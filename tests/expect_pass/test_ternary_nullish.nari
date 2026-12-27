@@ -17,7 +17,7 @@ let status = isActive ? 1 : 0;
 print("isActive:", isActive, "status:", status);
 
 // test null coalescing operator
-let name;  // Will be null since no initializer
+let name: any;  // Will be null since no initializer
 let displayName = name ?? "Guest";
 print("name is null, displayName:", displayName);
 
@@ -26,19 +26,19 @@ displayName = actualName ?? "Guest";
 print("actualName:", actualName, "displayName:", displayName);
 
 // chained null coalescing
-let a;
-let b;
+let a: any;
+let b: any;
 let c = "Default";
 let value = a ?? b ?? c;
 print("a, b are null, c = 'Default', value:", value);
 
 // null coalescing with numbers
-let count;
+let count: any;
 let finalCount = count ?? 0;
 print("count is null, finalCount:", finalCount);
 
 // ternary and null coalescing
-let user;
+let user: any;
 let greeting = (user ?? "Guest") == "Guest" ? "Welcome, guest!" : "Welcome back!";
 print("user is null, greeting:", greeting);
 

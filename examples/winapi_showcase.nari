@@ -43,7 +43,7 @@ global gRedoStack = [];
 global gLastTitleText = "";
 global gSuppressHistory = false;
 
-func deleteWordBeforeCaret(text, caretPos) {
+func deleteWordBeforeCaret(text: any, caretPos: int) -> object {
     if (caretPos <= 0) {
         return { text: text, caret: 0 };
     }
@@ -62,7 +62,7 @@ func deleteWordBeforeCaret(text, caretPos) {
     return { text: newText, caret: start };
 }
 
-func demoWndProc(hwnd, msg, wParam, lParam) {
+func demoWndProc(hwnd: any, msg: any, wParam: int, lParam: any) -> any {
     if (msg == WM_HOTKEY) {
         let hotkeyId = wParam;
         let focused = user32.GetFocus();

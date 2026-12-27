@@ -16,8 +16,7 @@ print(a % b);    // 1   - Modulo (remainder)
 ```
 
 Division returns an integer only when the operands are integers and divide
-evenly (e.g. `9 / 3` is `3`); otherwise the result is a float
-(e.g. `10 / 3` is `3.3333...`).
+evenly (e.g. `9 / 3` is `3`), otherwise the result is a float (e.g. `10 / 3` is `3.3333...`).
 
 ### Exponentiation
 
@@ -311,8 +310,8 @@ print(value);  // "Default"
 
 ```nari
 let count = 0;
-print(count || 10);    // true (|| yields a bool; 0 is falsy so the right side is taken)
-print(count ?? 10);    // 0    (?? returns the value; 0 is not null)
+print(count || 10);    // true (|| yields a bool, 0 is falsy so the right side is taken)
+print(count ?? 10);    // 0    (?? returns the value, 0 is not null)
 
 let name = "";
 print(name || "Guest");    // true (|| yields a bool; "" is falsy)
@@ -406,7 +405,7 @@ print(true + 1);     // 2 (true -> 1)
 print(false * 10);   // 0 (false -> 0)
 ```
 
-Note: `+` performs string concatenation whenever either operand is a string;
+Note: `+` performs string concatenation whenever either operand is a string,
 it does not coerce strings to numbers. Use `to_number(...)` for explicit
 numeric conversion.
 

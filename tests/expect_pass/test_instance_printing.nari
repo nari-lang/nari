@@ -9,7 +9,7 @@ let p = new Point();
 assert(to_string(p) == "<Point instance {x: 1, y: 2}>", "instance fields not printed: " + p);
 
 class Node {
-    next: Node = null;
+    next: Node | null = null;
 }
 let n = new Node();
 n.next = n;

@@ -4,6 +4,7 @@
 */
 
 #include "parser/parser.h"
+#include "util.h"
 
 namespace Parser {
 
@@ -188,7 +189,7 @@ void Parser::eliminate_mutated_expr(const nari::Expr *e, NameSet &candidates) {
     switch (e->kind) {
         case nari::ExprKind::Unary: {
             const auto *ue = static_cast<const nari::UnaryExpr *>(e);
-            if (ue->op == "++" || ue->op == "--" || ue->op == "post++" || ue->op == "post--") {
+            if (is_one_of(ue->op, {"++", "--", "post++", "post--"})) {
                 if (ue->operand && ue->operand->kind == nari::ExprKind::Ident) {
                     candidates.erase(static_cast<const nari::IdentExpr *>(ue->operand.get())->name);
                 }
@@ -497,7 +498,10 @@ void Parser::propagate_consts(nari::BlockStmt *blk) {
                     duplicate = true;
                 }
             }
-            if (!duplicate && vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global && vd->initializerExpr &&
+            // Explicitly annotated variables are not propagation candidates:
+            // substituting the literal would erase the declared type at use
+            // sites (e.g. `let x: any = "s"` must stay `any` for the checker).
+            if (!duplicate && vd->destructure_kind == nari::DestructureKind::None && !vd->name.empty() && !vd->is_global && vd->initializerExpr && !vd->type &&
                 literal_any(vd->initializerExpr.get())) {
                 candidates.insert(vd->name);
             }

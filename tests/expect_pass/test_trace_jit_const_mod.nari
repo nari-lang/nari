@@ -3,13 +3,13 @@
 // required when the magic constant wraps negative as int64, so `n % d` returned n + d.
 // this only triggers when trace-jit kicks in
 
-func expect(cond, msg) {
+func expect(cond: bool, msg: string) -> void {
   if (cond == false) {
     panic("FAILED: " + msg);
 }
 }
 
-func mod_chain(n, d) {
+func mod_chain(n: int, d: int) -> int {
   let s = 12345;
   for (let i = 1; i < n; i = i + 1) {
     s = (s * i + 1) % d;
@@ -17,7 +17,7 @@ func mod_chain(n, d) {
   return s;
 }
 
-func mod_identity(n, d) {
+func mod_identity(n: int, d: int) -> int {
   // every i is < d, so i % d must equal i
   let acc = 0;
   for (let i = 1; i < n; i = i + 1) {
@@ -26,7 +26,7 @@ func mod_identity(n, d) {
   return acc;
 }
 
-func mod_negative(n, d) {
+func mod_negative(n: int, d: int) -> number {
   let acc = 0;
   let s = -500000;
   for (let i = 0; i < n; i = i + 1) {
@@ -36,7 +36,7 @@ func mod_negative(n, d) {
   return acc;
 }
 
-func mod_divisor_becomes_zero() {
+func mod_divisor_becomes_zero() -> number {
   let divisor = 3;
   let result = 0;
   for (let i = 0; i < 20; i = i + 1) {

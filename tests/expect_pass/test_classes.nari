@@ -20,15 +20,15 @@ class Person {
         return this.age;
     }
 
-    public setEmail(e: string) {
+    public setEmail(e: string) -> void {
         this.email = e;
     }
 
-    private incrementAge() {
+    private incrementAge() -> void {
         this.age = this.age + 1;
     }
 
-    public birthday() {
+    public birthday() -> void {
         this.incrementAge();
         print(this.name + " is now " + to_string(this.age));
     }
@@ -73,11 +73,11 @@ print(typeof(bob));    // Person
 class Counter {
     public count: number = 0;
 
-    public increment() {
+    public increment() -> void {
         this.count = this.count + 1;
     }
 
-    public decrement() {
+    public decrement() -> void {
         this.count = this.count - 1;
     }
 
@@ -104,7 +104,7 @@ class Point {
     public x: number = 0;
     public y: number = 0;
 
-    public move(dx: number, dy: number) {
+    public move(dx: number, dy: number) -> void {
         this.x = this.x + dx;
         this.y = this.y + dy;
     }
@@ -130,22 +130,22 @@ print(p.y);  // 5
 class Calculator {
     private result: number = 0;
 
-    public add(n: number) {
+    public add(n: number) -> any {
         this.result = this.result + n;
         return this.result;
     }
 
-    public subtract(n: number) {
+    public subtract(n: number) -> any {
         this.result = this.result - n;
         return this.result;
     }
 
-    public multiply(n: number) {
+    public multiply(n: number) -> any {
         this.result = this.result * n;
         return this.result;
     }
 
-    public divide(n: number) {
+    public divide(n: number) -> any {
         this.result = this.result / n;
         return this.result;
     }
@@ -154,7 +154,7 @@ class Calculator {
         return this.result;
     }
 
-    public reset() {
+    public reset() -> void {
         this.result = 0;
     }
 }

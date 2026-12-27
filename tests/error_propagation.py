@@ -51,7 +51,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nari-propagation-") as temporary:
         directory = Path(temporary)
         crlf = directory / "crlf.nari"
-        crlf.write_bytes(b"// comment\r\nfunc load(result) { return Ok(result?); }\r\n/* first\r\nsecond */\r\n")
+        crlf.write_bytes(b"// comment\r\nfunc load(result: any) -> any { return Ok(result?); }\r\n/* first\r\nsecond */\r\n")
         first_format = run([interpreter, "fmt", crlf])
         crlf.write_text(first_format, encoding="utf-8")
         assert run([interpreter, "fmt", crlf]) == first_format, "CRLF comments changed on repeated formatting"
@@ -77,7 +77,7 @@ def main():
         module_source = directory / "module.nari"
         module_bytecode = directory / "module.naric"
         _ = module_source.write_text(
-            'func forward(result) { return Ok(result? + 1); }\n', encoding="utf-8"
+            'func forward(result: any) -> any { return Ok(result? + 1); }\n', encoding="utf-8"
         )
         _ = run([compiler, "--no-stdlib", "-o", module_bytecode, module_source])
         importer = directory / "importer.nari"

@@ -2,7 +2,7 @@
 
 import { assert } from "../lib/assert.nari";
 
-func start() {
+func start() -> void {
     assert(__js_to_number("42") == 42, "decimal integer conversion failed");
     assert(__js_to_number("  2.5  ") == 2.5, "trimmed float conversion failed");
     assert(__js_to_number("0x10") == 16, "hex conversion failed");

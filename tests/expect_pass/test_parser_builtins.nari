@@ -22,11 +22,11 @@ let re = /ab+c/;
 assert(re.test("xxabbcxx"), "regex literal statement target");
 /ab+c/;
 
-func get_obj() { return { field: 0 }; }
+func get_obj() -> object { return { field: 0 }; }
 get_obj().field = 42;
 assert(get_obj().field == 0, "get_obj returns fresh object");
 let holder = { nested: { field: 1 } };
-func get_holder() { return holder; }
+func get_holder() -> any { return holder; }
 get_holder().nested.field = 99;
 assert(holder.nested.field == 99, "get_obj().field = assignment");
 get_holder().nested.field += 1;

@@ -1,32 +1,32 @@
 // std/ffi is a native module. This file is declarations for the LSP only.
 
-// Loads a shared library by path or name.
-export func load_library(path: string) {}
-// Finds a function in a loaded library. Null if missing.
-export func get_symbol(lib: object, name: string) {}
-// Calls a C function by name, using a signature object.
-export func call(lib: object, name: string, sig: object, args: array) {}
+// Loads a shared library by path or name. Returns a library object.
+export func load_library(path: string) -> object {}
+// Finds a function pointer in a loaded library. Null if missing.
+export func get_symbol(lib: object, name: string) -> int | null {}
+// Calls a C function by name, using a signature object. Return value is dynamic.
+export func call(lib: object, name: string, sig: object, args: array) -> any {}
 // Lists the fields of a struct or union type by name.
-export func membersof(type_name: string) {}
-// Gets a zeroed buffer of the given size.
-export func alloc(size: number) {}
-// Gets zeroed memory for one struct value.
-export func alloc_struct(type_name: string) {}
+export func membersof(type_name: string) -> object {}
+// Gets a zeroed buffer of the given size as a pointer integer.
+export func alloc(size: number) -> int {}
+// Gets zeroed memory for one struct value as a pointer integer.
+export func alloc_struct(type_name: string) -> int | null {}
 // Makes a struct value you can read and write by field name.
-export func managed_struct(type_name: string) {}
+export func managed_struct(type_name: string) -> object {}
 // Reads a struct from raw memory or a managed value.
-export func read_struct(ptr: any, type_name: string) {}
-// Writes a struct to raw memory or a managed value.
-export func write_struct(ptr: any, type_name: string, value: object) {}
+export func read_struct(ptr: any, type_name: string) -> object | null {}
+// Writes a struct to raw memory or a managed value; returns success.
+export func write_struct(ptr: any, type_name: string, value: object) -> bool | null {}
 // Size in bytes of a type given by name.
-export func sizeof(type_name: string) {}
-// Makes a UTF-16 copy of a string. Free it with free.
-export func utf16(str: string) {}
-// Reads a UTF-16 buffer back into a string.
-export func utf16_read(ptr: any) {}
+export func sizeof(type_name: string) -> int {}
+// Makes a UTF-16 copy of a string as a pointer integer. Free it with free.
+export func utf16(str: string) -> int {}
+// Reads a UTF-16 buffer back into a string, optionally capped to max_units code units.
+export func utf16_read(ptr: any, max_units?: number) -> string {}
 // Frees memory from alloc, alloc_struct or utf16.
-export func free(ptr: any) {}
-// Turns a function into a C function pointer.
-export func create_callback(fn: function, sig: object) {}
+export func free(ptr: any) -> void {}
+// Turns a Nari function into a native C function pointer (signature first, function second).
+export func create_callback(sig: object, fn: function) -> int | null {}
 // Frees a callback made by create_callback.
-export func free_callback(cb: any) {}
+export func free_callback(cb: any) -> void {}

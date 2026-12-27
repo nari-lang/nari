@@ -5,6 +5,7 @@
 
 #include "builtins/builtin_lists.h"
 #include "parser/parser.h"
+#include "util.h"
 
 namespace Parser {
 
@@ -146,7 +147,7 @@ StmtPtr Parser::parse_stmt_core() {
             // either a declaration or an expression statement (or empty)
             StmtPtr init = nullptr;
             if (peek().kind != TokenKind::TK_SEMICOLON) {
-                if (peek().kind == TokenKind::TK_IDENT && (peek().text == "let" || peek().text == "global" || peek().text == "const")) {
+                if (peek().kind == TokenKind::TK_IDENT && is_one_of(peek().text, {"let", "global", "const"})) {
                     init = parse_stmt();
                     if (recover_failed_) {
                         return {};
@@ -312,7 +313,7 @@ StmtPtr Parser::parse_stmt_core() {
 
         // variable declaration: `let IDENT = expr`, `global IDENT = expr`, or `const IDENT = expr`
         // or destructuring: `let/const [a, b] = expr` or `let/const {x, y} = expr`
-        if (tok.text == "let" || tok.text == "global" || tok.text == "const") {
+        if (is_one_of(tok.text, {"let", "global", "const"})) {
             VarDeclCtrl is_global = (VarDeclCtrl)(tok.text == "global");
             bool is_const = tok.text == "const";
             Token keyword = tok;
@@ -427,13 +428,21 @@ StmtPtr Parser::parse_stmt_core() {
                 return decl;
             }
 
-            // simple variable declaration
+            // simple variable declaration: let x: Type = expr  or  let x = expr  or  let x: Type;
             const Token &nameTok = peek();
             if (nameTok.kind != TokenKind::TK_IDENT) {
                 error_and_exit("Expected identifier after '" + keyword.text + "'");
                 return {};
             }
             std::string name = next().text;
+            nari::TypeAnnotationPtr var_type = nullptr;
+            if (peek().kind == TokenKind::TK_COLON) {
+                next(); // consume ':'
+                var_type = parse_type_annotation();
+                if (recover_failed_) {
+                    return {};
+                }
+            }
             ExprPtr init = nullptr;
             if (peek().kind == TokenKind::TK_EQUAL) {
                 next(); // consume '='
@@ -449,7 +458,7 @@ StmtPtr Parser::parse_stmt_core() {
             if (peek().kind == TokenKind::TK_SEMICOLON) {
                 next();
             }
-            auto decl = std::make_unique<nari::VarDeclStmt>(name, std::move(init), is_global, is_const);
+            auto decl = std::make_unique<nari::VarDeclStmt>(name, std::move(init), is_global, is_const, std::move(var_type));
             decl->line = keyword.line;
             decl->col = keyword.col;
             decl->filename = keyword.filename.empty() ? current_filename : keyword.filename;

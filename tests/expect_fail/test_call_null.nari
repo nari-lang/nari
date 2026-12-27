@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     let missing_callee = null;
 
     try {

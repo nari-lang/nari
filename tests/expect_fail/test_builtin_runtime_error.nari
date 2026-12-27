@@ -1,8 +1,8 @@
-func find_slash(value) {
+func find_slash(value: string | null) -> any {
     return value.index_of("/");
 }
 
-func start() {
+func start() -> void {
     let i = 0;
     while (i < 60) {
         find_slash("package");

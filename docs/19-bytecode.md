@@ -41,7 +41,7 @@ A bytecode file contains:
    - local variable names,
    - source line map,
    - parameter/capture counts,
-   - strict-mode/type metadata.
+   - return-type metadata used for fast-path inlining hints.
 6. Serialized type declarations used by runtime introspection and FFI struct metadata.
 7. The main function index.
 
@@ -117,7 +117,7 @@ module's. Because the mangled names stored in the file (the namespace
 global and exported-function aliases) are only unique within the session
 that compiled the module, the importer allocates fresh ones and the merge
 renames the old names to the fresh ones in both the string table and
-function names — so importing two separately compiled modules that both
+function names, so importing two separately compiled modules that both
 export a function named `answer` keeps them distinct. When `naric` itself
 compiles a file that imports `.naric` modules, it performs the same merge
 at compile time so the output `.naric` is self-contained.

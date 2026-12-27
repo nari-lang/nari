@@ -18,7 +18,7 @@ print("multiply_by_3(7): " + multiply_by_3(7));
 // 2. Higher-Order Functions
 print("Higher-Order Functions");
 
-func apply_operation(op, x, y) {
+func apply_operation(op: any, x: int, y: int) -> any {
     return op(x, y);
 }
 
@@ -32,7 +32,7 @@ print("apply_operation(add, 8, 3): " + apply_operation(operations.add, 8, 3));
 print("apply_operation(multiply, 4, 5): " + apply_operation(operations.multiply, 4, 5));
 
 // Function that returns a function
-func make_operation(op_name) {
+func make_operation(op_name: string) -> any {
     if (op_name == "add") {
         return func(a, b) { return a + b; };
     }
@@ -51,7 +51,7 @@ print("dynamic_multiply(3, 7): " + dynamic_multiply(3, 7));
 print("Closure Patterns");
 
 // Counter closure
-func create_counter(initial, step) {
+func create_counter(initial: int, step: int) -> object {
     let count = initial;
     let increment = step;
     
@@ -83,7 +83,7 @@ print("Next (step=2): " + counter.next());
 print("Reset: " + counter.reset());
 
 // Bank account closure
-func create_account(initial_balance) {
+func create_account(initial_balance: int) -> object {
     let balance = initial_balance;
     let transaction_count = 0;
     
@@ -121,7 +121,7 @@ print("Transaction count: " + account.get_transaction_count());
 print("Advanced Patterns");
 
 // Function factory with multiple closures
-func create_math_utilities(precision) {
+func create_math_utilities(precision: int) -> object {
     let decimal_places = precision;
     
     return {
@@ -178,7 +178,7 @@ print("calc2.recall(): " + calc2.recall());  // Should be 100
 print("Complex Nested Closures");
 
 // Nested closure with multiple levels
-func create_nested_closure(outer_value) {
+func create_nested_closure(outer_value: int) -> any {
     let outer = outer_value;
     
     return func(middle_value) {
@@ -196,7 +196,7 @@ print("Nested closure test:");
 print("nested(100)(20)(3): " + middle_func(3));  // Should be 123
 
 // Function composition with closures
-func compose_functions(f1, f2) {
+func compose_functions(f1: any, f2: any) -> any {
     return func(x) {
         return f1(f2(x));
     };
@@ -229,7 +229,7 @@ print("multiplier_funcs[2](10): " + multiplier_funcs[2](10));  // 10 * 3 = 30
 print("multiplier_funcs[4](10): " + multiplier_funcs[4](10));  // 10 * 5 = 50
 
 // Closure-based array generation
-func make_multiplier_for(factor) {
+func make_multiplier_for(factor: int) -> any {
     return func(n) {
         return n * factor;
     };

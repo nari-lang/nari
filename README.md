@@ -6,7 +6,7 @@
 
 ---
 
-Nari is a dynamically typed scripting language designed for rapid development with support for asynchronous programming, first-class functions, and easy C interop through FFI. Nari is highly specialized and is most suitable for rapid prototyping.
+Nari is a statically typed scripting language designed for rapid development with support for asynchronous programming, first-class functions, and easy C interop through FFI. Nari is highly specialized and is most suitable for rapid prototyping.
 
 > [!NOTE]
 > Nari is in beta!
@@ -143,7 +143,7 @@ Preferred (system) packages:
 
 Any dependency not found on the system is fetched and built automatically from
 a Meson [wrap](https://mesonbuild.com/Wrap-dependency-system-manual.html) in
-`subprojects/` (WrapDB for curl/zlib/libffi/libarchive; pinned Git + CMake for
+`subprojects/` (WrapDB for curl/zlib/libffi/libarchive, pinned Git + CMake for
 asmjit/replxx/mbedtls/c-ares). A normal `--system-deps` build therefore succeeds even
 on distros that do not package `asmjit` or `replxx`.
 
@@ -152,7 +152,7 @@ on distros that do not package `asmjit` or `replxx`.
 
 Packagers who need reproducible, network-isolated builds can control the
 fallback with Meson's `--wrap-mode`:
-- `--wrap-mode=nofallback`, never build subprojects; require system copies
+- `--wrap-mode=nofallback`, never build subprojects, require system copies
   (missing `asmjit` errors, missing `replxx` just disables the REPL).
 - `--wrap-mode=nodownload`, only use sources already vendored under
   `subprojects/` / `subprojects/packagecache/` (no network fetch).

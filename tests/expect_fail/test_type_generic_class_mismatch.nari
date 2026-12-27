@@ -1,0 +1,11 @@
+class Box<T> {
+    public value: T;
+    init(v: T) {
+        this.value = v;
+    }
+    public get() -> T {
+        return this.value;
+    }
+}
+let bad: Box<int> = new Box("oops");
+print(bad.get());

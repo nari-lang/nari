@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func run_heap_property_set() {
+func run_heap_property_set() -> void {
     let holder = { value: null, other: null };
     let a = { x: 1 };
     let b = { x: 2 };

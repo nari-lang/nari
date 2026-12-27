@@ -52,7 +52,7 @@ class Parser {
 
     // Returns accumulated diagnostics (valid only when recover_mode == true).
     std::vector<ParseError> take_errors() {
-        return std::move(errors_);
+        return std::move(this->errors);
     }
 
     std::vector<FunctionPtr> parse_program(bool create_aggregator = true);
@@ -61,11 +61,10 @@ class Parser {
     const std::vector<Token> &toks;
     size_t idx;
     bool recover_mode;
-    bool strict_mode = false; // set when "use strict" is the first statement
-    std::vector<ParseError> errors_;
-    // Set when error_and_exit records a recoverable error. Frames between the
-    // error site and the per-iteration loop must bail out promptly (returning
-    // their failure value) instead of continuing with inconsistent state.
+    int pending_gt_ = 0; // split '>>' into two '>' when parsing nested generic type arguments
+    std::vector<ParseError> errors;
+    // Set when error_and_exit records a recoverable error. 
+    // Frames between the error loc and the loop must bail out quickly!
     bool recover_failed_ = false;
 
     // error recovery
@@ -113,8 +112,13 @@ class Parser {
         }
     }
 
+    bool skip_type_annotation(size_t &pos) const;
+    bool looks_like_function_type() const;
     nari::TypeDeclPtr parse_type_decl();
     std::unique_ptr<nari::TypeAnnotation> parse_type_annotation();
+    std::unique_ptr<nari::TypeAnnotation> parse_postfix_type();
+    std::unique_ptr<nari::TypeAnnotation> parse_primary_type();
+    bool consume_type_gt();
     nari::EnumDeclPtr parse_enum_decl();
     nari::ClassDeclPtr parse_class_decl();
 

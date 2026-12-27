@@ -1,4 +1,4 @@
-func start() {
+func start() -> void {
     print("For-each loop");
     let arr = [1, 2, 3, 4];
     let total = 0;

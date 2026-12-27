@@ -5,7 +5,7 @@ import { JSON } from "std/serialization";
 //  3. deeply nested JSON.parse input segfaulted the parser (recursion)
 // A failure here is a panic (nonzero exit) or a crash.
 
-func expect(cond, msg) {
+func expect(cond: bool, msg: string) -> void {
     if (cond == false) {
         panic("FAILED: " + msg);
     }

@@ -1,6 +1,6 @@
 import platform from "std/platform";
 import fs from "std/fs";
-func expect(condition, message) {
+func expect(condition: any, message: string) -> void {
     if (!condition) { panic(message); }
 }
 

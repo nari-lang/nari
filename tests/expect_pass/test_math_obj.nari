@@ -18,7 +18,7 @@ print("double(9) = " + double(9));
 print(greet("World"));
 
 // Higher-order functions - passing functions as parameters
-func apply_twice(fn, value) {
+func apply_twice(fn: any, value: int) -> any {
     return fn(fn(value));
 }
 
@@ -31,7 +31,7 @@ print("apply_twice(increment, 5) = " + apply_twice(increment, 5));
 print("apply_twice(double, 3) = " + apply_twice(double, 3));
 
 // Functions returning functions
-func make_adder(n) {
+func make_adder(n: int) -> any {
     return func(x) {
         return x + n;
     };

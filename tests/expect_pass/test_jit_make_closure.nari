@@ -1,6 +1,6 @@
 import { assert } from "../lib/assert.nari";
 
-func exercise_local_capture(n) {
+func exercise_local_capture(n: any) -> any {
     let state = 0;
     let total = 0;
     for (let i = 0; i < n; i++) {
@@ -12,7 +12,7 @@ func exercise_local_capture(n) {
     return [state, total];
 }
 
-func make_inherited_capture_test() {
+func make_inherited_capture_test() -> any {
     let state = 0;
     return func(n) {
         let total = 0;

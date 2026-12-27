@@ -2,7 +2,7 @@
 
 ## What is Nari?
 
-Nari is a dynamically-typed scripting language designed for rapid development with support for:
+Nari is a statically-typed scripting language designed for rapid development with support for:
 - Asynchronous programming
 - First-class functions and closures
 - Custom type declarations
@@ -12,17 +12,18 @@ Nari is a dynamically-typed scripting language designed for rapid development wi
 
 ## Design Philosophy
 
-1. **Simplicity** - Easy to learn syntax inspired by JavaScript and Python
-2. **Flexibility** - Dynamic typing with optional type annotations
+1. **Simplicity** - Easy to learn syntax inspired by JavaScript, Python, and Rust
+2. **Type Safety** - Requires types on function/method parameters, return types, and class fields, enforced at compile time
 3. **Async-First** - Built-in support for concurrent operations
 4. **Batteries Included** - Rich standard library for common tasks
 
 ## Key Features
 
-### Dynamic Typing with Type Hints
+### Static Typing with Inference
 ```nari
-let x = 42;                          // Variables are never annotated
-func greet(name: string) -> string { // Parameters and return types can be
+let x = 42;                    // Inferred as int from the initializer
+let y: string = "hi";          // Or pinned explicitly
+func greet(name: string) -> string {   // Named functions require annotations
     return "Hi " + name;
 }
 ```
@@ -35,7 +36,7 @@ let result = add(5, 3);  // 8
 
 ### Closures
 ```nari
-func makeCounter() {
+func makeCounter() -> () => number {
     let count = 0;
     return func() {
         count = count + 1;
@@ -85,7 +86,7 @@ print("Program begins here!");
 
 ```nari
 // Using start() as entry point
-func start() {
+func start() -> void {
     print("Program begins here!");
 }
 ```
@@ -93,11 +94,11 @@ func start() {
 Additional functions can be defined at the top level:
 
 ```nari
-func helper(x) {
+func helper(x: int) -> int {
     return x * 2;
 }
 
-func start() {
+func start() -> void {
     let result = helper(21);  // 42
     print(result);
 }
