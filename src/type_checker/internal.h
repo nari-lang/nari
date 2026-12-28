@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <deque>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -99,7 +100,7 @@ class TypeCheckerImpl {
     // Lexical scopes for variables
     // explicit_type marks variables with a written annotation, assignments to those are checked strictly.
     // Variables whose type was inferred from an initializer widen by union on assignment instead.
-    std::vector<std::unordered_map<std::string, VarBinding>> scopes_;
+    std::deque<std::unordered_map<std::string, VarBinding>> scopes_;
     std::unordered_set<std::string> active_type_params_;
     const TypeAnnotation *current_return_type = nullptr;
     std::vector<TypeAnnotationPtr> *current_spawn_return_types_ = nullptr;
