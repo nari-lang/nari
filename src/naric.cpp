@@ -28,9 +28,8 @@ static void print_usage(const char *prog) {
     fprintf(stderr, "  --dump  Print bytecode disassembly instead of writing file\n");
     fprintf(stderr, "  --aot  Compile to a native ELF executable instead of .naric\n");
     fprintf(stderr, "  -O0/-O1/-O2/-O3  AOT optimization level (default: -O2)\n");
-    fprintf(stderr, "  --runtime-lib <file>  AOT runtime shared library (default: next to naric)\n");
-    fprintf(stderr, "  --interpreter <path>  ELF interpreter for AOT executables\n");
     fprintf(stderr, "  --verbose  Verbose AOT diagnostics\n");
+    fprintf(stderr, "  --strict-aot  Fail if any function needs interpreter fallback or eval is used\n");
     fprintf(stderr, "  --no-stdlib  Don't include the standard library\n");
     fprintf(stderr, "  --version  Show version\n");
     fprintf(stderr, "  -h, --help  Show this help\n");
@@ -44,10 +43,9 @@ int main(int argc, char **argv) {
     bool dump_mode = false;
     bool aot_mode = false;
     bool verbose = false;
+    bool strict_aot = false;
     bool include_stdlib = true;
     int opt_level = 2;
-    std::string runtime_lib;
-    std::string interpreter = "/lib64/ld-linux-x86-64.so.2";
 
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
@@ -71,10 +69,8 @@ int main(int argc, char **argv) {
             opt_level = 3;
         } else if (arg == "--verbose") {
             verbose = true;
-        } else if (arg == "--runtime-lib" && i + 1 < argc) {
-            runtime_lib = argv[++i];
-        } else if (arg == "--interpreter" && i + 1 < argc) {
-            interpreter = argv[++i];
+        } else if (arg == "--strict-aot") {
+            strict_aot = true;
         } else if (arg == "--no-stdlib") {
             include_stdlib = false;
         } else if (arg == "-o" && i + 1 < argc) {
@@ -204,12 +200,11 @@ int main(int argc, char **argv) {
 #ifdef NARI_HAVE_AOT
         nari::aot::AotCompileOptions opts;
         opts.output_path = output_path;
-        opts.runtime_lib = runtime_lib;
         opts.argv0 = argv[0];
-        opts.interpreter = interpreter;
         opts.source_path = input_path;
         opts.opt_level = opt_level;
         opts.verbose = verbose || std::getenv("NARI_AOT_VERBOSE") != nullptr;
+        opts.strict_aot = strict_aot;
         nari::aot::AotCompileStats stats;
         std::string error;
         if (!nari::aot::compile_chunk_to_elf(*chunk, opts, stats, error)) {

@@ -11,12 +11,11 @@ namespace aot {
 
 struct AotCompileOptions {
     std::string output_path;
-    std::string runtime_lib; // runtime library override
-    std::string argv0;       // tool argv[0] for locating runtime archives
-    std::string interpreter = "/lib64/ld-linux-x86-64.so.2";
+    std::string argv0; // tool argv[0] used to locate the runtime archives
     std::string source_path;
     int opt_level = 2; // optimization level, 0 to 3
     bool verbose = false;
+    bool strict_aot = false; // fail instead of linking interpreter fallback runtime
 };
 
 struct AotCompileStats {
@@ -24,15 +23,7 @@ struct AotCompileStats {
     size_t compiled_functions = 0;
     size_t pruned_functions = 0;
     size_t interpreted_functions = 0;
-    size_t leaf_functions = 0;
-    size_t skipped_stdlib = 0;
-    bool uses_eval = false;
-    bool interpreter_free = false;
 };
-
-// find runtime libraries next to the tool binary
-std::string default_runtime_library(const char *argv0);
-std::string minimal_runtime_library(const char *argv0);
 
 // compile bytecode to a native ELF executable with LLVM IR and clang
 // functions that cannot compile stay in the embedded chunk and use the interpreter

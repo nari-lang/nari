@@ -73,17 +73,6 @@ static std::string find_file_in_runtime_dirs(const char *argv0, const char *file
     return {};
 }
 
-std::string default_runtime_library(const char *argv0) {
-    if (const char *env = std::getenv("NARI_AOT_RUNTIME")) {
-        if (*env) return std::string(env);
-    }
-    return find_file_in_runtime_dirs(argv0, "libnari_runtime_min.a");
-}
-
-std::string minimal_runtime_library(const char *argv0) {
-    return default_runtime_library(argv0);
-}
-
 namespace {
 
 struct SubsystemUsage {
@@ -632,7 +621,6 @@ bool compile_chunk_to_elf(
 
     nari::bytecode::Chunk out_chunk = chunk;
     const SubsystemUsage usage = analyze_subsystems(chunk);
-    stats.uses_eval = usage.uses_eval;
 
     const std::vector<bool> reachable = compute_reachable_functions(chunk, usage.uses_eval);
 
@@ -890,6 +878,24 @@ bool compile_chunk_to_elf(
         return true;
     };
 
+    struct FallbackFn {
+        uint32_t idx = 0;
+        std::string name;
+        const char *reason = "";
+    };
+    std::vector<FallbackFn> fallbacks;
+    auto record_fallback = [&](uint32_t idx, const nari::bytecode::FunctionMeta &fm, const char *reason) {
+        FallbackFn fb;
+        fb.idx = idx;
+        fb.name = fm.name.empty() ? "<anonymous>" : fm.name;
+        fb.reason = reason;
+        fallbacks.push_back(fb);
+        stats.interpreted_functions++;
+        if (options.verbose) {
+            fprintf(stderr, "[aot-llvm] fallback #%u %s: %s\n", idx, fb.name.c_str(), reason);
+        }
+    };
+
     for (uint32_t idx = 0; idx < chunk.functions.size(); ++idx) {
         if (!reachable[idx]) {
             stats.pruned_functions++;
@@ -903,7 +909,7 @@ bool compile_chunk_to_elf(
         ir::Func irf;
         std::vector<ir::Ty> slot_types;
         if (!run_ir_pipeline(idx, false, irf, slot_types)) {
-            stats.interpreted_functions++;
+            record_fallback(idx, fm, "IR construction or optimization rejected function");
             continue;
         }
         if (std::getenv("NARI_AOT_DUMP_IR") != nullptr) {
@@ -1146,7 +1152,7 @@ bool compile_chunk_to_elf(
             functions.push_back(LlvmFunctionDesc{ idx, sym, fast_sym, param1_no_escape });
             stats.compiled_functions++;
         } else {
-            stats.interpreted_functions++;
+            record_fallback(idx, chunk.functions[idx], "LLVM lowering rejected function");
         }
     }
 
@@ -1155,8 +1161,26 @@ bool compile_chunk_to_elf(
         return false;
     }
 
-    const bool needs_interpreter = stats.interpreted_functions > 0 || stats.uses_eval;
-    stats.interpreter_free = !needs_interpreter;
+    const bool needs_interpreter = stats.interpreted_functions > 0 || usage.uses_eval;
+    if (options.strict_aot && needs_interpreter) {
+        std::string msg = "strict AOT requires a fully native executable";
+        if (usage.uses_eval) {
+            msg += "; runtime eval() requires the interpreter";
+        }
+        if (!fallbacks.empty()) {
+            msg += "; " + std::to_string(fallbacks.size()) + " function(s) lack native compilation: ";
+            const size_t shown = std::min<size_t>(fallbacks.size(), 8);
+            for (size_t i = 0; i < shown; ++i) {
+                if (i) msg += ", ";
+                msg += "#" + std::to_string(fallbacks[i].idx) + " " + fallbacks[i].name + " (" + fallbacks[i].reason + ")";
+            }
+            if (fallbacks.size() > shown) {
+                msg += ", ... (" + std::to_string(fallbacks.size() - shown) + " more)";
+            }
+        }
+        error = std::move(msg);
+        return false;
+    }
 
     std::vector<uint8_t> chunk_bytes = nari::bytecode::BytecodeSerializer::serialize(out_chunk);
     std::vector<LlvmLeafDesc> leaves;
