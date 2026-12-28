@@ -32,13 +32,11 @@ static void jit_dispatch_script_throw(VM *vm, Value error) {
     vm->jit_bail = true;
 }
 
-template <typename Call>
-static auto jit_runtime_call(VM *vm, Call &&call) -> decltype(call()) {
-    auto result = call();
+static inline bool jit_handle_runtime_error_and_throw(VM *vm) {
     if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
         vm->has_error = true;
         vm->jit_bail = true;
-        return decltype(call()){};
+        return true;
     }
     if (NARI_UNLIKELY(vm->has_error)) {
         vm->jit_bail = true;
@@ -46,6 +44,15 @@ static auto jit_runtime_call(VM *vm, Call &&call) -> decltype(call()) {
     if (NARI_UNLIKELY(vm->runtime->has_pending_throw())) {
         Value err = vm->runtime->take_pending_throw();
         jit_dispatch_script_throw(vm, std::move(err));
+    }
+    return false;
+}
+
+template <typename Call>
+static auto jit_runtime_call(VM *vm, Call &&call) -> decltype(call()) {
+    auto result = call();
+    if (NARI_UNLIKELY(jit_handle_runtime_error_and_throw(vm))) {
+        return decltype(call()){};
     }
     return result;
 }
@@ -53,18 +60,7 @@ static auto jit_runtime_call(VM *vm, Call &&call) -> decltype(call()) {
 template <typename Call>
 static void jit_runtime_call_void(VM *vm, Call &&call) {
     call();
-    if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
-        vm->has_error = true;
-        vm->jit_bail = true;
-        return;
-    }
-    if (NARI_UNLIKELY(vm->has_error)) {
-        vm->jit_bail = true;
-    }
-    if (NARI_UNLIKELY(vm->runtime->has_pending_throw())) {
-        Value err = vm->runtime->take_pending_throw();
-        jit_dispatch_script_throw(vm, std::move(err));
-    }
+    jit_handle_runtime_error_and_throw(vm);
 }
 
 static inline void jit_abort_on_runtime_error(VM *vm) {
@@ -217,17 +213,21 @@ void jit_pow(VM *vm) {
     vm->stack.pop_back();
 }
 
+static inline void append_sso_string(std::string &out, const Value &v) {
+    uint8_t len = v.sso_len();
+    char buf[5];
+    for (uint8_t i = 0; i < len; i++) {
+        buf[i] = v.sso_char(i);
+    }
+    out.append(buf, len);
+}
+
 // Append `b`'s string form onto the std::string `out`. Shared by the copying
 // and in-place concat helpers so both produce byte-identical results.
 // Avoids exact-size reserve() so std::string keeps its geometric growth across chains.
 static inline void append_concat_rhs(std::string &out, const Value &b) {
     if (b.is_sso()) {
-        uint8_t len = b.sso_len();
-        char buf[5];
-        for (uint8_t i = 0; i < len; i++) {
-            buf[i] = b.sso_char(i);
-        }
-        out.append(buf, len);
+        append_sso_string(out, b);
     } else if (b.is_string()) {
         out.append(b.get_string());
     } else if (b.is_int()) {
@@ -497,12 +497,7 @@ void jit_str_append_slot(VM *vm, uint32_t idx) {
         static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
         std::string &dst = slot.get_string();
         if (rhs.is_sso()) {
-            uint8_t len = rhs.sso_len();
-            char buf[5];
-            for (uint8_t i = 0; i < len; i++) {
-                buf[i] = rhs.sso_char(i);
-            }
-            dst.append(buf, len);
+            append_sso_string(dst, rhs);
         } else if (rhs.is_string()) {
             dst += ((const Value &)rhs).get_string();
         } else {
@@ -525,45 +520,64 @@ void jit_format_value(VM *vm, uint32_t spec_idx) {
     vm->jit_safepoint();
 }
 
-void jit_bit_and(VM *vm) {
-    int64_t val = vm->peek(0).get_int();
-    vm->stack.pop_back();
-    vm->peek(0).set_int(vm->peek(0).get_int() & val);
-}
+#define DEFINE_BIT_BINOP(name, op, rhs_expr)               \
+    void name(VM *vm) {                                    \
+        int64_t val = vm->peek(0).get_int();               \
+        vm->stack.pop_back();                              \
+        vm->peek(0).set_int(vm->peek(0).get_int() op(rhs_expr)); \
+    }
 
-void jit_bit_or(VM *vm) {
-    int64_t val = vm->peek(0).get_int();
-    vm->stack.pop_back();
-    vm->peek(0).set_int(vm->peek(0).get_int() | val);
-}
-
-void jit_bit_xor(VM *vm) {
-    int64_t val = vm->peek(0).get_int();
-    vm->stack.pop_back();
-    vm->peek(0).set_int(vm->peek(0).get_int() ^ val);
-}
+DEFINE_BIT_BINOP(jit_bit_and, &, val)
+DEFINE_BIT_BINOP(jit_bit_or, |, val)
+DEFINE_BIT_BINOP(jit_bit_xor, ^, val)
 
 void jit_bit_not(VM *vm) {
     vm->peek(0).set_int(~vm->peek(0).get_int());
 }
 
-void jit_lshift(VM *vm) {
-    int64_t val = vm->peek(0).get_int();
-    vm->stack.pop_back();
-    // mask the shift count to [0, 63]
-    vm->peek(0).set_int(vm->peek(0).get_int() << (val & 63));
-}
-
-void jit_rshift(VM *vm) {
-    int64_t val = vm->peek(0).get_int();
-    vm->stack.pop_back();
-    // mask the shift count to [0, 63]
-    vm->peek(0).set_int(vm->peek(0).get_int() >> (val & 63));
-}
+// mask the shift count to [0, 63]
+DEFINE_BIT_BINOP(jit_lshift, <<, val & 63)
+DEFINE_BIT_BINOP(jit_rshift, >>, val & 63)
+#undef DEFINE_BIT_BINOP
 
 void jit_not(VM *vm) {
     bool r = !is_truthy(vm->peek(0));
     vm->peek(0).set_bool(r);
+}
+
+static NARI_ALWAYS_INLINE uint32_t jit_string_field_id(StringObj *s) {
+    if (NARI_UNLIKELY(s->field_id == UINT32_MAX)) {
+        s->field_id = intern_field(s->s);
+    }
+    return s->field_id;
+}
+
+static NARI_ALWAYS_INLINE uint32_t jit_lookup_obj_string_slot(const ObjectObj *o, StringObj *sk) {
+    if (NARI_LIKELY(sk->cached_shape == o->shape)) {
+        return sk->cached_slot;
+    }
+    const uint32_t slot = o->shape->slot_of(jit_string_field_id(sk));
+    if (slot != ObjectShape::NoSlot) {
+        sk->cached_shape = o->shape;
+        sk->cached_slot = slot;
+    }
+    return slot;
+}
+
+static NARI_ALWAYS_INLINE void jit_coerce_float_key_to_int(Value &key) {
+    if (NARI_UNLIKELY(key.is_float())) {
+        double f = key.get_float();
+        if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
+            key = Value::make_int(static_cast<int64_t>(f));
+        }
+    }
+}
+
+static NARI_ALWAYS_INLINE bool jit_strict_strings_equal(StringObj *a, StringObj *b) {
+    if (NARI_LIKELY(a->immutable && b->immutable)) {
+        return jit_string_field_id(a) == jit_string_field_id(b);
+    }
+    return a->s == b->s;
 }
 
 static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) {
@@ -590,18 +604,7 @@ static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) 
             if (NARI_UNLIKELY(b_heap->type_tag != ValueTag::String)) {
                 return false;
             }
-            auto *a_string = static_cast<StringObj *>(a_heap);
-            auto *b_string = static_cast<StringObj *>(b_heap);
-            if (NARI_LIKELY(a_string->immutable && b_string->immutable)) {
-                if (NARI_UNLIKELY(a_string->field_id == UINT32_MAX)) {
-                    a_string->field_id = intern_field(a_string->s);
-                }
-                if (NARI_UNLIKELY(b_string->field_id == UINT32_MAX)) {
-                    b_string->field_id = intern_field(b_string->s);
-                }
-                return a_string->field_id == b_string->field_id;
-            }
-            return a_string->s == b_string->s;
+            return jit_strict_strings_equal(static_cast<StringObj *>(a_heap), static_cast<StringObj *>(b_heap));
         }
         return false;
     }
@@ -620,19 +623,6 @@ static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) 
         return std::fabs(x - y) < 1e-12;
     }
     return false;
-}
-
-static bool jit_strict_strings_equal(StringObj *a, StringObj *b) {
-    if (NARI_LIKELY(a->immutable && b->immutable)) {
-        if (NARI_UNLIKELY(a->field_id == UINT32_MAX)) {
-            a->field_id = intern_field(a->s);
-        }
-        if (NARI_UNLIKELY(b->field_id == UINT32_MAX)) {
-            b->field_id = intern_field(b->s);
-        }
-        return a->field_id == b->field_id;
-    }
-    return a->s == b->s;
 }
 
 static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Value &b) {
@@ -669,69 +659,24 @@ static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Val
     return a_tag == b_tag && a._raw == b._raw;
 }
 
-void jit_eq(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = jit_values_equal(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
+#define DEFINE_CMP_HELPER(name, expr) \
+    void name(VM *vm) {               \
+        Value &b = vm->peek(0);       \
+        Value &a = vm->peek(1);       \
+        bool r = (expr);              \
+        vm->stack.pop_back();         \
+        a.set_bool(r);                \
+    }
 
-void jit_ne(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = !jit_values_equal(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_strict_eq(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = jit_values_strict_equal(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_strict_ne(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = !jit_values_strict_equal(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_lt(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = Value::values_lt(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_le(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = Value::values_le(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_gt(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = Value::values_gt(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
-
-void jit_ge(VM *vm) {
-    Value &b = vm->peek(0);
-    Value &a = vm->peek(1);
-    bool r = Value::values_ge(a, b);
-    vm->stack.pop_back();
-    a.set_bool(r);
-}
+DEFINE_CMP_HELPER(jit_eq, jit_values_equal(a, b))
+DEFINE_CMP_HELPER(jit_ne, !jit_values_equal(a, b))
+DEFINE_CMP_HELPER(jit_strict_eq, jit_values_strict_equal(a, b))
+DEFINE_CMP_HELPER(jit_strict_ne, !jit_values_strict_equal(a, b))
+DEFINE_CMP_HELPER(jit_lt, Value::values_lt(a, b))
+DEFINE_CMP_HELPER(jit_le, Value::values_le(a, b))
+DEFINE_CMP_HELPER(jit_gt, Value::values_gt(a, b))
+DEFINE_CMP_HELPER(jit_ge, Value::values_ge(a, b))
+#undef DEFINE_CMP_HELPER
 
 // returns 1 if top of stack is truthy, then pops
 int64_t jit_check_truthy(VM *vm) {
@@ -758,9 +703,6 @@ jit_call_depth_overflow(VM *vm) {
     vm->jit_bail = true;
 }
 
-static const bool g_call_census = getenv("NARI_CALL_CENSUS") != nullptr;
-static const bool g_dc_census = getenv("NARI_DC_CENSUS") != nullptr;
-
 static NARI_ALWAYS_INLINE void jit_check_call_depth(VM *vm) {
     // Both pointers are within the allocated frame array. Forming
     // storage_begin + MAX_CALL_DEPTH is undefined while capacity is smaller.
@@ -775,6 +717,72 @@ static inline void jit_deliver_pending_throw(VM *vm) {
     }
     Value err = vm->runtime->take_pending_throw();
     jit_dispatch_script_throw(vm, std::move(err));
+}
+
+static NARI_ALWAYS_INLINE void jit_finish_call(VM *vm) {
+    jit_abort_on_runtime_error(vm);
+    jit_deliver_pending_throw(vm);
+    vm->jit_safepoint();
+}
+
+static NARI_ALWAYS_INLINE uint32_t jit_method_field_id(VM *vm, uint32_t method_name_idx, const std::string &method_name) {
+    uint32_t fid = vm->method_field_ids[method_name_idx];
+    if (NARI_UNLIKELY(fid == UINT32_MAX)) {
+        fid = intern_field(method_name);
+        vm->method_field_ids[method_name_idx] = fid;
+    }
+    return fid;
+}
+
+struct JitStackArgs {
+    Value buf[8];
+    std::vector<Value> vec;
+    const Value *ptr;
+    JitStackArgs(const VM *vm, size_t args_base, uint32_t argc) {
+        if (NARI_LIKELY(argc <= 8)) {
+            for (uint32_t i = 0; i < argc; ++i) {
+                buf[i] = vm->stack[args_base + i];
+            }
+            ptr = buf;
+        } else {
+            vec.assign(vm->stack.begin() + args_base, vm->stack.end());
+            ptr = vec.data();
+        }
+    }
+};
+
+static NARI_ALWAYS_INLINE bool jit_lookup_class_prop_ic(VM *vm, const ClassLayout *layout, uint32_t name_idx, uint32_t &out_slot, uint8_t &out_priv) {
+    if (NARI_UNLIKELY(layout == nullptr || name_idx >= vm->class_prop_ic.size())) {
+        return false;
+    }
+    VM::ClassPropIC &ic = vm->class_prop_ic[name_idx];
+    if (NARI_LIKELY(ic.layout0 == layout)) {
+        out_slot = ic.slot0;
+        out_priv = ic.priv0;
+        return out_slot != UINT32_MAX;
+    }
+    if (ic.layout1 == layout) {
+        out_slot = ic.slot1;
+        out_priv = ic.priv1;
+        return out_slot != UINT32_MAX;
+    }
+    const std::string &name = vm->chunk->strings[name_idx];
+    auto it = layout->index.find(name);
+    if (it == layout->index.end()) {
+        return false;
+    }
+    out_slot = static_cast<uint32_t>(it->second);
+    out_priv = layout->private_fields.count(name) ? 1 : 0;
+    if (ic.layout0 == nullptr) {
+        ic.layout0 = layout;
+        ic.slot0 = out_slot;
+        ic.priv0 = out_priv;
+    } else {
+        ic.layout1 = layout;
+        ic.slot1 = out_slot;
+        ic.priv1 = out_priv;
+    }
+    return true;
 }
 
 // Forward declaration (defined below jit_call_value)
@@ -807,105 +815,6 @@ jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t s
     vm->jit_bail = true;
 }
 
-namespace {
-struct CallCensus {
-    std::unordered_map<std::string, uint64_t> counts;
-    ~CallCensus() {
-        if (counts.empty()) {
-            return;
-        }
-        std::vector<std::pair<std::string, uint64_t>> v(counts.begin(), counts.end());
-        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
-        uint64_t total = 0;
-        for (const auto &e : v) {
-            total += e.second;
-        }
-        fprintf(stderr, "\n=== dynamic call census (total %llu) ===\n", static_cast<unsigned long long>(total));
-        size_t n = v.size() < 40 ? v.size() : 40;
-        for (size_t i = 0; i < n; i++) {
-            fprintf(
-                stderr,
-                "%10llu  %5.2f%%  %s\n",
-                static_cast<unsigned long long>(v[i].second),
-                100.0 * static_cast<double>(v[i].second) / static_cast<double>(total),
-                v[i].first.c_str()
-            );
-        }
-    }
-};
-} // namespace
-
-static void jit_call_census_record(const FunctionData &fd) {
-    static CallCensus census;
-    const std::string &nm = fd.name;
-    census.counts[nm.empty() ? std::string("<anon>") : nm]++;
-}
-
-// direct-call blocker census
-// For every dynamic call that reached the generic path, bucket the reason resolve_direct_callee() would have refused it.
-namespace {
-struct DcCensus {
-    uint64_t total = 0, no_meta = 0, rest = 0, cap0 = 0, argc_gt4 = 0, arity = 0;
-    uint64_t fill[9] = {}; // fill[i] = locals-argc == i, i>=8 lumps the tail into fill[8]
-    uint64_t eligible = 0;
-    ~DcCensus() {
-        if (total == 0) {
-            return;
-        }
-        fprintf(stderr, "\n=== direct-call blocker census (total %llu) ===\n", static_cast<unsigned long long>(total));
-        auto p = [&](const char *n, uint64_t v) {
-            fprintf(stderr, "%12llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(total), n);
-        };
-        p("no jit_meta / not user fn", no_meta);
-        p("rest param", rest);
-        p("Capture0 inline kind", cap0);
-        p("argc > 4", argc_gt4);
-        p("arity mismatch", arity);
-        p("eligible today (fill<=8)", eligible);
-        for (int i = 0; i < 9; i++) {
-            char buf[64];
-            snprintf(buf, sizeof buf, i == 8 ? "  locals-argc >= 8" : "  locals-argc == %d", i);
-            p(buf, fill[i]);
-        }
-    }
-};
-} // namespace
-
-static void jit_dc_census_record(const FunctionData &fd, uint32_t argc) {
-    static DcCensus c;
-    c.total++;
-    if (fd.jit_func_idx < 0 || fd.jit_meta == nullptr) {
-        c.no_meta++;
-        return;
-    }
-    if (fd.jit_rest_param_index >= 0) {
-        c.rest++;
-        return;
-    }
-    if (fd.jit_inline_kind == JitInlineKind::Capture0) {
-        c.cap0++;
-        return;
-    }
-    if (argc > 4) {
-        c.argc_gt4++;
-        return;
-    }
-    if (static_cast<uint32_t>(fd.jit_param_count) != argc || fd.jit_locals_count < argc) {
-        c.arity++;
-        return;
-    }
-    const uint32_t fillcount = fd.jit_locals_count - argc;
-    c.fill[fillcount < 8 ? fillcount : 8]++;
-    if (fillcount <= 8) {
-        c.eligible++;
-    }
-}
-
-// fast-dispatch call when caller loaded the function from a variable (not a statically-resolved global)
-// Diagnostic only (NARI_CALL_CENSUS=1): which callees dominate dynamic dispatch.
-// Reports dynamic call counts rather than emitted-call-site counts.
-static void jit_call_census_record(const FunctionData &fd);
-
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx) {
     jit_check_call_depth(vm);
     const size_t args_base = vm->stack.size() - argc;
@@ -918,13 +827,6 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
     }
     FunctionData &fd = func_val.get_function();
     const int32_t fidx = fd.jit_func_idx;
-
-    if (NARI_UNLIKELY(g_call_census)) {
-        jit_call_census_record(fd);
-    }
-    if (NARI_UNLIKELY(g_dc_census)) {
-        jit_dc_census_record(fd, argc);
-    }
 
     if (fd.jit_inline_kind == JitInlineKind::Capture0 && fd.jit_capture0_raw) {
         Value result = *fd.jit_capture0_raw;
@@ -1291,17 +1193,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
             }
             if (NARI_LIKELY(func_idx != UINT32_MAX && (!is_private || vm->current_class_name == inst->class_name))) {
                 // Copy args to small stack buffer before shrinking VM stack so callee can push cleanly.
-                Value arg_buf[8];
-                std::vector<Value> arg_vec;
-                const Value *args_ptr = arg_buf;
-                if (NARI_LIKELY(argc <= 8)) {
-                    for (uint32_t i = 0; i < argc; ++i) {
-                        arg_buf[i] = vm->stack[args_base + i];
-                    }
-                } else {
-                    arg_vec.assign(vm->stack.begin() + args_base, vm->stack.end());
-                    args_ptr = arg_vec.data();
-                }
+                JitStackArgs args(vm, args_base, argc);
                 vm->stack.storage_end = vm->stack.storage_begin + obj_idx;
                 ClassInstancePtr saved_inst = vm->current_instance;
                 std::string saved_cls = vm->current_class_name;
@@ -1309,16 +1201,14 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
                 if (vm->current_class_name != inst->class_name) {
                     vm->current_class_name = inst->class_name;
                 }
-                Value result = vm->call_class_function_sync(func_idx, args_ptr, argc, &obj);
+                Value result = vm->call_class_function_sync(func_idx, args.ptr, argc, &obj);
                 vm->refresh_class_method_ic_jit(method_name_idx, layout);
                 vm->current_instance = saved_inst;
                 if (vm->current_class_name != saved_cls) {
                     vm->current_class_name = std::move(saved_cls);
                 }
                 vm->push(std::move(result));
-                jit_abort_on_runtime_error(vm);
-                jit_deliver_pending_throw(vm);
-                vm->jit_safepoint();
+                jit_finish_call(vm);
                 return;
             }
         }
@@ -1328,9 +1218,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
             std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
             vm->stack.resize(obj_idx);
             vm->push(vm->call_class_method(inst, method_name, std::move(args)));
-            jit_abort_on_runtime_error(vm);
-            jit_deliver_pending_throw(vm);
-            vm->jit_safepoint();
+            jit_finish_call(vm);
             return;
         }
     } else if (obj.is_object()) {
@@ -1342,11 +1230,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
             } else if (vm->method_ic_shapes2[method_name_idx] == method_obj->shape) {
                 slot = vm->method_ic_slots2[method_name_idx];
             } else {
-                uint32_t method_fid = vm->method_field_ids[method_name_idx];
-                if (method_fid == UINT32_MAX) {
-                    method_fid = intern_field(method_name);
-                    vm->method_field_ids[method_name_idx] = method_fid;
-                }
+                const uint32_t method_fid = jit_method_field_id(vm, method_name_idx, method_name);
                 const auto &field_ids = method_obj->shape->field_ids;
                 auto method_slot = std::find(field_ids.begin(), field_ids.end(), method_fid);
                 if (method_slot != field_ids.end()) {
@@ -1370,15 +1254,8 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
         } else {
             method = method_obj->get_field(method_name);
         }
-    } else if (obj.is_class_instance()) {
-        method = obj.get_class_instance()->get_field(method_name);
     } else if (obj.is_function()) {
-        uint32_t mfid = vm->method_field_ids[method_name_idx];
-        if (NARI_UNLIKELY(mfid == UINT32_MAX)) {
-            mfid = intern_field(method_name);
-            vm->method_field_ids[method_name_idx] = mfid;
-        }
-        method = obj.get_function().get_property_by_id(mfid);
+        method = obj.get_function().get_property_by_id(jit_method_field_id(vm, method_name_idx, method_name));
     }
     if (method && method->is_function()) {
         vm->stack[obj_idx] = *method;
@@ -1422,10 +1299,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
             } else if (key.is_string()) {
                 auto *string_key = static_cast<StringObj *>(key.heap_ptr());
                 if (string_key->immutable) {
-                    if (string_key->field_id == UINT32_MAX) {
-                        string_key->field_id = intern_field(string_key->s);
-                    }
-                    result = object->has_field_by_id(string_key->field_id);
+                    result = object->has_field_by_id(jit_string_field_id(string_key));
                 } else {
                     result = object->has_field(string_key->s);
                 }
@@ -1452,9 +1326,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
         Value result = vm->call_builtin_member(fn, &vm->stack[obj_idx], static_cast<size_t>(argc) + 1);
         vm->stack.resize(obj_idx);
         vm->push(std::move(result));
-        jit_abort_on_runtime_error(vm);
-        jit_deliver_pending_throw(vm);
-        vm->jit_safepoint();
+        jit_finish_call(vm);
         return;
     }
 
@@ -1550,6 +1422,18 @@ static inline ScriptRuntime::BuiltinFn resolve_method_fn(VM *vm, ScriptRuntime::
     return slot;
 }
 
+static inline void jit_method_fallback_1(VM *vm, ScriptRuntime::BuiltinFn &slot, const char *name) {
+    if (jit_try_shadow_method(vm, name, 1)) {
+        return;
+    }
+    auto fn = resolve_method_fn(vm, slot, name);
+    Value args[2] = {vm->peek(1), vm->peek(0)};
+    vm->pop();
+    vm->pop();
+    vm->push(vm->call_builtin_member(fn, args, 2));
+    jit_abort_on_runtime_error(vm);
+}
+
 void jit_method_char_code_at(VM *vm) {
     {
         const Value &recv = vm->peek(1);
@@ -1564,15 +1448,7 @@ void jit_method_char_code_at(VM *vm) {
             return;
         }
     }
-    if (jit_try_shadow_method(vm, "char_code_at", 1)) {
-        return;
-    }
-    auto fn = resolve_method_fn(vm, s_fn_char_code_at, "char_code_at");
-    Value args[2] = {vm->peek(1), vm->peek(0)};
-    vm->pop();
-    vm->pop();
-    vm->push(vm->call_builtin_member(fn, args, 2));
-    jit_abort_on_runtime_error(vm);
+    jit_method_fallback_1(vm, s_fn_char_code_at, "char_code_at");
 }
 
 static ScriptRuntime::BuiltinFn s_fn_to_number = nullptr;
@@ -1640,27 +1516,8 @@ void jit_method_has_key(VM *vm) {
     if (recv.is_object() && key.is_string() && !key.is_sso()) {
         auto *sk = static_cast<StringObj *>(key.heap_ptr());
         const ObjectObj *o = recv.get_obj_ptr();
-        bool has = false;
-        if (NARI_LIKELY(!o->dict_mode)) {
-            if (NARI_LIKELY(sk->cached_shape == o->shape)) {
-                has = true;
-            } else {
-                if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
-                    sk->field_id = intern_field(sk->s);
-                }
-                const uint32_t slot = o->shape->slot_of(sk->field_id);
-                if (slot != ObjectShape::NoSlot) {
-                    sk->cached_shape = o->shape;
-                    sk->cached_slot = slot;
-                    has = true;
-                }
-            }
-        } else {
-            if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
-                sk->field_id = intern_field(sk->s);
-            }
-            has = o->has_field_by_id(sk->field_id);
-        }
+        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot)
+                                              : o->has_field_by_id(jit_string_field_id(sk));
         vm->peek(1) = Value::make_bool(has);
         vm->stack.pop_back();
         return;
@@ -1683,15 +1540,7 @@ void jit_method_has_key(VM *vm) {
         jit_abort_on_runtime_error(vm);
         return;
     }
-    if (jit_try_shadow_method(vm, "has_key", 1)) {
-        return;
-    }
-    auto fn = resolve_method_fn(vm, s_fn_has_key, "has_key");
-    Value args[2] = {vm->peek(1), vm->peek(0)};
-    vm->pop();
-    vm->pop();
-    vm->push(vm->call_builtin_member(fn, args, 2));
-    jit_abort_on_runtime_error(vm);
+    jit_method_fallback_1(vm, s_fn_has_key, "has_key");
 }
 
 static ScriptRuntime::BuiltinFn s_fn_split = nullptr;
@@ -1728,15 +1577,7 @@ void jit_method_split(VM *vm) {
             }
         }
     }
-    if (jit_try_shadow_method(vm, "split", 1)) {
-        return;
-    }
-    auto fn = resolve_method_fn(vm, s_fn_split, "split");
-    Value args[2] = {vm->peek(1), vm->peek(0)};
-    vm->pop();
-    vm->pop();
-    vm->push(vm->call_builtin_member(fn, args, 2));
-    jit_abort_on_runtime_error(vm);
+    jit_method_fallback_1(vm, s_fn_split, "split");
 }
 
 void jit_method_starts_with(VM *vm) {
@@ -1754,15 +1595,7 @@ void jit_method_starts_with(VM *vm) {
             return;
         }
     }
-    if (jit_try_shadow_method(vm, "starts_with", 1)) {
-        return;
-    }
-    auto fn = resolve_method_fn(vm, s_fn_starts_with, "starts_with");
-    Value args[2] = {vm->peek(1), vm->peek(0)};
-    vm->pop();
-    vm->pop();
-    vm->push(vm->call_builtin_member(fn, args, 2));
-    jit_abort_on_runtime_error(vm);
+    jit_method_fallback_1(vm, s_fn_starts_with, "starts_with");
 }
 
 // accepts ints and floats that can be coerced without loss, rejects fractional floats and non-numerics.
@@ -1902,6 +1735,13 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     const CapturesList &hit = frame.single_capture_cache;
     bool tracking = capture_count >= 1 && hit && hit->size() == static_cast<size_t>(capture_count);
     bool cacheable = true;
+    auto detach_cache = [&](uint16_t upto) {
+        captures = std::make_shared<std::vector<CellRef>>(capture_count);
+        for (uint16_t k = 0; k < upto; k++) {
+            (*captures)[k] = (*hit)[k];
+        }
+        tracking = false;
+    };
     for (uint16_t i = 0; i < capture_count; i++, descriptor += 3) {
         uint8_t source = descriptor[0];
         uint16_t idx = read_u16(descriptor + 1);
@@ -1920,22 +1760,14 @@ void jit_make_closure(VM *vm, void *site_ptr) {
             cell = CellRef::make(vm->get_global(vm->chunk->strings[idx]));
             cacheable = false;
             if (tracking) {
-                captures = std::make_shared<std::vector<CellRef>>(capture_count);
-                for (uint16_t k = 0; k < i; k++) {
-                    (*captures)[k] = (*hit)[k];
-                }
-                tracking = false;
+                detach_cache(i);
             }
         }
         if (tracking) {
             if ((*hit)[i] == cell) {
                 continue; // cached vector still correct at this index
             }
-            captures = std::make_shared<std::vector<CellRef>>(capture_count);
-            for (uint16_t k = 0; k < i; k++) {
-                (*captures)[k] = (*hit)[k];
-            }
-            tracking = false;
+            detach_cache(i);
         }
         if (!captures) {
             captures = std::make_shared<std::vector<CellRef>>(capture_count);
@@ -2057,12 +1889,7 @@ void jit_get_index(VM *vm) {
     if (obj_ref.is_delegate()) {
         DelegateData *d = obj_ref.get_delegate();
         Value key = key_ref;
-        if (NARI_UNLIKELY(key.is_float())) {
-            double f = key.get_float();
-            if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
-                key = Value::make_int(static_cast<int64_t>(f));
-            }
-        }
+        jit_coerce_float_key_to_int(key);
         Value trap_args[2] = {d->target, key};
         Value res;
         if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 0, trap_args, 2, res))) {
@@ -2073,13 +1900,7 @@ void jit_get_index(VM *vm) {
     }
     Value key = vm->pop();
     Value obj = vm->pop();
-
-    if (key.is_float()) {
-        double f = key.get_float();
-        if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
-            key = Value::make_int(static_cast<int64_t>(f));
-        }
-    }
+    jit_coerce_float_key_to_int(key);
     if (obj.is_array()) {
         auto *array_obj = static_cast<ArrayObj *>(obj.heap_ptr());
         auto &arr = array_obj->v;
@@ -2100,24 +1921,12 @@ void jit_get_index(VM *vm) {
         if (NARI_LIKELY(key.is_string() && !key.is_sso())) {
             auto *string_key = static_cast<StringObj *>(key.heap_ptr());
             if (NARI_LIKELY(!o->dict_mode && o->lazy_field_mask == 0)) {
-                if (NARI_LIKELY(string_key->cached_shape == o->shape)) {
-                    v = &o->fields[string_key->cached_slot];
-                } else {
-                    if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                        string_key->field_id = intern_field(string_key->s);
-                    }
-                    const uint32_t slot = o->shape->slot_of(string_key->field_id);
-                    if (slot != ObjectShape::NoSlot) {
-                        string_key->cached_shape = o->shape;
-                        string_key->cached_slot = slot;
-                        v = &o->fields[slot];
-                    }
+                const uint32_t slot = jit_lookup_obj_string_slot(o, string_key);
+                if (slot != ObjectShape::NoSlot) {
+                    v = &o->fields[slot];
                 }
             } else {
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                v = o->get_field_by_id(string_key->field_id);
+                v = o->get_field_by_id(jit_string_field_id(string_key));
             }
         } else {
             v = o->get_field(key.to_string());
@@ -2128,10 +1937,7 @@ void jit_get_index(VM *vm) {
         if (key.is_string() && !key.is_sso()) {
             auto *string_key = static_cast<StringObj *>(key.heap_ptr());
             if (string_key->immutable) {
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                v = obj.get_function().get_property_by_id(string_key->field_id);
+                v = obj.get_function().get_property_by_id(jit_string_field_id(string_key));
             } else {
                 v = obj.get_function().get_property(string_key->s);
             }
@@ -2165,12 +1971,7 @@ void jit_set_index(VM *vm) {
         DelegateData *d = obj_ref.get_delegate();
         Value key = vm->peek(1);
         Value val = vm->peek(0);
-        if (NARI_UNLIKELY(key.is_float())) {
-            double f = key.get_float();
-            if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
-                key = Value::make_int(static_cast<int64_t>(f));
-            }
-        }
+        jit_coerce_float_key_to_int(key);
         Value trap_args[3] = {d->target, key, val};
         Value ignored;
         if (NARI_LIKELY(jit_invoke_delegate_trap_fast(vm, d, 1, trap_args, 3, ignored))) {
@@ -2182,13 +1983,7 @@ void jit_set_index(VM *vm) {
     Value val = vm->pop();
     Value key = vm->pop();
     Value obj = vm->pop();
-
-    if (key.is_float()) {
-        double f = key.get_float();
-        if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f)) {
-            key = Value::make_int(static_cast<int64_t>(f));
-        }
-    }
+    jit_coerce_float_key_to_int(key);
     if (obj.is_array()) {
         auto *array_obj = static_cast<ArrayObj *>(obj.heap_ptr());
         auto &arr = array_obj->v;
@@ -2211,26 +2006,14 @@ void jit_set_index(VM *vm) {
         if (NARI_LIKELY(key.is_string() && !key.is_sso())) {
             auto *string_key = static_cast<StringObj *>(key.heap_ptr());
             if (NARI_LIKELY(!o->dict_mode && !o->frozen && o->lazy_field_mask == 0)) {
-                if (NARI_LIKELY(string_key->cached_shape == o->shape)) {
-                    o->fields[string_key->cached_slot] = val;
+                const uint32_t slot = jit_lookup_obj_string_slot(o, string_key);
+                if (NARI_LIKELY(slot != ObjectShape::NoSlot)) {
+                    o->fields[slot] = val;
                 } else {
-                    if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                        string_key->field_id = intern_field(string_key->s);
-                    }
-                    const uint32_t slot = o->shape->slot_of(string_key->field_id);
-                    if (NARI_LIKELY(slot != ObjectShape::NoSlot)) {
-                        string_key->cached_shape = o->shape;
-                        string_key->cached_slot = slot;
-                        o->fields[slot] = val;
-                    } else {
-                        o->set_field_by_id(string_key->field_id, val);
-                    }
+                    o->set_field_by_id(string_key->field_id, val);
                 }
             } else {
-                if (NARI_UNLIKELY(string_key->field_id == UINT32_MAX)) {
-                    string_key->field_id = intern_field(string_key->s);
-                }
-                o->set_field_by_id(string_key->field_id, val);
+                o->set_field_by_id(jit_string_field_id(string_key), val);
             }
         } else {
             o->set_field(key.to_string(), val);
@@ -2257,24 +2040,11 @@ void jit_load_this(VM *vm) {
 
 void jit_new_instance(VM *vm, uint32_t class_name_idx, uint32_t argc) {
     const size_t args_base = vm->stack.size() - argc;
-    Value arg_buf[8];
-    std::vector<Value> arg_vec;
-    const Value *aptr = nullptr;
-    if (NARI_LIKELY(argc <= 8)) {
-        for (uint32_t i = 0; i < argc; i++) {
-            arg_buf[i] = vm->stack[args_base + i];
-        }
-        aptr = arg_buf;
-    } else {
-        arg_vec.assign(vm->stack.begin() + args_base, vm->stack.end());
-        aptr = arg_vec.data();
-    }
+    JitStackArgs args(vm, args_base, argc);
     vm->stack.storage_end = vm->stack.storage_begin + args_base;
-    Value inst = vm->instantiate_class_cached(class_name_idx, aptr, argc);
+    Value inst = vm->instantiate_class_cached(class_name_idx, args.ptr, argc);
     vm->push(std::move(inst));
-    jit_abort_on_runtime_error(vm);
-    jit_deliver_pending_throw(vm);
-    vm->jit_safepoint();
+    jit_finish_call(vm);
 }
 
 // non-IC property helpers (used by non-JIT-compiled call sites and IC misses)
@@ -2286,45 +2056,18 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
     }
     if (NARI_LIKELY(slot.is_class_instance())) {
         ClassInstance *instance = slot.get_class_instance();
-        const ClassLayout *layout = instance->layout;
-        if (NARI_LIKELY(layout != nullptr && name_idx < vm->class_prop_ic.size())) {
-            VM::ClassPropIC &ic = vm->class_prop_ic[name_idx];
-            uint32_t fslot = UINT32_MAX;
-            uint8_t is_priv = 0;
-            if (NARI_LIKELY(ic.layout0 == layout)) {
-                fslot = ic.slot0;
-                is_priv = ic.priv0;
-            } else if (ic.layout1 == layout) {
-                fslot = ic.slot1;
-                is_priv = ic.priv1;
-            } else {
+        uint32_t fslot = UINT32_MAX;
+        uint8_t is_priv = 0;
+        if (NARI_LIKELY(jit_lookup_class_prop_ic(vm, instance->layout, name_idx, fslot, is_priv))) {
+            if (NARI_UNLIKELY(is_priv && vm->current_class_name != instance->class_name)) {
                 const std::string &name = vm->chunk->strings[name_idx];
-                auto it = layout->index.find(name);
-                if (it != layout->index.end()) {
-                    fslot = static_cast<uint32_t>(it->second);
-                    is_priv = layout->private_fields.count(name) ? 1 : 0;
-                    if (ic.layout0 == nullptr) {
-                        ic.layout0 = layout;
-                        ic.slot0 = fslot;
-                        ic.priv0 = is_priv;
-                    } else {
-                        ic.layout1 = layout;
-                        ic.slot1 = fslot;
-                        ic.priv1 = is_priv;
-                    }
-                }
-            }
-            if (NARI_LIKELY(fslot != UINT32_MAX)) {
-                if (NARI_UNLIKELY(is_priv && vm->current_class_name != instance->class_name)) {
-                    const std::string &name = vm->chunk->strings[name_idx];
-                    fprintf(stderr, "Cannot access private field '%s' of class %s\n", name.c_str(), instance->class_name.c_str());
-                    vm->has_error = true;
-                    slot = Value::none();
-                    return;
-                }
-                slot = instance->field_values[fslot];
+                fprintf(stderr, "Cannot access private field '%s' of class %s\n", name.c_str(), instance->class_name.c_str());
+                vm->has_error = true;
+                slot = Value::none();
                 return;
             }
+            slot = instance->field_values[fslot];
+            return;
         }
     }
     const std::string &name = vm->chunk->strings[name_idx];
@@ -2453,36 +2196,12 @@ void jit_set_property(VM *vm, uint32_t name_idx) {
     }
     if (NARI_LIKELY(obj.is_class_instance())) {
         ClassInstance *instance = obj.get_class_instance();
-        const ClassLayout *layout = instance->layout;
-        if (NARI_LIKELY(layout != nullptr && name_idx < vm->class_prop_ic.size())) {
-            VM::ClassPropIC &ic = vm->class_prop_ic[name_idx];
-            uint32_t fslot = UINT32_MAX;
-            if (NARI_LIKELY(ic.layout0 == layout)) {
-                fslot = ic.slot0;
-            } else if (ic.layout1 == layout) {
-                fslot = ic.slot1;
-            } else {
-                const std::string &name = vm->chunk->strings[name_idx];
-                auto it = layout->index.find(name);
-                if (it != layout->index.end()) {
-                    fslot = static_cast<uint32_t>(it->second);
-                    uint8_t is_priv = layout->private_fields.count(name) ? 1 : 0;
-                    if (ic.layout0 == nullptr) {
-                        ic.layout0 = layout;
-                        ic.slot0 = fslot;
-                        ic.priv0 = is_priv;
-                    } else {
-                        ic.layout1 = layout;
-                        ic.slot1 = fslot;
-                        ic.priv1 = is_priv;
-                    }
-                }
-            }
-            if (NARI_LIKELY(fslot != UINT32_MAX)) {
-                instance->field_values[fslot] = val;
-                vm->push(val);
-                return;
-            }
+        uint32_t fslot = UINT32_MAX;
+        uint8_t is_priv = 0;
+        if (NARI_LIKELY(jit_lookup_class_prop_ic(vm, instance->layout, name_idx, fslot, is_priv))) {
+            instance->field_values[fslot] = val;
+            vm->push(val);
+            return;
         }
         const std::string &name = vm->chunk->strings[name_idx];
         Value *fv = instance->get_field(name);

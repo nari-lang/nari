@@ -127,6 +127,8 @@ std::vector<std::string> lsp_split_lines(const std::string &text);
 
 int lsp_find_word_col(const std::string &src_line, const std::string &word, size_t from = 0);
 
+std::string lsp_trim_export_detail(std::string_view line);
+
 std::pair<std::string, int> word_at(const std::string &text, int line0, int col0);
 
 std::string extract_doc_comment(const std::vector<std::string> &lines, int sym_line_1based);

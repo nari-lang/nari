@@ -1,5 +1,4 @@
 #ifndef DISABLE_JIT
-#include "asmjit_dump.h"
 #include "asmjit_jit.h"
 #include "asmjit_jit_async.h"
 #include "core_types.h"
@@ -1198,33 +1197,7 @@ void AsmJITMethodCompiler::emit_int_cmp(IrEmitContext &ctx, ir::Op op, bool skip
     arch::load(cc, lhs, arch::ptr(endp, static_cast<int>((-2 * ValSize))));
     arch::sign_extend_48(cc, lhs);
     cc.cmp(lhs, rhs);
-    arch::CC::Cond cond = arch::CC::kEQ;
-    switch (op) {
-        case ir::Op::DynCmpLt:
-        case ir::Op::ICmpLt:
-            cond = arch::CC::kLT;
-            break;
-        case ir::Op::DynCmpLe:
-        case ir::Op::ICmpLe:
-            cond = arch::CC::kLE;
-            break;
-        case ir::Op::DynCmpGt:
-        case ir::Op::ICmpGt:
-            cond = arch::CC::kGT;
-            break;
-        case ir::Op::DynCmpGe:
-        case ir::Op::ICmpGe:
-            cond = arch::CC::kGE;
-            break;
-        case ir::Op::DynCmpEq:
-        case ir::Op::DynStrictCmpEq:
-        case ir::Op::ICmpEq:
-            cond = arch::CC::kEQ;
-            break;
-        default:
-            cond = arch::CC::kNE;
-            break;
-    }
+    arch::CC::Cond cond = ir_cmp_to_cc(op);
     arch::Gp out = cc.new_gp64("ic_out");
     arch::cset(cc, out, cond);
     arch::or_imm(cc, out, out, static_cast<int64_t>(nb.bool_tag));
@@ -1306,32 +1279,7 @@ void AsmJITMethodCompiler::emit_int_cmp(IrEmitContext &ctx, ir::Op op, bool skip
         cc.bind(streq_helper);
         fc.invalidate();
     }
-    switch (op) {
-        case ir::Op::DynCmpLt:
-            call0(ctx, reinterpret_cast<const void *>(jit_lt));
-            break;
-        case ir::Op::DynCmpLe:
-            call0(ctx, reinterpret_cast<const void *>(jit_le));
-            break;
-        case ir::Op::DynCmpGt:
-            call0(ctx, reinterpret_cast<const void *>(jit_gt));
-            break;
-        case ir::Op::DynCmpGe:
-            call0(ctx, reinterpret_cast<const void *>(jit_ge));
-            break;
-        case ir::Op::DynCmpEq:
-            call0(ctx, reinterpret_cast<const void *>(jit_eq));
-            break;
-        case ir::Op::DynStrictCmpEq:
-            call0(ctx, reinterpret_cast<const void *>(jit_strict_eq));
-            break;
-        case ir::Op::DynStrictCmpNe:
-            call0(ctx, reinterpret_cast<const void *>(jit_strict_ne));
-            break;
-        default:
-            call0(ctx, reinterpret_cast<const void *>(jit_ne));
-            break;
-    }
+    call0(ctx, dyn_cmp_helper(op));
     fc.merge_slow_path();
     cc.bind(done);
 }

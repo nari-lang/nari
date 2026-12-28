@@ -31,41 +31,7 @@ struct JsonParser {
 
     unsigned hex4() {
         unsigned v = 0;
-        for (int i = 0; i < 4; i++) {
-            if (p >= end) {
-                return 0xFFFFFFFFu;
-            }
-            char c = *p++;
-            v <<= 4;
-            if (c >= '0' && c <= '9') {
-                v |= static_cast<unsigned>(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                v |= static_cast<unsigned>((c - 'a' + 10));
-            } else if (c >= 'A' && c <= 'F') {
-                v |= static_cast<unsigned>((c - 'A' + 10));
-            } else {
-                return 0xFFFFFFFFu;
-            }
-        }
-        return v;
-    }
-
-    static void append_utf8(std::string &out, unsigned cp) {
-        if (cp <= 0x7F) {
-            out += static_cast<char>(cp);
-        } else if (cp <= 0x7FF) {
-            out += static_cast<char>((0xC0 | (cp >> 6)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out += static_cast<char>((0xE0 | (cp >> 12)));
-            out += static_cast<char>((0x80 | ((cp >> 6) & 0x3F)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        } else {
-            out += static_cast<char>((0xF0 | (cp >> 18)));
-            out += static_cast<char>((0x80 | ((cp >> 12) & 0x3F)));
-            out += static_cast<char>((0x80 | ((cp >> 6) & 0x3F)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        }
+        return json_parse_hex4(p, end, v) == 0 ? v : 0xFFFFFFFFu;
     }
 
     bool parse_string(std::string &out) {
@@ -97,57 +63,32 @@ struct JsonParser {
                 return false;
             }
             char e = *p++;
-            switch (e) {
-                case '"':
-                    out += '"';
-                    break;
-                case '\\':
-                    out += '\\';
-                    break;
-                case '/':
-                    out += '/';
-                    break;
-                case 'b':
-                    out += '\b';
-                    break;
-                case 'f':
-                    out += '\f';
-                    break;
-                case 'n':
-                    out += '\n';
-                    break;
-                case 'r':
-                    out += '\r';
-                    break;
-                case 't':
-                    out += '\t';
-                    break;
-                case 'u': {
-                    unsigned cp = hex4();
-                    if (cp == 0xFFFFFFFFu) {
-                        return false;
-                    }
-                    if (cp >= 0xD800 && cp <= 0xDBFF) {
-                        if (p + 1 < end && p[0] == '\\' && p[1] == 'u') {
-                            p += 2;
-                            unsigned lo = hex4();
-                            if (lo == 0xFFFFFFFFu) {
-                                return false;
-                            }
-                            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                            } else {
-                                append_utf8(out, cp);
-                                cp = lo;
-                            }
+            if (char decoded = json_decode_simple_escape(e)) {
+                out += decoded;
+            } else if (e == 'u') {
+                unsigned cp = hex4();
+                if (cp == 0xFFFFFFFFu) {
+                    return false;
+                }
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    if (p + 1 < end && p[0] == '\\' && p[1] == 'u') {
+                        p += 2;
+                        unsigned lo = hex4();
+                        if (lo == 0xFFFFFFFFu) {
+                            return false;
+                        }
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        } else {
+                            json_append_utf8(out, cp);
+                            cp = lo;
                         }
                     }
-                    // a lone surrogate is malformed, keep the bytes so dump() can replace them
-                    append_utf8(out, cp <= 0x10FFFF ? cp : 0xFFFD);
-                    break;
                 }
-                default:
-                    return false;
+                // a lone surrogate is malformed, keep the bytes so dump() can replace them
+                json_append_utf8(out, cp <= 0x10FFFF ? cp : 0xFFFD);
+            } else {
+                return false;
             }
         }
         return false;
@@ -385,10 +326,8 @@ size_t utf8_len(const std::string &s, size_t i) {
 }
 
 void dump_string_into(const std::string &s, std::string &out, bool replace_invalid) {
-    static const char *hex = "0123456789abcdef";
     out += '"';
     size_t i = 0;
-    size_t clean = 0;
     // scan for the first byte needing attention
     while (i < s.size()) {
         unsigned char c = static_cast<unsigned char>(s[i]);
@@ -397,8 +336,7 @@ void dump_string_into(const std::string &s, std::string &out, bool replace_inval
         }
         i++;
     }
-    clean = i;
-    out.append(s, 0, clean);
+    out.append(s, 0, i);
     for (; i < s.size();) {
         unsigned char c = static_cast<unsigned char>(s[i]);
         if (replace_invalid && c >= 0x80) {
@@ -412,46 +350,20 @@ void dump_string_into(const std::string &s, std::string &out, bool replace_inval
             i += n;
             continue;
         }
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                i++;
-                break;
-            case '\\':
-                out += "\\\\";
-                i++;
-                break;
-            case '\b':
-                out += "\\b";
-                i++;
-                break;
-            case '\f':
-                out += "\\f";
-                i++;
-                break;
-            case '\n':
-                out += "\\n";
-                i++;
-                break;
-            case '\r':
-                out += "\\r";
-                i++;
-                break;
-            case '\t':
-                out += "\\t";
-                i++;
-                break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += hex[(c >> 4) & 0xF];
-                    out += hex[c & 0xF];
-                } else {
-                    out += static_cast<char>(c);
-                }
-                i++;
-                break;
-        }
+        json_escape_one(
+            c,
+            [&](char e) {
+                out += '\\';
+                out += e;
+            },
+            [&](char hi, char lo) {
+                out += "\\u00";
+                out += hi;
+                out += lo;
+            },
+            [&](char raw) { out += raw; }
+        );
+        i++;
     }
     out += '"';
 }

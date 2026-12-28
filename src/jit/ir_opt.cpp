@@ -22,678 +22,9 @@ namespace nari {
 namespace jit {
 namespace ir {
 
-// report-only GVN / global-CSE opportunity detector.
-//
-// Purely analysis!!
-// Builds a dominator tree, natural-loop detection, available-expressions dataflow,
-// then counts value-producing instructions that are fully redundant across block boundaries.
-// Dominators classify loop membership only.
-// Memory loads carry a dependency set so a store or call kills exactly the loads it may invalidate.
-namespace {
-
-enum GvnClass {
-    GC_DIVMOD_INT = 0, // idiv-class: Div, IMod, DynDiv, DynMod  (EXPENSIVE)
-    GC_FDIV,           // FDiv                                   (medium)
-    GC_LGLOBAL,        // LoadGlobal   (hash + IC)               (EXPENSIVE)
-    GC_LPROP,          // LoadProperty (shape/IC)                (EXPENSIVE)
-    GC_LINDEX,         // LoadIndex    (bounds + box)            (EXPENSIVE)
-    GC_LSLOT,          // LoadSlot     (cheap reload)
-    GC_LCAP,           // LoadCapture
-    GC_STRCAT,         // StrConcat / FormatValue (alloc)        (EXPENSIVE)
-    GC_FARITH,         // FAdd/FSub/FMul
-    GC_IARITH,         // integer arith / bitops
-    GC_CMP,            // comparisons
-    GC_DYN,            // DynAdd/DynSub/DynMul (verify purity)   (EXPENSIVE-ish)
-    GC_BOX,            // Not/IsNone
-    GC_OTHER,          // not a redundancy candidate
-    GC_N
-};
-static const char *gc_name(int c) {
-    static const char *name[GC_N] = {
-        "divmod", "fdiv", "lglobal", "lprop", "lindex", "lslot", "lcap", "strcat", "farith", "iarith", "cmp", "dyn", "box", "other"
-    };
-    return (c >= 0 && c < GC_N) ? name[c] : "?";
-}
-static bool gc_expensive(int c) {
-    return c == GC_DIVMOD_INT || c == GC_LGLOBAL || c == GC_LPROP || c == GC_LINDEX || c == GC_STRCAT || c == GC_DYN;
-}
-static int classify(Op op) {
-    switch (op) {
-        case Op::IMod:
-        case Op::DynDiv:
-        case Op::DynMod:
-            return GC_DIVMOD_INT;
-        case Op::FDiv:
-            return GC_FDIV;
-        case Op::LoadGlobal:
-            return GC_LGLOBAL;
-        case Op::LoadProperty:
-            return GC_LPROP;
-        case Op::LoadIndex:
-            return GC_LINDEX;
-        case Op::LoadSlot:
-            return GC_LSLOT;
-        case Op::LoadCapture:
-            return GC_LCAP;
-        case Op::StrConcat:
-        case Op::StrAppendSlot:
-        case Op::FormatValue:
-            return GC_STRCAT;
-        case Op::FAdd:
-        case Op::FSub:
-        case Op::FMul:
-            return GC_FARITH;
-        case Op::IAdd:
-        case Op::ISub:
-        case Op::IMul:
-        case Op::INeg:
-        case Op::IAnd:
-        case Op::IOr:
-        case Op::IXor:
-        case Op::INot:
-        case Op::IShl:
-        case Op::IShr:
-            return GC_IARITH;
-        case Op::ICmpLt:
-        case Op::ICmpLe:
-        case Op::ICmpGt:
-        case Op::ICmpGe:
-        case Op::ICmpEq:
-        case Op::ICmpNe:
-        case Op::FCmpLt:
-        case Op::FCmpLe:
-        case Op::FCmpGt:
-        case Op::FCmpGe:
-        case Op::FCmpEq:
-        case Op::FCmpNe:
-        case Op::DynCmpLt:
-        case Op::DynCmpLe:
-        case Op::DynCmpGt:
-        case Op::DynCmpGe:
-        case Op::DynCmpEq:
-        case Op::DynCmpNe:
-        case Op::DynStrictCmpEq:
-        case Op::DynStrictCmpNe:
-            return GC_CMP;
-        case Op::DynAdd:
-        case Op::DynSub:
-        case Op::DynMul:
-            return GC_DYN;
-        case Op::Not:
-        case Op::IsNone:
-            return GC_BOX;
-        default:
-            return GC_OTHER;
-    }
-}
-// Commutative ops whose operand order should be normalized when value-numbering.
-static bool commutative(Op op) {
-    switch (op) {
-        case Op::IAdd:
-        case Op::IMul:
-        case Op::IAnd:
-        case Op::IOr:
-        case Op::IXor:
-        case Op::FAdd:
-        case Op::FMul:
-        case Op::ICmpEq:
-        case Op::ICmpNe:
-        case Op::FCmpEq:
-        case Op::FCmpNe:
-        case Op::DynAdd:
-        case Op::DynMul:
-        case Op::DynCmpEq:
-        case Op::DynCmpNe:
-        case Op::DynStrictCmpEq:
-        case Op::DynStrictCmpNe:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// Base memory locations an expression's value depends on, slots are tracked per-id.
-struct Deps {
-    std::vector<uint32_t> slots; // sorted, unique
-    bool global = false, heap = false, capture = false;
-    void add_slot(uint32_t s) {
-        auto it = std::lower_bound(slots.begin(), slots.end(), s);
-        if (it == slots.end() || *it != s) {
-            slots.insert(it, s);
-        }
-    }
-    void merge(const Deps &o) {
-        for (uint32_t s : o.slots) {
-            add_slot(s);
-        }
-        global |= o.global;
-        heap |= o.heap;
-        capture |= o.capture;
-    }
-    bool has_slot(uint32_t s) const {
-        return std::binary_search(slots.begin(), slots.end(), s);
-    }
-};
-
-// Program-wide accumulator; its destructor prints the aggregate at process exit
-struct GvnTotals {
-    long xred = 0, xred_loop = 0, part = 0;
-    long cls[GC_N] = {0};
-    long cls_loop[GC_N] = {0};
-    int funcs = 0, funcs_hit = 0;
-    ~GvnTotals() {
-        if (funcs == 0) {
-            return;
-        }
-        fprintf(stderr, "[GVN] ===== TOTAL over %d funcs (%d with cross-block redundancy) =====\n", funcs, funcs_hit);
-        fprintf(stderr, "[GVN] xred=%ld (in-loop=%ld)  partial=%ld\n", xred, xred_loop, part);
-        long exp = 0, exp_loop = 0;
-        for (int c = 0; c < GC_N; c++) {
-            if (cls[c] == 0) {
-                continue;
-            }
-
-            fprintf(stderr, "[GVN]   %-8s %5ld (loop %ld)%s\n", gc_name(c), cls[c], cls_loop[c], gc_expensive(c) ? "  <== EXPENSIVE" : "");
-
-            if (gc_expensive(c)) {
-                exp += cls[c];
-                exp_loop += cls_loop[c];
-            }
-        }
-        fprintf(stderr, "[GVN]   EXPENSIVE eliminable = %ld (in-loop = %ld)\n", exp, exp_loop);
-    }
-};
-
-} // namespace
-
-void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx) {
-    static GvnTotals totals; // prints aggregate at exit
-    const size_t NB = f.blocks.size();
-    if (NB == 0 || f.entry < 0 || static_cast<size_t>(f.entry) >= NB) {
-        return;
-    }
-    totals.funcs++;
-
-    // reverse-postorder over reachable blocks
-    std::vector<int> rpo_num(NB, -1);
-    std::vector<BlockId> order; // postorder
-    {
-        std::vector<char> seen(NB, 0);
-        std::vector<std::pair<BlockId, size_t>> stk;
-        stk.push_back({f.entry, 0});
-        seen[f.entry] = 1;
-        while (!stk.empty()) {
-            BlockId b = stk.back().first;
-            size_t &i = stk.back().second;
-            const Block &B = f.blocks[b];
-            if (i < B.succs.size()) {
-                BlockId s = B.succs[i++];
-                if (s >= 0 && static_cast<size_t>(s) < NB && !seen[s]) {
-                    seen[s] = 1;
-                    stk.push_back({s, 0});
-                }
-            } else {
-                order.push_back(b);
-                stk.pop_back();
-            }
-        }
-    }
-    std::vector<BlockId> rpo(order.rbegin(), order.rend());
-    for (size_t i = 0; i < rpo.size(); i++) {
-        rpo_num[rpo[i]] = static_cast<int>(i);
-    }
-
-    // dominator tree (Cooper-Harvey-Kennedy)
-    std::vector<BlockId> idom(NB, InvalidBlock);
-    idom[f.entry] = f.entry;
-    auto intersect = [&](BlockId a, BlockId b) -> BlockId {
-        while (a != b) {
-            while (rpo_num[a] > rpo_num[b]) {
-                a = idom[a];
-            }
-            while (rpo_num[b] > rpo_num[a]) {
-                b = idom[b];
-            }
-        }
-        return a;
-    };
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (BlockId b : rpo) {
-            if (b == f.entry) {
-                continue;
-            }
-            BlockId newidom = InvalidBlock;
-            for (BlockId p : f.blocks[b].preds) {
-                if (p < 0 || static_cast<size_t>(p) >= NB || rpo_num[p] < 0) {
-                    continue;
-                }
-                if (idom[p] == InvalidBlock) {
-                    continue;
-                }
-                newidom = (newidom == InvalidBlock) ? p : intersect(p, newidom);
-            }
-            if (newidom != InvalidBlock && idom[b] != newidom) {
-                idom[b] = newidom;
-                changed = true;
-            }
-        }
-    }
-    auto dominates = [&](BlockId a, BlockId b) -> bool {
-        if (a == b) {
-            return true;
-        }
-        for (BlockId x = b; x != InvalidBlock && x != f.entry; x = idom[x]) {
-            if (idom[x] == x) {
-                break;
-            }
-            if (idom[x] == a) {
-                return true;
-            }
-        }
-        return a == f.entry;
-    };
-
-    // natural-loop membership (back edge n->h where h dom n)
-    std::vector<char> in_loop(NB, 0);
-    for (BlockId n : rpo) {
-        for (BlockId h : f.blocks[n].succs) {
-            if (h < 0 || static_cast<size_t>(h) >= NB || rpo_num[h] < 0) {
-                continue;
-            }
-            if (!dominates(h, n)) {
-                continue; // not a back edge
-            }
-            in_loop[h] = 1;
-            // collect loop body: nodes reaching n without passing through h
-            std::vector<BlockId> work;
-            in_loop[n] = 1;
-            work.push_back(n);
-            while (!work.empty()) {
-                BlockId x = work.back();
-                work.pop_back();
-                for (BlockId p : f.blocks[x].preds) {
-                    if (p < 0 || static_cast<size_t>(p) >= NB) {
-                        continue;
-                    }
-                    if (!in_loop[p]) {
-                        in_loop[p] = 1;
-                        work.push_back(p);
-                    }
-                }
-            }
-        }
-    }
-
-    // value numbering
-    std::unordered_map<std::string, int> vnint;
-    std::vector<Deps> vndeps;
-    auto mkvn = [&](const std::string &key, const Deps &d) -> int {
-        auto it = vnint.find(key);
-        if (it != vnint.end()) {
-            return it->second;
-        }
-        int id = static_cast<int>(vndeps.size());
-        vnint[key] = id;
-        vndeps.push_back(d);
-        return id;
-    };
-    const size_t NI = f.insts.size();
-    std::vector<int> vn(NI, -1);
-    auto opvn = [&](ValueId v) -> int {
-        if (v >= 0 && static_cast<size_t>(v) < NI && vn[v] >= 0) {
-            return vn[v];
-        }
-        return mkvn("dangling:" + std::to_string(static_cast<int>(v)), Deps{}); // conservative
-    };
-    for (ValueId id = 0; id < static_cast<ValueId>(NI); id++) {
-        const Inst &in = f.insts[id];
-        Op op = in.op;
-        Deps d;
-        std::string key;
-        auto uniq = [&]() { key = "uniq:" + std::to_string(static_cast<int>(id)); };
-        switch (op) {
-            case Op::IConst:
-                key = "i:" + std::to_string(in.imm_int);
-                break;
-            case Op::BConst:
-                key = "b:" + std::to_string(in.imm_int);
-                break;
-            case Op::NConst:
-                key = "none";
-                break;
-            case Op::FConst: {
-                int64_t bits;
-                memcpy(&bits, &in.imm_float, sizeof(bits));
-                key = "f:" + std::to_string(bits);
-                break;
-            }
-            case Op::LoadConst:
-                key = "k:" + std::to_string(in.imm_u32);
-                break;
-            case Op::LoadSlot:
-                key = "slot:" + std::to_string(in.imm_u32);
-                d.add_slot(in.imm_u32);
-                break;
-            case Op::LoadGlobal:
-                key = "glob:" + std::to_string(in.imm_u32);
-                d.global = true;
-                break;
-            case Op::LoadCapture:
-                key = "cap:" + std::to_string(in.imm_u32);
-                d.capture = true;
-                break;
-            case Op::LoadProperty: {
-                int o = in.operands.empty() ? -1 : opvn(in.operands[0]);
-                key = "prop:" + std::to_string(in.imm_u32) + ":" + std::to_string(o);
-                d.heap = true;
-                if (!in.operands.empty()) {
-                    d.merge(vndeps[opvn(in.operands[0])]);
-                }
-                break;
-            }
-            case Op::LoadIndex: {
-                int a = in.operands.size() > 0 ? opvn(in.operands[0]) : -1;
-                int b = in.operands.size() > 1 ? opvn(in.operands[1]) : -1;
-                key = "idx:" + std::to_string(a) + ":" + std::to_string(b);
-                d.heap = true;
-                if (in.operands.size() > 0) {
-                    d.merge(vndeps[opvn(in.operands[0])]);
-                }
-                if (in.operands.size() > 1) {
-                    d.merge(vndeps[opvn(in.operands[1])]);
-                }
-                break;
-            }
-            case Op::Dup:
-                if (!in.operands.empty()) {
-                    int o = opvn(in.operands[0]);
-                    vn[id] = o; // copy: same value number
-                    continue;
-                }
-                uniq();
-                break;
-            default:
-                if (classify(op) != GC_OTHER && in.result != InvalidValue) {
-                    // pure value-producing op: key by op + normalized operands
-                    std::vector<int> ov;
-                    for (ValueId o : in.operands) {
-                        int x = opvn(o);
-                        ov.push_back(x);
-                        d.merge(vndeps[x]);
-                    }
-                    if (commutative(op) && ov.size() == 2 && ov[0] > ov[1]) {
-                        std::swap(ov[0], ov[1]);
-                    }
-                    key = "e" + std::to_string(static_cast<int>(op));
-                    for (int x : ov) {
-                        key += ":" + std::to_string(x);
-                    }
-                } else {
-                    uniq(); // phi / call / store / make / terminator: opaque
-                }
-                break;
-        }
-        vn[id] = mkvn(key, d);
-    }
-
-    // candidate (value-producing, non-OTHER)
-    std::unordered_map<int, int> vn2cid; // vn -> compact id
-    std::vector<int> cid_class;          // compact id -> op class
-    std::vector<int> cid_vn;             // compact id -> vn
-    for (ValueId id = 0; id < static_cast<ValueId>(NI); id++) {
-        const Inst &in = f.insts[id];
-        int c = classify(in.op);
-        if (c == GC_OTHER || in.result == InvalidValue) {
-            continue;
-        }
-        int v = vn[id];
-        if (vn2cid.count(v)) {
-            continue;
-        }
-        int cid = static_cast<int>(cid_class.size());
-        vn2cid[v] = cid;
-        cid_class.push_back(c);
-        cid_vn.push_back(v);
-    }
-    const size_t M = cid_class.size();
-    if (M == 0) {
-        return;
-    }
-
-    auto deps_of = [&](int cid) -> const Deps & { return vndeps[cid_vn[cid]]; };
-
-    // kill effect of an instruction (which memory spaces / slot it invalidates).
-    struct Kill {
-        int slot = -1;
-        bool g = false, h = false, c = false;
-        bool any() const {
-            return slot >= 0 || g || h || c;
-        }
-    };
-    auto kill_of = [&](const Inst &in) -> Kill {
-        Kill k;
-        switch (in.op) {
-            case Op::StoreSlot:
-            case Op::StrAppendSlot:
-            case Op::StoreImmSlot:
-            case Op::StoreBImmSlot:
-            case Op::StoreNSlot:
-            case Op::StoreCSlot:
-            case Op::CopySlot:
-                k.slot = static_cast<int>(in.imm_u32);
-                if (in.op == Op::StrAppendSlot) {
-                    k.h = true;
-                }
-                break;
-            case Op::StoreGlobal:
-                k.g = true;
-                break;
-            case Op::StoreCapture:
-                k.c = true;
-                break;
-            case Op::StoreIndex:
-            case Op::StoreProperty:
-            case Op::ArrayPush:
-            case Op::ArraySpread:
-                k.h = true;
-                break;
-            case Op::Call:
-            case Op::CallSpread:
-            case Op::CallMethod:
-                k.g = k.h = k.c = true;
-                break;
-            default:
-                break;
-        }
-        return k;
-    };
-    auto killed = [&](int cid, const Kill &k) -> bool {
-        const Deps &d = deps_of(cid);
-        if (k.slot >= 0 && d.has_slot(static_cast<uint32_t>(k.slot))) {
-            return true;
-        }
-        if (k.g && d.global) {
-            return true;
-        }
-        if (k.h && d.heap) {
-            return true;
-        }
-        if (k.c && d.capture) {
-            return true;
-        }
-        return false;
-    };
-
-    // gen[c] = c computed in b with no later kill (available at exit).
-    // kill[c] = c killed in b with no later recompute (must be dropped from IN).
-    // Both derived from each expression's LAST event in the block, so the
-    // transfer OUT = gen | (IN & !kill) is correct even for values only
-    // available on entry that a store in b invalidates.
-    std::vector<std::vector<char>> GEN(NB), KILLB(NB);
-    for (size_t b = 0; b < NB; b++) {
-        GEN[b].assign(M, 0);
-        KILLB[b].assign(M, 0);
-        if (rpo_num[b] < 0) {
-            continue;
-        }
-        std::vector<signed char> state(M, 0); // last event: +1 computed, -1 killed
-        auto body_and_term = [&](ValueId v) {
-            if (v < 0) {
-                return;
-            }
-            const Inst &in = f.insts[v];
-            Kill k = kill_of(in);
-            if (k.any()) {
-                for (size_t c = 0; c < M; c++) {
-                    if (killed(static_cast<int>(c), k)) {
-                        state[c] = -1;
-                    }
-                }
-            }
-            int cls = classify(in.op);
-            if (cls != GC_OTHER && in.result != InvalidValue) {
-                auto it = vn2cid.find(vn[v]);
-                if (it != vn2cid.end()) {
-                    state[it->second] = +1;
-                }
-            }
-        };
-        for (ValueId v : f.blocks[b].insts) {
-            body_and_term(v);
-        }
-        if (f.blocks[b].terminator != InvalidValue) {
-            body_and_term(f.blocks[b].terminator);
-        }
-        for (size_t c = 0; c < M; c++) {
-            GEN[b][c] = (state[c] == 1);
-            KILLB[b][c] = (state[c] == -1);
-        }
-    }
-
-    // availability fixpoint: intersection (must) & union (may)
-    std::vector<std::vector<char>> IN_ALL(NB), OUT_ALL(NB), IN_ANY(NB), OUT_ANY(NB);
-    for (size_t b = 0; b < NB; b++) {
-        OUT_ALL[b].assign(M, (rpo_num[b] < 0) ? 0 : 1); // top = full set
-        OUT_ANY[b].assign(M, 0);
-        IN_ALL[b].assign(M, 0);
-        IN_ANY[b].assign(M, 0);
-    }
-    for (int meet = 0; meet < 2; meet++) {
-        bool intersect_meet = (meet == 0);
-        auto &INx = intersect_meet ? IN_ALL : IN_ANY;
-        auto &OUTx = intersect_meet ? OUT_ALL : OUT_ANY;
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (BlockId b : rpo) {
-                std::vector<char> in(M, intersect_meet ? 1 : 0);
-                bool first = true;
-                if (b == f.entry) {
-                    std::fill(in.begin(), in.end(), 0);
-                } else {
-                    for (BlockId p : f.blocks[b].preds) {
-                        if (p < 0 || static_cast<size_t>(p) >= NB || rpo_num[p] < 0) {
-                            continue;
-                        };
-                        for (size_t c = 0; c < M; c++) {
-                            in[c] = intersect_meet ? (in[c] & OUTx[p][c]) : (in[c] | OUTx[p][c]);
-                        }
-                        first = false;
-                    }
-                    if (first) {
-                        std::fill(in.begin(), in.end(), 0);
-                    }
-                }
-                INx[b] = in;
-                std::vector<char> out(M);
-                for (size_t c = 0; c < M; c++) {
-                    out[c] = GEN[b][c] | (in[c] & !KILLB[b][c]);
-                }
-                if (out != OUTx[b]) {
-                    OUTx[b] = out;
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    // count fully/partially redundant cross-block uses
-    long fx = 0, fx_loop = 0, part = 0;
-    long lc[GC_N] = {0}, lc_loop[GC_N] = {0};
-    for (BlockId b : rpo) {
-        std::vector<char> avail = IN_ALL[b]; // available on ALL paths into b
-        std::vector<char> anyav = IN_ANY[b]; // available on SOME path
-        std::vector<char> local(M, 0);       // computed earlier in THIS block
-        auto walk = [&](ValueId v) {
-            if (v < 0) {
-                return;
-            }
-            const Inst &in = f.insts[v];
-            Kill k = kill_of(in);
-            if (k.any()) {
-                for (size_t c = 0; c < M; c++) {
-                    if (killed(static_cast<int>(c), k)) {
-                        avail[c] = anyav[c] = local[c] = 0;
-                    }
-                }
-            }
-            int cls = classify(in.op);
-            if (cls == GC_OTHER || in.result == InvalidValue) {
-                return;
-            }
-            auto it = vn2cid.find(vn[v]);
-            if (it == vn2cid.end()) {
-                return;
-            }
-            int c = it->second;
-            // fully redundant across blocks
-            if (avail[c]) {
-                fx++;
-                lc[cls]++;
-                if (in_loop[b]) {
-                    fx_loop++;
-                    lc_loop[cls]++;
-                }
-            } else if (anyav[c] && !local[c]) {
-                part++; // partially redundant (needs PRE/hoist)
-            }
-            local[c] = 1;
-            anyav[c] = 1;
-        };
-        for (ValueId v : f.blocks[b].insts) {
-            walk(v);
-        }
-        if (f.blocks[b].terminator != InvalidValue) {
-            walk(f.blocks[b].terminator);
-        }
-    }
-
-    if (fx == 0 && part == 0) {
-        return;
-    }
-    totals.funcs_hit++;
-    totals.xred += fx;
-    totals.xred_loop += fx_loop;
-    totals.part += part;
-    for (int c = 0; c < GC_N; c++) {
-        totals.cls[c] += lc[c];
-        totals.cls_loop[c] += lc_loop[c];
-    }
-    fprintf(
-        stderr, "[GVN] %-24s#%-3u B=%zu | xred=%ld(loop=%ld) part=%ld |", (fn_name && *fn_name) ? fn_name : "<anon>", fn_idx, rpo.size(), fx, fx_loop, part
-    );
-    for (int c = 0; c < GC_N; c++) {
-        if (lc[c]) {
-            fprintf(stderr, " %s=%ld(l%ld)", gc_name(c), lc[c], lc_loop[c]);
-        }
-    }
-    fprintf(stderr, "\n");
-}
-
-// Reuses the RPO + Cooper-Harvey-Kennedy dominator + natural-loop
-// machinery of gvn_report, but instead of counting redundancy, it decides, per
-// alias-free proven int-array slot, the OUTERMOST natural loop across which the
-// slot's backing pointer is invariant and that has a dedicated preheader.
+// Decides, per alias-free proven int-array slot, the OUTERMOST natural loop
+// across which the slot's backing pointer is invariant and that has a
+// dedicated preheader.
 ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int_arr_slots, const IntArraySlots &guarded_slots) {
     ArrayHeaderHoist plan;
     if (int_arr_slots.empty() && guarded_slots.empty()) {
@@ -1002,12 +333,20 @@ ArrayHeaderHoist plan_array_header_hoist(const Func &f, const IntArraySlots &int
     return plan;
 }
 
-bool cleanup_branches(Func &f) {
+static bool run_opt_loop(Func &f, int max_iters, bool full_block_opts) {
     bool any = false;
-    for (int iter = 0; iter < 8; iter++) {
+    for (int iter = 0; iter < max_iters; iter++) {
         bool changed = false;
         for (Block &b : f.blocks) {
+            if (full_block_opts) {
+                changed |= propagate_slot_consts(f, b);
+                changed |= local_value_numbering(f, b);
+            }
             changed |= simplify_block(f, b);
+            if (full_block_opts) {
+                changed |= eliminate_slot_round_trips(f, b);
+                changed |= fuse_slot_stores(f, b);
+            }
         }
         changed |= eliminate_dead_stores(f);
         bool preds_changed = false;
@@ -1036,44 +375,15 @@ bool cleanup_branches(Func &f) {
     return any;
 }
 
+bool cleanup_branches(Func &f) {
+    return run_opt_loop(f, 8, false);
+}
+
 bool optimize(Func &f) {
     bool any = thread_phi_branches(f);
-
     // Iterate to a fixpoint: each pass can expose work for the others
     //      (const-prop -> const-fold -> branch-fold -> jump-thread -> more dead/foldable code)
-    for (int iter = 0; iter < 16; iter++) {
-        bool changed = false;
-        for (Block &b : f.blocks) {
-            changed |= propagate_slot_consts(f, b);
-            changed |= local_value_numbering(f, b);
-            changed |= simplify_block(f, b);
-            changed |= eliminate_slot_round_trips(f, b);
-            changed |= fuse_slot_stores(f, b);
-        }
-        changed |= eliminate_dead_stores(f);
-        bool preds_changed = false;
-        for (Block &b : f.blocks) {
-            preds_changed |= fold_branch(f, b);
-        }
-        if (preds_changed) {
-            rebuild_preds(f);
-            changed = true;
-        }
-        if (thread_jumps(f)) {
-            rebuild_preds(f);
-            changed = true;
-        }
-        if (merge_blocks(f)) {
-            changed = true;
-        }
-        if (remove_unreachable_blocks(f)) {
-            changed = true;
-        }
-        any |= changed;
-        if (!changed) {
-            break;
-        }
-    }
+    any |= run_opt_loop(f, 16, true);
     return any;
 }
 
@@ -1234,37 +544,6 @@ GlobalTypeMap analyze_const_globals(const nari::bytecode::Chunk &chunk) {
         const GlobalStoreInfo &gi = kv.second;
         if (!gi.poisoned && gi.count == 1 && gi.value_ty != Ty::Bottom && gi.value_ty != Ty::Unknown) {
             out[kv.first] = gi.value_ty;
-        }
-    }
-
-    if (getenv("NARI_DBG_GCT") != nullptr) {
-        fprintf(stderr, "[GCT] %zu write-once globals typed\n", out.size());
-        for (const auto &kv : out) {
-            const char *name = "<oob>";
-            if (kv.first < chunk.strings.size()) {
-                name = chunk.strings[kv.first].c_str();
-            }
-            const char *tn = "?";
-            switch (kv.second) {
-                case Ty::Int48:
-                    tn = "Int48";
-                    break;
-                case Ty::Float:
-                    tn = "Float";
-                    break;
-                case Ty::Bool:
-                    tn = "Bool";
-                    break;
-                case Ty::None:
-                    tn = "None";
-                    break;
-                case Ty::Heap:
-                    tn = "Heap";
-                    break;
-                default:
-                    break;
-            }
-            fprintf(stderr, "[GCT]   #%u (%s) -> %s\n", kv.first, name, tn);
         }
     }
 
@@ -1583,15 +862,6 @@ IntArraySlots analyze_int_array_slots(const Func &f, uint32_t push_method_name_i
         if (candidate[s] && !disqualified[s]) {
             out.insert(s);
         }
-    }
-
-    if (getenv("NARI_DBG_IAS") != nullptr) {
-        const char *fname = f.meta ? f.meta->name.c_str() : "<anon>";
-        fprintf(stderr, "[IAS] %s: %zu int-array slots:", fname, out.size());
-        for (uint32_t s : out) {
-            fprintf(stderr, " @%u", s);
-        }
-        fprintf(stderr, "\n");
     }
 
     return out;
@@ -1936,12 +1206,7 @@ bool specialize_types(Func &f) {
     return changed;
 }
 
-// After redundant-pair folding, the only Not left feeding a Branch is `if (!x) ...`.
-// Fold it into the terminator by swapping true/false targets.
-bool fold_branch_not(Func &f) {
-    // count uses of every ValueId across operands of all live insts.
-    // We only fold when the Not in question has exactly one use,
-    // otherwise it may also feed a Phi / StoreSlot / math op that needs the negated value.
+static std::unordered_map<ValueId, int> count_value_uses(const Func &f) {
     std::unordered_map<ValueId, int> uses;
     auto bump = [&](ValueId v) {
         if (v != InvalidValue) {
@@ -1965,6 +1230,16 @@ bool fold_branch_not(Func &f) {
             }
         }
     }
+    return uses;
+}
+
+// After redundant-pair folding, the only Not left feeding a Branch is `if (!x) ...`.
+// Fold it into the terminator by swapping true/false targets.
+bool fold_branch_not(Func &f) {
+    // count uses of every ValueId across operands of all live insts.
+    // We only fold when the Not in question has exactly one use,
+    // otherwise it may also feed a Phi / StoreSlot / math op that needs the negated value.
+    std::unordered_map<ValueId, int> uses = count_value_uses(f);
     bool changed = false;
     for (Block &b : f.blocks) {
         if (b.terminator == InvalidValue || b.insts.empty()) {
@@ -2083,33 +1358,6 @@ bool specialize_string_add(Func &f) {
         }
     }
     return changed;
-}
-
-static std::unordered_map<ValueId, int> count_value_uses(const Func &f) {
-    std::unordered_map<ValueId, int> uses;
-    auto bump = [&](ValueId v) {
-        if (v != InvalidValue) {
-            uses[v]++;
-        }
-    };
-    for (const Block &b : f.blocks) {
-        for (ValueId p : b.phis) {
-            for (ValueId op : f.inst(p).operands) {
-                bump(op);
-            }
-        }
-        for (ValueId i : b.insts) {
-            for (ValueId op : f.inst(i).operands) {
-                bump(op);
-            }
-        }
-        if (b.terminator != InvalidValue) {
-            for (ValueId op : f.inst(b.terminator).operands) {
-                bump(op);
-            }
-        }
-    }
-    return uses;
 }
 
 // Mark StrConcat instructions whose left operand is a freshly-allocated, single-use temporary

@@ -107,8 +107,14 @@ elif not disable_repl
 endif
 
 cpp_args = []
+# No dynamic_cast/typeid anywhere in src/ or lsp/.
+if cc.get_argument_syntax() == 'msvc'
+    cpp_args += ['/GR-']
+else
+    cpp_args += ['-fno-rtti']
+endif
 if bytecode_only
-    cpp_args += ['-DNARI_BYTECODE_ONLY', '-fno-rtti']
+    cpp_args += ['-DNARI_BYTECODE_ONLY']
 endif
 link_args = []
 # Whether an LTO flag is already on the link line (release/target_mcu).
@@ -142,6 +148,24 @@ if target_mcu
     ]
     link_args += ['-flto', '-Wl,--gc-sections', '-Wl,-s']
     lto_enabled = true
+elif not is_wasm and get_option('buildtype') == 'release'
+    if is_linux and cc.get_argument_syntax() != 'msvc'
+        cpp_args += [
+            '-ffunction-sections',
+            '-fdata-sections',
+            '-fno-asynchronous-unwind-tables',
+            '-fno-unwind-tables',
+        ]
+        link_args += ['-Wl,--gc-sections', '-Wl,-s']
+    elif is_darwin
+        cpp_args += [
+            '-ffunction-sections',
+            '-fdata-sections',
+            '-fno-asynchronous-unwind-tables',
+            '-fno-unwind-tables',
+        ]
+        link_args += ['-Wl,-dead_strip']
+    endif
 endif
 if disable_ffi
     cpp_args += ['-DDISABLE_FFI']
@@ -352,7 +376,6 @@ if not disable_jit
         'src/jit/trace/opt.cpp',
         'src/jit/asmjit_jit.cpp',
         'src/jit/asmjit_jit_async.cpp',
-        'src/jit/asmjit_dump.cpp',
         'src/jit/ir.cpp',
         'src/jit/ir_build.cpp',
         'src/jit/ir_emit_base.cpp',
@@ -749,6 +772,18 @@ executable(
 endif
 
 if not meson.is_subproject() and not is_emscripten and not target_mcu
+    # Optimize naric and nari-lsp for size on release builds; nari_common stays at -O3.
+    tool_size_args = []
+    if get_option('buildtype') == 'release'
+        if cc.get_id() == 'clang'
+            tool_size_args = ['-Oz']
+        elif cc.get_argument_syntax() == 'msvc'
+            tool_size_args = ['/O1']
+        else
+            tool_size_args = ['-Os']
+        endif
+    endif
+
     naric_sources = [
         'src/naric.cpp',
     ]
@@ -763,8 +798,9 @@ if not meson.is_subproject() and not is_emscripten and not target_mcu
         naric_sources,
         include_directories: [inc_dirs, include_directories('src', 'src/bytecode', 'src/jit')],
         link_with: nari_common,
+        cpp_args: tool_size_args,
         dependencies: naric_deps,
-        link_args: link_args,
+        link_args: link_args + tool_size_args,
         install: true,
     )
 
@@ -793,9 +829,10 @@ if not meson.is_subproject() and not is_emscripten and not target_mcu
             lsp_sources,
             include_directories: lsp_inc_dirs,
             link_with: nari_common,
+            cpp_args: tool_size_args,
             cpp_pch: 'src/nari_common_pch.h',
             dependencies: lsp_deps,
-            link_args: link_args,
+            link_args: link_args + tool_size_args,
             install: true,
         )
     endif

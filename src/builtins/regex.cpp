@@ -3,7 +3,33 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#else
+#define SRELL_NO_THROW
+#define SRELL_NO_UNICODE_PROPERTY
+#include "../../thirdparty/srell.hpp"
 
+// Build SRELL syntax_option from a flags string
+static srell::regex_constants::syntax_option_type srell_flags_from_string(const std::string &flags) {
+    using namespace srell::regex_constants;
+    syntax_option_type opts = ECMAScript;
+    for (char f : flags) {
+        if (f == 'i') {
+            opts = opts | icase;
+        }
+        if (f == 'm') {
+            opts = opts | multiline;
+        }
+        if (f == 's') {
+            opts = opts | dotall;
+        }
+        // g, u, v, y are silently accepted (global/sticky handled by caller)
+    }
+    return opts;
+}
+#endif
+
+// Regex.new(pattern, flags?) -> Result<regex, Error>.
+// Validates pattern by attempting to compile it. Returns Err(RegexError message) on malformed input.
 Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 1 || !argvals[0].is_string()) {
         return runtime_fatal("TypeError: 'Regex.new' expects a pattern string", call);
@@ -13,6 +39,7 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     if (argc >= 2 && argvals[1].is_string()) {
         flags = argvals[1].get_string();
     }
+#ifdef __EMSCRIPTEN__
     // clang-format off: clang-format mangles these into invalid JS
     int ok = EM_ASM_INT(
         {
@@ -29,9 +56,17 @@ Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::
     if (!ok) {
         return make_error_result("ParseError", "RegexError: invalid pattern");
     }
+#else
+    // check up front so that we can easily return a RegexError
+    srell::u8cregex re(pattern, srell_flags_from_string(flags));
+    if (re.ecode() != 0) {
+        return make_error_result("ParseError", "RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")");
+    }
+#endif
     return make_ok(Value::make_regex(std::move(pattern), std::move(flags)));
 }
 
+// Regex.test(string) -> bool
 Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 2) {
         return runtime_fatal("TypeError: 'test' requires a string argument", call);
@@ -44,6 +79,7 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
+#ifdef __EMSCRIPTEN__
     // clang-format off: clang-format mangles these into invalid JS
     int matched = EM_ASM_INT(
         {
@@ -58,8 +94,15 @@ Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari:
     );
     // clang-format on
     return Value::make_bool(matched != 0);
+#else
+    // srell is built with SRELL_NO_THROW
+    srell::u8cregex re(re_obj->pattern, srell_flags_from_string(re_obj->flags));
+    srell::u8csmatch m;
+    return Value::make_bool(srell::regex_search(subject, m, re));
+#endif
 }
 
+// Regex.exec(string) -> object {match, index, groups:[...]} or null
 Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc < 2) {
         return runtime_fatal("TypeError: 'exec' requires a string argument", call);
@@ -72,6 +115,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     }
     const RegexObj *re_obj = argvals[0].get_regex();
     const std::string &subject = argvals[1].get_string();
+#ifdef __EMSCRIPTEN__
     // clang-format off: clang-format mangles these into invalid JS
     int count = EM_ASM_INT(
         {
@@ -138,83 +182,7 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     EM_ASM({ globalThis.__nari_re_m = null; });
     // clang-format on
     return result;
-}
-
 #else
-
-#define SRELL_NO_THROW
-#include "../../thirdparty/srell.hpp"
-
-// Build SRELL syntax_option from a flags string
-static srell::regex_constants::syntax_option_type srell_flags_from_string(const std::string &flags) {
-    using namespace srell::regex_constants;
-    syntax_option_type opts = ECMAScript;
-    for (char f : flags) {
-        if (f == 'i') {
-            opts = opts | icase;
-        }
-        if (f == 'm') {
-            opts = opts | multiline;
-        }
-        if (f == 's') {
-            opts = opts | dotall;
-        }
-        // g, u, v, y are silently accepted (global/sticky handled by caller)
-    }
-    return opts;
-}
-
-// Regex.new(pattern, flags?) -> Result<regex, Error>.
-// Validates pattern by attempting to compile it. Returns Err(RegexError message) on malformed input.
-Value ScriptRuntime::builtin_regex_new(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc < 1 || !argvals[0].is_string()) {
-        return runtime_fatal("TypeError: 'Regex.new' expects a pattern string", call);
-    }
-    std::string pattern = argvals[0].get_string();
-    std::string flags;
-    if (argc >= 2 && argvals[1].is_string()) {
-        flags = argvals[1].get_string();
-    }
-    // check up front so that we can easily return a RegexError
-    srell::u8cregex re(pattern, srell_flags_from_string(flags));
-    if (re.ecode() != 0) {
-        return make_error_result("ParseError", "RegexError: invalid pattern (srell error " + std::to_string(static_cast<int>(re.ecode())) + ")");
-    }
-    return make_ok(Value::make_regex(std::move(pattern), std::move(flags)));
-}
-
-// Regex.test(string) -> bool
-Value ScriptRuntime::builtin_regex_test(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc < 2) {
-        return runtime_fatal("TypeError: 'test' requires a string argument", call);
-    }
-    if (!argvals[0].is_regex()) {
-        return runtime_fatal("TypeError: 'test' called on non-regex", call);
-    }
-    if (!argvals[1].is_string()) {
-        return Value::make_bool(false);
-    }
-    const RegexObj *re_obj = argvals[0].get_regex();
-    const std::string &subject = argvals[1].get_string();
-    // srell is built with SRELL_NO_THROW
-    srell::u8cregex re(re_obj->pattern, srell_flags_from_string(re_obj->flags));
-    srell::u8csmatch m;
-    return Value::make_bool(srell::regex_search(subject, m, re));
-}
-
-// Regex.exec(string) -> object {match, index, groups:[...]} or null
-Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc < 2) {
-        return runtime_fatal("TypeError: 'exec' requires a string argument", call);
-    }
-    if (!argvals[0].is_regex()) {
-        return runtime_fatal("TypeError: 'exec' called on non-regex", call);
-    }
-    if (!argvals[1].is_string()) {
-        return Value::none(); // null
-    }
-    const RegexObj *re_obj = argvals[0].get_regex();
-    const std::string &subject = argvals[1].get_string();
     // srell is built with SRELL_NO_THROW
     srell::u8cregex re(re_obj->pattern, srell_flags_from_string(re_obj->flags));
     srell::u8csmatch match;
@@ -241,6 +209,5 @@ Value ScriptRuntime::builtin_regex_exec(Value *argvals, size_t argc, const nari:
     }
     res_oobj->set_field("groups", groups);
     return result;
+#endif
 }
-
-#endif // __EMSCRIPTEN__

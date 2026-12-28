@@ -30,10 +30,6 @@ struct CompileJob {
 // Enqueue; starts the worker on first use so a run that never tiers up pays nothing.
 void enqueue_compile_job(std::unique_ptr<CompileJob> job);
 
-// False when asm dumping or JIT validation is on (the worker would dangle
-// stack-local loggers and hide nondeterminism).
-bool async_jit_enabled();
-
 // Serializes JitRuntime allocations and symbol registration with worker jobs.
 std::mutex &jit_runtime_mutex();
 

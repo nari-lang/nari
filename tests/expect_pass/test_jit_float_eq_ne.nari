@@ -14,7 +14,6 @@
 // codegen bug on the NaN path would deopt rather than corrupt output. This test
 // therefore verifies (a) the loop trace-compiles without crashing, (b) finite
 // float ==/!= are correct under JIT, and (c) NaN semantics match the interpreter.
-// Run it with NARI_DISABLE_TRACE_JIT=1 to confirm interpreter-equivalence.
 
 import { assert } from "../lib/assert.nari";
 

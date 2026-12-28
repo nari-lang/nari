@@ -108,14 +108,6 @@ class RuntimeTypeParser {
         return false;
     }
 
-    bool at_equals_arrow() {
-        size_t p = pos_;
-        while (p < s_.size() && (s_[p] == ' ' || s_[p] == '\t')) {
-            ++p;
-        }
-        return p + 1 < s_.size() && s_[p] == '=' && s_[p + 1] == '>';
-    }
-
     static bool is_ident_start(unsigned char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80;
     }
@@ -217,6 +209,22 @@ class RuntimeTypeParser {
         return base;
     }
 
+    void parse_type_list(std::vector<RuntimeType> &out, char close_ch) {
+        if (consume(close_ch)) {
+            return;
+        }
+        for (;;) {
+            out.push_back(parse_union());
+            if (consume(close_ch)) {
+                break;
+            }
+            if (!consume(',')) {
+                consume(close_ch);
+                break;
+            }
+        }
+    }
+
     RuntimeType parse_primary() {
         skip_ws();
         RuntimeType t;
@@ -272,18 +280,7 @@ class RuntimeTypeParser {
         if (c == '[') {
             ++pos_;
             t.kind = RuntimeType::Kind::Tuple;
-            if (!consume(']')) {
-                for (;;) {
-                    t.args.push_back(parse_union());
-                    if (consume(']')) {
-                        break;
-                    }
-                    if (!consume(',')) {
-                        consume(']');
-                        break;
-                    }
-                }
-            }
+            parse_type_list(t.args, ']');
             return t;
         }
         if (c == '{') {
@@ -323,18 +320,7 @@ class RuntimeTypeParser {
         skip_ws();
         if (pos_ < s_.size() && s_[pos_] == '<') {
             ++pos_;
-            if (!consume('>')) {
-                for (;;) {
-                    t.args.push_back(parse_union());
-                    if (consume('>')) {
-                        break;
-                    }
-                    if (!consume(',')) {
-                        consume('>');
-                        break;
-                    }
-                }
-            }
+            parse_type_list(t.args, '>');
         }
         return t;
     }
@@ -353,6 +339,26 @@ static const Value *runtime_member_value(const Value &val, const std::string &na
 }
 
 static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t);
+
+static bool all_elements_match(const ScriptRuntime *runtime, const Array &arr, const RuntimeType &elem_type) {
+    for (size_t i = 0; i < arr.size(); ++i) {
+        if (!runtime_type_matches(runtime, arr[i], elem_type)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void collect_object_values(const ObjectObj *obj, std::vector<Value> &values) {
+    if (!obj) {
+        return;
+    }
+    for (const auto &key : obj->get_keys()) {
+        if (const Value *fv = obj->get_field(key)) {
+            values.push_back(*fv);
+        }
+    }
+}
 
 static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t) {
     const std::string &name = t.name;
@@ -387,15 +393,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
         if (!val.is_array()) {
             return false;
         }
-        if (t.args.size() == 1) {
-            const Array &arr = val.get_array();
-            for (size_t i = 0; i < arr.size(); ++i) {
-                if (!runtime_type_matches(runtime, arr[i], t.args[0])) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return t.args.size() != 1 || all_elements_match(runtime, val.get_array(), t.args[0]);
     }
     if (name == "object" || name == "Object") {
         return val.is_object() || val.is_class_instance();
@@ -407,14 +405,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
         if (t.args.size() >= 2) {
             std::vector<Value> values;
             if (val.is_object()) {
-                const ObjectObj *obj = val.get_obj_ptr();
-                if (obj) {
-                    for (const auto &key : obj->get_keys()) {
-                        if (const Value *fv = obj->get_field(key)) {
-                            values.push_back(*fv);
-                        }
-                    }
-                }
+                collect_object_values(val.get_obj_ptr(), values);
             } else {
                 // std/collections Map instances keep their entries in a
                 // backing-object `store` field; other instances expose their
@@ -422,18 +413,9 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
                 ClassInstancePtr inst = val.get_class_instance();
                 const Value *store = inst ? inst->get_field("store") : nullptr;
                 if (store && store->is_object()) {
-                    const ObjectObj *obj = store->get_obj_ptr();
-                    if (obj) {
-                        for (const auto &key : obj->get_keys()) {
-                            if (const Value *fv = obj->get_field(key)) {
-                                values.push_back(*fv);
-                            }
-                        }
-                    }
+                    collect_object_values(store->get_obj_ptr(), values);
                 } else if (inst) {
-                    for (const auto &fv : inst->field_values) {
-                        values.push_back(fv);
-                    }
+                    values.insert(values.end(), inst->field_values.begin(), inst->field_values.end());
                 }
             }
             for (const auto &v : values) {
@@ -522,14 +504,7 @@ static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val,
             if (t.fixed_count > 0 && arr.size() != t.fixed_count) {
                 return false;
             }
-            if (!t.args.empty()) {
-                for (size_t i = 0; i < arr.size(); ++i) {
-                    if (!runtime_type_matches(runtime, arr[i], t.args[0])) {
-                        return false;
-                    }
-                }
-            }
-            return true;
+            return t.args.empty() || all_elements_match(runtime, arr, t.args[0]);
         }
         case RuntimeType::Kind::Union: {
             for (const auto &member : t.args) {
@@ -578,9 +553,476 @@ static bool runtime_type_matches(const ScriptRuntime *runtime, const Value &val,
     return true;
 }
 
-;
+std::string value_type_name(const Value &val, bool use_class_name = false) {
+    if (val.is_none()) {
+        return "null";
+    }
+    if (val.is_int()) {
+        return "int";
+    }
+    if (val.is_float()) {
+        return "float";
+    }
+    if (val.is_string()) {
+        return "string";
+    }
+    if (val.is_bool()) {
+        return "bool";
+    }
+    if (val.is_array()) {
+        return "array";
+    }
+    if (val.is_object()) {
+        return "object";
+    }
+    if (val.is_function() || val.is_delegate()) {
+        return "function";
+    }
+    if (val.is_regex()) {
+        return "regex";
+    }
+    if (val.is_handle()) {
+        return "handle";
+    }
+    if (val.is_bytes()) {
+        return "bytes";
+    }
+    if (use_class_name && val.is_class_instance()) {
+        return val.get_class_instance()->class_name;
+    }
+    return use_class_name ? "unknown" : "other";
+}
+
+void append_string_value(Value &slot, const Value &rhs) {
+    if (slot.is_mutable_heap_string()) {
+        static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
+        std::string &dst = slot.get_string();
+        if (rhs.is_sso()) {
+            uint8_t len = rhs.sso_len();
+            if (len == 1) {
+                dst += rhs.sso_char(0);
+            } else if (len > 0) {
+                char buf[5];
+                for (uint8_t i = 0; i < len; i++) {
+                    buf[i] = rhs.sso_char(i);
+                }
+                dst.append(buf, len);
+            }
+            return;
+        }
+        if (rhs.is_string()) {
+            dst += rhs.get_string();
+            return;
+        }
+    }
+    slot = Value::make_string(slot.to_string() + rhs.to_string());
+}
+
+Value normalize_iterable_to_array(const Value &iterable, bool &has_error) {
+    if (iterable.is_bytes()) {
+        std::vector<Value> elements;
+        const auto &data = iterable.get_bytes();
+        elements.reserve(data.size());
+        for (uint8_t byte : data) {
+            elements.push_back(Value::make_int(static_cast<int64_t>(byte)));
+        }
+        return Value::make_array(std::move(elements));
+    }
+    if (iterable.is_array()) {
+        return iterable;
+    }
+    if (iterable.is_object()) {
+        const ObjectObj *oobj = iterable.get_obj_ptr();
+        std::vector<Value> keys;
+        for (const auto &name : oobj->get_keys()) {
+            keys.push_back(Value::make_string(name));
+        }
+        return Value::make_array(std::move(keys));
+    }
+    fprintf(stderr, "bytecode: for-each requires an array or object\n");
+    has_error = true;
+    return Value::make_array();
+}
+
+static inline void coerce_float_index(Value &index) {
+    if (index.is_float()) {
+        double f = index.get_float();
+        if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f) && f >= static_cast<double>(Value::INT48_MIN) &&
+            f <= static_cast<double>(Value::INT48_MAX)) {
+            index = Value::make_int(static_cast<int64_t>(f));
+        }
+    }
+}
+
+static void exec_pow(Value &a, const Value &b) {
+    if (a.is_int() && b.is_int() && b.get_int() >= 0) {
+        int64_t result = 1;
+        int64_t base = a.get_int();
+        int64_t exp = b.get_int();
+        bool overflowed = false;
+        while (exp > 0) {
+            if ((exp & 1) && mul_overflow_i64(result, base, &result)) {
+                overflowed = true;
+                break;
+            }
+            exp >>= 1;
+            if (exp > 0 && mul_overflow_i64(base, base, &base)) {
+                overflowed = true;
+                break;
+            }
+        }
+        if (overflowed) {
+            a.set_float(std::pow(a.as_number(), b.as_number()));
+        } else {
+            a.set_int_checked(result);
+        }
+    } else {
+        a.set_float(std::pow(a.as_number(), b.as_number()));
+    }
+}
+
+static void exec_self_tail_call(VM &vm, uint8_t argc) {
+    CallFrame &frame = vm.current_frame();
+    FunctionMeta *func = frame.function;
+    size_t slot_base = frame.slot_base;
+    size_t locals_needed = func->var_names.size();
+    size_t param_count = func->param_count;
+
+    // Close any open upvalues for this frame before overwriting slots.
+    frame.close_upvalues_from(0);
+
+    size_t args_start = vm.stack.size() - argc;
+    Value arg_buf[16];
+    std::vector<Value> vec_buf;
+    Value *new_args;
+    if (argc <= 16) {
+        for (int i = 0; i < argc; i++) {
+            arg_buf[i] = std::move(vm.stack[args_start + i]);
+        }
+        new_args = arg_buf;
+    } else {
+        vec_buf.assign(std::make_move_iterator(vm.stack.begin() + args_start), std::make_move_iterator(vm.stack.end()));
+        new_args = vec_buf.data();
+    }
+
+    vm.stack.resize(slot_base + locals_needed);
+    for (int i = 0; i < argc && static_cast<size_t>(i) < param_count; i++) {
+        vm.stack[slot_base + i] = std::move(new_args[i]);
+    }
+    for (size_t i = std::min(static_cast<size_t>(argc), param_count); i < locals_needed; i++) {
+        vm.stack[slot_base + i] = Value::none();
+    }
+    frame.ip = func->code.data();
+}
+
+static void exec_array_spread(VM &vm, bool &has_error) {
+    Value iterable = vm.pop();
+    Value &arr_ref = vm.stack[vm.stack.size() - 1];
+    if (!arr_ref.is_array()) {
+        fprintf(stderr, "OP_ARRAY_SPREAD: expected array\n");
+        has_error = true;
+        return;
+    }
+    auto &target = arr_ref.get_array();
+    if (iterable.is_bytes()) {
+        for (uint8_t byte : iterable.get_bytes()) {
+            target.push_back(Value::make_int(static_cast<int64_t>(byte)));
+        }
+    } else if (iterable.is_array()) {
+        auto &src = iterable.get_array();
+        target.insert(target.end(), src.begin(), src.end());
+    } else {
+        fprintf(stderr, "Spread operator requires an iterable (array)\n");
+        has_error = true;
+    }
+}
+
+static void exec_object_spread(VM &vm, bool &has_error) {
+    Value source = vm.pop();
+    Value &target_ref = vm.stack[vm.stack.size() - 1];
+    if (!target_ref.is_object() || !source.is_object()) {
+        fprintf(stderr, "OP_OBJECT_SPREAD: expected objects\n");
+        has_error = true;
+        return;
+    }
+    ObjectObj *src = source.get_obj_ptr();
+    ObjectObj *tgt = target_ref.get_obj_ptr();
+    for (const auto &name : src->get_keys()) {
+        if (const Value *val = src->get_field(name)) {
+            tgt->set_field(name, *val);
+        }
+    }
+}
+
+static Value build_kv_pairs(const Value &iterable, bool &has_error) {
+    std::vector<Value> pairs;
+    auto push_pair = [&](Value k, Value v) {
+        std::vector<Value> pair;
+        pair.reserve(2);
+        pair.push_back(std::move(k));
+        pair.push_back(std::move(v));
+        pairs.push_back(Value::make_array(std::move(pair)));
+    };
+    if (iterable.is_bytes()) {
+        const auto &data = iterable.get_bytes();
+        pairs.reserve(data.size());
+        for (size_t i = 0; i < data.size(); i++) {
+            push_pair(Value::make_int(static_cast<int64_t>(i)), Value::make_int(static_cast<int64_t>(data[i])));
+        }
+    } else if (iterable.is_array()) {
+        const auto &arr = iterable.get_array();
+        pairs.reserve(arr.size());
+        for (size_t i = 0; i < arr.size(); i++) {
+            push_pair(Value::make_int(static_cast<int64_t>(i)), arr[i]);
+        }
+    } else if (iterable.is_object()) {
+        const ObjectObj *obj = iterable.get_obj_ptr();
+        for (const auto &name : obj->get_keys()) {
+            if (const Value *val = obj->get_field(name)) {
+                push_pair(Value::make_string(name), *val);
+            }
+        }
+    } else {
+        fprintf(stderr, "bytecode: for-each (key, value) requires an array or object\n");
+        has_error = true;
+    }
+    return Value::make_array(std::move(pairs));
+}
+
+static const char *set_bytes_index(ByteArray &data, const Value &index, const Value &val) {
+    if (!index.is_int()) {
+        return "TypeError: bytes index must be an integer";
+    }
+    if (!val.is_int() || val.get_int() < 0 || val.get_int() > 255) {
+        return "TypeError: byte value must be an integer in 0..255";
+    }
+    int64_t idx = index.get_int();
+    if (idx < 0) {
+        idx += static_cast<int64_t>(data.size());
+    }
+    if (idx < 0 || idx >= static_cast<int64_t>(data.size())) {
+        return "IndexError: bytes assignment index out of bounds (use push to grow)";
+    }
+    data[static_cast<size_t>(idx)] = static_cast<uint8_t>(val.get_int());
+    return nullptr;
+}
+
+static Value format_type_error(const FunctionMeta *fn, const Chunk *chunk, size_t instr_pc, uint8_t ctx_byte, const std::string &expected, const Value &val) {
+    std::string actual = value_type_name(val, true);
+    const char *ctx_str = ctx_byte == 0 ? "parameter" : ctx_byte == 1 ? "return value" : "variable";
+    int src_line = fn ? fn->resolve_line(instr_pc) : 0;
+    const std::string fn_name = fn ? fn->display_name() : "";
+    const std::string src_file = fn ? fn->source_file_for_pc(chunk->strings, instr_pc) : "";
+    std::string loc;
+    if (!src_file.empty()) {
+        loc = " at '" + (fn_name.empty() ? std::string("<anonymous>") : fn_name) + "' (" + src_file;
+        if (src_line > 0) {
+            loc += ":" + std::to_string(src_line);
+        }
+        loc += ")";
+    } else if (!fn_name.empty()) {
+        loc = " at '" + fn_name + "'";
+    }
+    return Value::make_string(std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc);
+}
+
+enum class HandleMemberResult {
+    Ok,
+    Shutdown,
+    Throw,
+    Fatal
+};
+
+template <typename PumpFn>
+static HandleMemberResult eval_handle_member(ScriptRuntime *runtime, Value &obj, const std::string &name, Value &out_val, PumpFn &&pump_io) {
+    const auto &handle = obj.get_handle();
+    if (!handle) {
+        out_val = Value::none();
+        return HandleMemberResult::Ok;
+    }
+    if (name == "await") {
+        // obj has been popped from the VM stack; keep it rooted across I/O/GC.
+        {
+            ScriptRuntime::GcTempRoot root(*runtime);
+            root.add(&obj);
+            while (handle->state == HandleData::Running && !Runtime::g_shutdown_requested.load()) {
+                pump_io();
+                if (handle->state == HandleData::Running) {
+                    NARI_SLEEP_MILLIS(1);
+                }
+            }
+        }
+        if (Runtime::g_shutdown_requested.load()) {
+            return HandleMemberResult::Shutdown;
+        }
+        if (handle->state == HandleData::Failed) {
+            out_val = handle->error;
+            return HandleMemberResult::Throw;
+        }
+        out_val = handle->result;
+        return HandleMemberResult::Ok;
+    }
+    if (name == "ready") {
+        {
+            ScriptRuntime::GcTempRoot root(*runtime);
+            root.add(&obj);
+            pump_io();
+        }
+        out_val = Value::make_bool(handle->state != HandleData::Running);
+        return HandleMemberResult::Ok;
+    }
+    if (name == "failed") {
+        out_val = Value::make_bool(handle->state == HandleData::Failed);
+        return HandleMemberResult::Ok;
+    }
+    if (name == "error") {
+        out_val = handle->error;
+        return HandleMemberResult::Ok;
+    }
+    if (name == "status_code") {
+        const Value *sc = handle->result.is_object() ? handle->result.get_obj_ptr()->get_field("status_code") : nullptr;
+        out_val = sc ? *sc : Value::none();
+        return HandleMemberResult::Ok;
+    }
+    if (name == "duration") {
+        auto end = (handle->state == HandleData::Running) ? std::chrono::steady_clock::now() : handle->end_time;
+        out_val = Value::make_int(std::chrono::duration_cast<std::chrono::milliseconds>(end - handle->start_time).count());
+        return HandleMemberResult::Ok;
+    }
+    if (starts_with(name, "__")) {
+        out_val = Value::none();
+        return HandleMemberResult::Ok;
+    }
+    return HandleMemberResult::Fatal;
+}
+
+static const char *method_receiver_type_name(const Value &ov) {
+    if (ov.is_string()) return "string";
+    if (ov.is_bytes()) return "bytes";
+    if (ov.is_array()) return "array";
+    if (ov.is_object()) return "object";
+    if (ov.is_int() || ov.is_float()) return "number";
+    if (ov.is_bool()) return "boolean";
+    if (ov.is_none()) return "null";
+    if (ov.is_regex()) return "regex";
+    return "value";
+}
 
 } // namespace
+
+bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread) {
+    const Value &func_ref = stack[args_base - 1];
+    if (!func_ref.is_function()) {
+        if (func_ref.is_string()) {
+            std::string class_name = func_ref.get_string();
+            if (Parser::get_registered_class(class_name)) {
+                std::vector<Value> args(stack.begin() + args_base, stack.begin() + args_base + argc);
+                stack.resize(args_base - 1);
+                VM::push(instantiate_class(class_name, std::move(args)));
+                return true;
+            }
+        }
+        if (func_ref.is_delegate()) {
+            Value del = stack[args_base - 1];
+            Value result = runtime->delegate_call(del, stack.data() + args_base, argc);
+            stack.resize(args_base - 1);
+            VM::push(std::move(result));
+            return true;
+        }
+        if (is_spread) {
+            runtime_panic(Value::make_string("called a non-function value with spread arguments: '" + chunk->strings[callee_label_idx] + "'"));
+        } else {
+            runtime_panic(Value::make_string(
+                "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + value_type_name(func_ref) + ", value " +
+                func_ref.to_string() + ")"
+            ));
+        }
+        return false;
+    }
+
+    const auto &fn = func_ref.get_function();
+    if (frames.size() >= MAX_CALL_DEPTH) {
+        Value err = Value::make_string(is_spread ? "Stack Overflow: maximum call-depth exceeded!" : "Stack Overflow: maximum call depth exceeded!");
+        return dispatch_throw(err);
+    }
+
+    if (fn.jit_func_idx >= 0) {
+        call_user_function_stack(static_cast<uint32_t>(fn.jit_func_idx), args_base, argc, fn.captures);
+        return true;
+    }
+
+    auto fit = func_indices.find(fn.name);
+    if (fit != func_indices.end()) {
+        fn.jit_func_idx = static_cast<int32_t>(fit->second);
+        call_user_function_stack(fit->second, args_base, argc, fn.captures);
+        return true;
+    }
+
+    Value arg_buf[16];
+    std::vector<Value> arg_vec;
+    Value *args_ptr;
+    if (argc <= 16) {
+        for (size_t i = 0; i < argc; i++) {
+            arg_buf[i] = std::move(stack[args_base + i]);
+        }
+        args_ptr = arg_buf;
+    } else {
+        arg_vec.assign(std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc));
+        args_ptr = arg_vec.data();
+    }
+    Value func_copy = std::move(stack[args_base - 1]);
+    stack.resize(args_base - 1);
+    const auto &fn2 = func_copy.get_function();
+    if (fn2.variant_id) {
+        VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
+        return true;
+    }
+
+    ScriptRuntime::BuiltinFn builtin_fn = fn2.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id] : nullptr;
+    auto bit = builtin_fn ? builtins.end() : builtins.find(fn2.name);
+    if (builtin_fn || bit != builtins.end()) {
+        Value result = builtin_fn ? call_builtin_member(builtin_fn, args_ptr, argc) : call_builtin(fn2.name, args_ptr, argc);
+        return push_builtin_result(std::move(result));
+    }
+    fprintf(stderr, "bytecode: unknown function '%s'\n", fn2.name.c_str());
+    VM::push(Value::none());
+    return true;
+}
+
+bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, const Value *receiver, const std::string *fatal_method_name) {
+    const FunctionData &fd = func.get_function();
+    const std::string &fname = fd.name;
+    ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
+    auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
+    if (builtin_fn || bit != builtins.end()) {
+        Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fname, args.data(), args.size());
+        return push_builtin_result(std::move(result));
+    }
+    auto fit = func_indices.find(fname);
+    if (fit != func_indices.end()) {
+        call_user_function(fit->second, args, nullptr, fd.captures, receiver);
+        return true;
+    }
+    if (fatal_method_name) {
+        bytecode_runtime_fatal("Method '" + *fatal_method_name + "' is not callable or is otherwise unknown!", "");
+        has_error = true;
+        return false;
+    }
+    VM::push(Value::none());
+    return true;
+}
+
+void VM::drain_frames() {
+    while (!frames.empty()) {
+        if (!execute_instruction()) {
+            break;
+        }
+        size_t code_offset = ip() - current_function()->code.data();
+        if (code_offset >= current_function()->code.size()) {
+            break;
+        }
+    }
+}
 
 bool VM::execute_instruction() {
     {
@@ -820,34 +1262,7 @@ bool VM::execute_instruction() {
             case OpCode::OP_POW: {
                 Value &b = peek(0);
                 Value &a = peek(1);
-                if (a.is_int() && b.is_int() && b.get_int() >= 0) {
-                    int64_t result = 1;
-                    int64_t base = a.get_int();
-                    int64_t exp = b.get_int();
-                    bool overflowed = false;
-                    while (exp > 0) {
-                        if (exp & 1) {
-                            if (mul_overflow_i64(result, base, &result)) {
-                                overflowed = true;
-                                break;
-                            }
-                        }
-                        exp >>= 1;
-                        if (exp > 0) {
-                            if (mul_overflow_i64(base, base, &base)) {
-                                overflowed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (overflowed) {
-                        a.set_float(std::pow(a.as_number(), b.as_number()));
-                    } else {
-                        a.set_int_checked(result);
-                    }
-                } else {
-                    a.set_float(std::pow(a.as_number(), b.as_number()));
-                }
+                exec_pow(a, b);
                 stack.pop_back();
                 break;
             }
@@ -877,45 +1292,20 @@ bool VM::execute_instruction() {
             // Legacy bytecode: in-place string append to a local variable.
             case OpCode::OP_STR_APPEND_VAR: {
                 uint16_t idx = read_short();
-                Value rhs = pop(); // pop the right-hand side off the stack
+                Value rhs = pop();
                 auto &frame = current_frame();
                 Value *slot_ptr = &stack[frame.slot_base + idx];
                 Value *cell = frame.find_open_upvalue(idx);
                 if (cell) {
                     slot_ptr = cell;
                 }
-                Value &slot = *slot_ptr;
-                if (slot.is_mutable_heap_string()) {
-                    static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
-                    std::string &dst = slot.get_string();
-                    if (rhs.is_sso()) {
-                        uint8_t len = rhs.sso_len();
-                        if (len == 1) {
-                            dst += rhs.sso_char(0);
-                        } else if (len > 0) {
-                            char buf[5];
-                            for (uint8_t i = 0; i < len; i++) {
-                                buf[i] = rhs.sso_char(i);
-                            }
-                            dst.append(buf, len);
-                        }
-                    } else if (rhs.is_string()) {
-                        dst += ((const Value &)rhs).get_string();
-                    } else {
-                        slot = Value::make_string(slot.to_string() + rhs.to_string());
-                    }
-                } else {
-                    slot = Value::make_string(slot.to_string() + rhs.to_string());
-                }
+                append_string_value(*slot_ptr, rhs);
                 if (cell) {
                     stack[frame.slot_base + idx] = *cell;
                 }
-                // keep slot value on top of stack, copy first since push_back may reallocate the stack vector and
-                // invalidate `slot`
-                {
-                    Value to_push = slot;
-                    VM::push(std::move(to_push));
-                }
+                // copy first since push_back may reallocate the stack vector and invalidate `slot_ptr`
+                Value to_push = *slot_ptr;
+                VM::push(std::move(to_push));
                 break;
             }
 
@@ -927,28 +1317,7 @@ bool VM::execute_instruction() {
                 // Pop rhs before taking a reference into globals to avoid aliasing
                 // if the same variable is also the right-hand side.
                 Value &slot = globals[name];
-                if (slot.is_mutable_heap_string()) {
-                    static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
-                    std::string &dst = slot.get_string();
-                    if (rhs.is_sso()) {
-                        uint8_t len = rhs.sso_len();
-                        if (len == 1) {
-                            dst += rhs.sso_char(0);
-                        } else if (len > 0) {
-                            char buf[5];
-                            for (uint8_t i = 0; i < len; i++) {
-                                buf[i] = rhs.sso_char(i);
-                            }
-                            dst.append(buf, len);
-                        }
-                    } else if (rhs.is_string()) {
-                        dst += ((const Value &)rhs).get_string();
-                    } else {
-                        slot = Value::make_string(slot.to_string() + rhs.to_string());
-                    }
-                } else {
-                    slot = Value::make_string(slot.to_string() + rhs.to_string());
-                }
+                append_string_value(slot, rhs);
                 VM::push(slot);
                 if (name_idx < global_cache.size()) {
                     global_cache[name_idx] = slot;
@@ -957,57 +1326,28 @@ bool VM::execute_instruction() {
                 break;
             }
 
-            case OpCode::OP_BIT_AND: {
-                int64_t val = value_as_int_safe(peek(0));
-                stack.pop_back();
-                Value &a = peek(0);
-                int64_t av = value_as_int_safe(a);
-                a.set_int(av & val);
-                break;
-            }
-
-            case OpCode::OP_BIT_OR: {
-                int64_t val = value_as_int_safe(peek(0));
-                stack.pop_back();
-                Value &a = peek(0);
-                int64_t av = value_as_int_safe(a);
-                a.set_int(av | val);
-                break;
-            }
-
-            case OpCode::OP_BIT_XOR: {
-                int64_t val = value_as_int_safe(peek(0));
-                stack.pop_back();
-                Value &a = peek(0);
-                int64_t av = value_as_int_safe(a);
-                a.set_int(av ^ val);
-                break;
-            }
+#define NARI_BIN_BIT(opcode, expr)                                                                                                                             \
+    case opcode: {                                                                                                                                             \
+        int64_t val = value_as_int_safe(peek(0));                                                                                                              \
+        stack.pop_back();                                                                                                                                      \
+        Value &a = peek(0);                                                                                                                                    \
+        int64_t av = value_as_int_safe(a);                                                                                                                     \
+        a.set_int(expr);                                                                                                                                       \
+        break;                                                                                                                                                 \
+    }
+            NARI_BIN_BIT(OpCode::OP_BIT_AND, av & val)
+            NARI_BIN_BIT(OpCode::OP_BIT_OR, av | val)
+            NARI_BIN_BIT(OpCode::OP_BIT_XOR, av ^ val)
+            // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
+            // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
+            NARI_BIN_BIT(OpCode::OP_LSHIFT, static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)))
+            NARI_BIN_BIT(OpCode::OP_RSHIFT, av >> (val & 63))
+#undef NARI_BIN_BIT
 
             case OpCode::OP_BIT_NOT: {
                 Value &a = peek(0);
                 int64_t av = value_as_int_safe(a);
                 a.set_int(~av);
-                break;
-            }
-
-            case OpCode::OP_LSHIFT: {
-                int64_t val = value_as_int_safe(peek(0));
-                stack.pop_back();
-                Value &a = peek(0);
-                int64_t av = value_as_int_safe(a);
-                // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
-                // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
-                a.set_int(static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)));
-                break;
-            }
-
-            case OpCode::OP_RSHIFT: {
-                int64_t val = value_as_int_safe(peek(0));
-                stack.pop_back();
-                Value &a = peek(0);
-                int64_t av = value_as_int_safe(a);
-                a.set_int(av >> (val & 63));
                 break;
             }
 
@@ -1017,23 +1357,22 @@ bool VM::execute_instruction() {
                 break;
             }
 
-            case OpCode::OP_EQ: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = Value::values_equal(a, b);
-                stack.pop_back();
-                a.set_bool(r);
-                break;
-            }
-
-            case OpCode::OP_NE: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = !Value::values_equal(a, b);
-                stack.pop_back();
-                a.set_bool(r);
-                break;
-            }
+#define NARI_BIN_CMP(opcode, expr)                                                                                                                             \
+    case opcode: {                                                                                                                                             \
+        Value &b = peek(0);                                                                                                                                    \
+        Value &a = peek(1);                                                                                                                                    \
+        bool r = (expr);                                                                                                                                       \
+        stack.pop_back();                                                                                                                                      \
+        a.set_bool(r);                                                                                                                                         \
+        break;                                                                                                                                                 \
+    }
+            NARI_BIN_CMP(OpCode::OP_EQ, Value::values_equal(a, b))
+            NARI_BIN_CMP(OpCode::OP_NE, !Value::values_equal(a, b))
+            NARI_BIN_CMP(OpCode::OP_LT, Value::values_lt(a, b))
+            NARI_BIN_CMP(OpCode::OP_LE, Value::values_le(a, b))
+            NARI_BIN_CMP(OpCode::OP_GT, Value::values_gt(a, b))
+            NARI_BIN_CMP(OpCode::OP_GE, Value::values_ge(a, b))
+#undef NARI_BIN_CMP
 
             case OpCode::OP_STRICT_EQ:
             case OpCode::OP_STRICT_NE: {
@@ -1042,42 +1381,6 @@ bool VM::execute_instruction() {
                 bool r = Value::values_strict_equal(a, b);
                 stack.pop_back();
                 a.set_bool(op == OpCode::OP_STRICT_EQ ? r : !r);
-                break;
-            }
-
-            case OpCode::OP_LT: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = Value::values_lt(a, b);
-                stack.pop_back();
-                a.set_bool(r);
-                break;
-            }
-
-            case OpCode::OP_LE: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = Value::values_le(a, b);
-                stack.pop_back();
-                a.set_bool(r);
-                break;
-            }
-
-            case OpCode::OP_GT: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = Value::values_gt(a, b);
-                stack.pop_back();
-                a.set_bool(r);
-                break;
-            }
-
-            case OpCode::OP_GE: {
-                Value &b = peek(0);
-                Value &a = peek(1);
-                bool r = Value::values_ge(a, b);
-                stack.pop_back();
-                a.set_bool(r);
                 break;
             }
 
@@ -1130,154 +1433,23 @@ bool VM::execute_instruction() {
                 size_t args_base = stack.size() - argc;
                 const Value &func_ref = stack[args_base - 1];
 
-                if (!func_ref.is_function()) {
-                    // check if callee is a class name string -> instantiate
-                    if (func_ref.is_string()) {
-                        std::string class_name = func_ref.get_string(); // copy, SSO buffer is shared
-                        if (Parser::get_registered_class(class_name)) {
-                            std::vector<Value> args(stack.begin() + args_base, stack.begin() + args_base + argc);
-                            stack.resize(args_base - 1);
-                            VM::push(instantiate_class(class_name, std::move(args)));
-                            break;
-                        }
-                    }
-                    // Delegate call trap: d(args) -> handler.call(target, [args]),
-                    // after the is_function() fast path so ordinary calls are untouched.
-                    if (func_ref.is_delegate()) {
-                        Value del = stack[args_base - 1];
-                        Value result = runtime->delegate_call(del, stack.data() + args_base, argc);
-                        stack.resize(args_base - 1);
-                        VM::push(std::move(result));
+                // Hot fast path: known bytecode function with cached index.
+                if (NARI_LIKELY(func_ref.is_function())) {
+                    const auto &fn = func_ref.get_function();
+                    if (NARI_LIKELY(fn.jit_func_idx >= 0 && frames.size() < MAX_CALL_DEPTH)) {
+                        call_user_function_stack(fn.jit_func_idx, args_base, argc, fn.captures);
                         break;
                     }
-                    const char *actual_type = func_ref.is_none()     ? "null"
-                                              : func_ref.is_string() ? "string"
-                                              : func_ref.is_int()    ? "int"
-                                              : func_ref.is_float()  ? "float"
-                                              : func_ref.is_bool()   ? "bool"
-                                              : func_ref.is_array()  ? "array"
-                                              : func_ref.is_object() ? "object"
-                                                                     : "other";
-                    runtime_panic(Value::make_string(
-                        "called a non-function value: '" + chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + func_ref.to_string() + ")"
-                    ));
+                }
+                if (!dispatch_call_slow(args_base, argc, callee_label_idx, false)) {
                     return false;
                 }
-
-                const auto &fn = func_ref.get_function();
-
-                if (frames.size() >= MAX_CALL_DEPTH) {
-                    Value err = Value::make_string("Stack Overflow: maximum call depth exceeded!");
-                    if (!dispatch_throw(err)) {
-                        return false;
-                    }
-                    break;
-                }
-
-                // fast path: cached function index avoids hash lookup on repeated calls.
-                if (fn.jit_func_idx >= 0) {
-                    call_user_function_stack(fn.jit_func_idx, args_base, argc, fn.captures);
-                    break;
-                }
-
-                const std::string &fname = fn.name;
-
-                // medium path: user-defined bytecode function (first call, populate cache).
-                auto fit = func_indices.find(fname);
-                if (fit != func_indices.end()) {
-                    // cache the index for future fast-path hits (mutable cache field).
-                    fn.jit_func_idx = static_cast<int32_t>(fit->second);
-                    call_user_function_stack(fit->second, args_base, argc, fn.captures);
-                    break;
-                }
-
-                // slower paths: builtins and AST-compiled functions.
-                // move args out of the stack into a small local buffer, then trim.
-                Value arg_buf[16];
-                std::vector<Value> arg_vec;
-                Value *args_ptr;
-                if (argc <= 16) {
-                    for (int i = 0; i < argc; i++) {
-                        arg_buf[i] = std::move(stack[args_base + i]);
-                    }
-                    args_ptr = arg_buf;
-                } else {
-                    arg_vec.assign(std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc));
-                    args_ptr = arg_vec.data();
-                }
-                // copy func out before trimming (func_ref is a reference into stack[args_base-1]).
-                Value func_copy = std::move(stack[args_base - 1]);
-                stack.resize(args_base - 1);
-                const auto &fn2 = func_copy.get_function();
-                if (fn2.variant_id) {
-                    VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
-                    break;
-                }
-
-                ScriptRuntime::BuiltinFn builtin_fn = nullptr;
-                if (fn2.jit_builtin_id) {
-                    builtin_fn = ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id];
-                }
-                auto bit = builtin_fn ? builtins.end() : builtins.find(fn2.name);
-                if (builtin_fn || bit != builtins.end()) {
-                    Value result = builtin_fn ? call_builtin_member(builtin_fn, args_ptr, argc) : call_builtin(fn2.name, args_ptr, argc);
-                    if (!push_builtin_result(std::move(result))) {
-                        return false;
-                    }
-                } else {
-                    fprintf(stderr, "bytecode: unknown function '%s'\n", fn2.name.c_str());
-                    VM::push(Value::none());
-                }
                 break;
             }
 
-            case OpCode::OP_SELF_TAIL_CALL: {
-                uint8_t argc = read_byte();
-                CallFrame &frame = current_frame();
-                FunctionMeta *func = frame.function;
-                size_t slot_base = frame.slot_base;
-                size_t locals_needed = func->var_names.size();
-                size_t param_count = func->param_count;
-
-                // Close any open upvalues for this frame before overwriting slots.
-                frame.close_upvalues_from(0);
-
-                // The N new argument values are on the top of the stack.
-                // Read them into a local buffer before modifying any slot.
-                size_t args_start = stack.size() - argc;
-                Value arg_buf[16];
-                std::vector<Value> vec_buf;
-                Value *new_args;
-                if (argc <= 16) {
-                    for (int i = 0; i < argc; i++) {
-                        arg_buf[i] = std::move(stack[args_start + i]);
-                    }
-                    new_args = arg_buf;
-                } else {
-                    vec_buf.assign(std::make_move_iterator(stack.begin() + args_start), std::make_move_iterator(stack.end()));
-                    new_args = vec_buf.data();
-                }
-
-                // trim stack back to the full locals frame.
-                stack.resize(slot_base + locals_needed);
-
-                // overwrite parameter slots with the new values.
-                for (int i = 0; i < argc && static_cast<size_t>(i) < param_count; i++) {
-                    stack[slot_base + i] = std::move(new_args[i]);
-                }
-                // reset any params not passed to none
-                for (size_t i = argc; i < param_count; i++) {
-                    stack[slot_base + i] = Value::none();
-                }
-                // reset non-parameter locals to none
-                for (size_t i = param_count; i < locals_needed; i++) {
-                    stack[slot_base + i] = Value::none();
-                }
-
-                // jump back to function start, re-running the default-param preamble
-                frame.ip = func->code.data();
+            case OpCode::OP_SELF_TAIL_CALL:
+                exec_self_tail_call(*this, read_byte());
                 break;
-            }
 
             case OpCode::OP_RETURN: {
                 Value result = pop();
@@ -1435,48 +1607,13 @@ bool VM::execute_instruction() {
                 break;
             }
 
-            case OpCode::OP_ARRAY_SPREAD: {
-                // stack: [..., array, iterable] -> [..., array (with iterable elements appended)]
-                Value iterable = pop();
-                Value &arr_ref = stack[stack.size() - 1];
-                if (!arr_ref.is_array()) {
-                    fprintf(stderr, "OP_ARRAY_SPREAD: expected array\n");
-                    has_error = true;
-                    break;
-                }
-                auto &target = arr_ref.get_array();
-                if (iterable.is_bytes()) {
-                    for (uint8_t byte : iterable.get_bytes()) {
-                        target.push_back(Value::make_int(static_cast<int64_t>(byte)));
-                    }
-                } else if (iterable.is_array()) {
-                    auto &src = iterable.get_array();
-                    target.insert(target.end(), src.begin(), src.end());
-                } else {
-                    fprintf(stderr, "Spread operator requires an iterable (array)\n");
-                    has_error = true;
-                }
+            case OpCode::OP_ARRAY_SPREAD:
+                exec_array_spread(*this, has_error);
                 break;
-            }
 
-            case OpCode::OP_OBJECT_SPREAD: {
-                // stack: [..., target_obj, source_obj] -> [..., target_obj (with source fields copied)]
-                Value source = pop();
-                Value &target_ref = stack[stack.size() - 1];
-                if (!target_ref.is_object() || !source.is_object()) {
-                    fprintf(stderr, "OP_OBJECT_SPREAD: expected objects\n");
-                    has_error = true;
-                    break;
-                }
-                ObjectObj *src = source.get_obj_ptr();
-                ObjectObj *tgt = target_ref.get_obj_ptr();
-                for (const auto &name : src->get_keys()) {
-                    if (const Value *val = src->get_field(name)) {
-                        tgt->set_field(name, *val);
-                    }
-                }
+            case OpCode::OP_OBJECT_SPREAD:
+                exec_object_spread(*this, has_error);
                 break;
-            }
 
             case OpCode::OP_OBJECT_SET: {
                 // stack: [..., obj, value] + 2-byte key string idx -> [..., obj (with key set)]
@@ -1510,80 +1647,8 @@ bool VM::execute_instruction() {
                     VM::push(a);
                 }
                 size_t argc = args.size();
-                // Now replicate OP_CALL logic
-                size_t args_base = stack.size() - argc;
-                const Value &func_ref = stack[args_base - 1];
-                if (!func_ref.is_function()) {
-                    if (func_ref.is_string()) {
-                        std::string class_name = func_ref.get_string();
-                        if (Parser::get_registered_class(class_name)) {
-                            std::vector<Value> ctor_args(stack.begin() + args_base, stack.begin() + args_base + argc);
-                            stack.resize(args_base - 1);
-                            VM::push(instantiate_class(class_name, std::move(ctor_args)));
-                            break;
-                        }
-                    }
-                    if (func_ref.is_delegate()) {
-                        Value del = stack[args_base - 1];
-                        Value result = runtime->delegate_call(del, stack.data() + args_base, argc);
-                        stack.resize(args_base - 1);
-                        VM::push(std::move(result));
-                        break;
-                    }
-                    runtime_panic(Value::make_string("called a non-function value with spread arguments: '" + chunk->strings[callee_label_idx] + "'"));
+                if (!dispatch_call_slow(stack.size() - argc, argc, callee_label_idx, true)) {
                     return false;
-                }
-                const auto &fn = func_ref.get_function();
-                if (frames.size() >= MAX_CALL_DEPTH) {
-                    Value err = Value::make_string("Stack Overflow: maximum call-depth exceeded!");
-                    if (!dispatch_throw(err)) {
-                        return false;
-                    }
-                    break;
-                }
-                if (fn.jit_func_idx >= 0) {
-                    call_user_function_stack(static_cast<uint32_t>(fn.jit_func_idx), args_base, argc, fn.captures);
-                    break;
-                }
-                const std::string &fname = fn.name;
-                auto fit = func_indices.find(fname);
-                if (fit != func_indices.end()) {
-                    fn.jit_func_idx = static_cast<int32_t>(fit->second);
-                    call_user_function_stack(fit->second, args_base, argc, fn.captures);
-                    break;
-                }
-                Value arg_buf[16];
-                std::vector<Value> arg_vec;
-                Value *args_ptr;
-                if (argc <= 16) {
-                    for (size_t i = 0; i < argc; i++) {
-                        arg_buf[i] = std::move(stack[args_base + i]);
-                    }
-                    args_ptr = arg_buf;
-                } else {
-                    arg_vec.assign(std::make_move_iterator(stack.begin() + args_base), std::make_move_iterator(stack.begin() + args_base + argc));
-                    args_ptr = arg_vec.data();
-                }
-                Value func_copy = std::move(stack[args_base - 1]);
-                stack.resize(args_base - 1);
-                const auto &fn2 = func_copy.get_function();
-                if (fn2.variant_id) {
-                    VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
-                    break;
-                }
-                ScriptRuntime::BuiltinFn builtin_fn = nullptr;
-                if (fn2.jit_builtin_id) {
-                    builtin_fn = ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id];
-                }
-                auto bit = builtin_fn ? builtins.end() : builtins.find(fn2.name);
-                if (builtin_fn || bit != builtins.end()) {
-                    Value result = builtin_fn ? call_builtin_member(builtin_fn, args_ptr, argc) : call_builtin(fn2.name, args_ptr, argc);
-                    if (!push_builtin_result(std::move(result))) {
-                        return false;
-                    }
-                } else {
-                    fprintf(stderr, "bytecode: unknown function '%s'\n", fn2.name.c_str());
-                    VM::push(Value::none());
                 }
                 break;
             }
@@ -1604,14 +1669,7 @@ bool VM::execute_instruction() {
                 Value index = pop();
                 Value obj = pop();
 
-                // Coerce whole-number floats to int for indexing (e.g. "1" - 1 == 0.0)
-                if (index.is_float()) {
-                    double f = index.get_float();
-                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f) && f >= static_cast<double>(Value::INT48_MIN) &&
-                        f <= static_cast<double>(Value::INT48_MAX)) {
-                        index = Value::make_int(static_cast<int64_t>(f));
-                    }
-                }
+                coerce_float_index(index);
                 if (obj.is_bytes()) {
                     const auto &data = obj.get_bytes();
                     if (index.is_int()) {
@@ -1692,36 +1750,13 @@ bool VM::execute_instruction() {
                 Value index = pop();
                 Value obj = pop();
 
-                // coerce whole-number floats to int for indexing
-                if (index.is_float()) {
-                    double f = index.get_float();
-                    if (f == std::floor(f) && !std::isinf(f) && !std::isnan(f) && f >= static_cast<double>(Value::INT48_MIN) &&
-                        f <= static_cast<double>(Value::INT48_MAX)) {
-                        index = Value::make_int(static_cast<int64_t>(f));
-                    }
-                }
+                coerce_float_index(index);
                 if (obj.is_bytes()) {
-                    auto &data = obj.get_bytes();
-                    if (!index.is_int()) {
-                        bytecode_runtime_fatal("TypeError: bytes index must be an integer", "");
+                    if (const char *err = set_bytes_index(obj.get_bytes(), index, val)) {
+                        bytecode_runtime_fatal(err, "");
                         has_error = true;
                         return false;
                     }
-                    if (!val.is_int() || val.get_int() < 0 || val.get_int() > 255) {
-                        bytecode_runtime_fatal("TypeError: byte value must be an integer in 0..255", "");
-                        has_error = true;
-                        return false;
-                    }
-                    int64_t idx = index.get_int();
-                    if (idx < 0) {
-                        idx += static_cast<int64_t>(data.size());
-                    }
-                    if (idx < 0 || idx >= static_cast<int64_t>(data.size())) {
-                        bytecode_runtime_fatal("IndexError: bytes assignment index out of bounds (use push to grow)", "");
-                        has_error = true;
-                        return false;
-                    }
-                    data[static_cast<size_t>(idx)] = static_cast<uint8_t>(val.get_int());
                 } else if (obj.is_array()) {
                     auto *array_obj = static_cast<ArrayObj *>(obj.heap_ptr());
                     auto &arr = array_obj->v;
@@ -1837,65 +1872,22 @@ bool VM::execute_instruction() {
                     } else if (obj.is_string() && name == "length") {
                         VM::push(Value::make_int(static_cast<int64_t>(obj.get_string().size())));
                     } else if (obj.is_handle()) {
-                        // handle special members on async handles
-                        const auto &handle = obj.get_handle();
-                        if (!handle) {
-                            VM::push(Value::none());
-                        } else if (name == "await") {
-                            // obj has been popped from the VM stack. Keep it
-                            // rooted while callbacks can re-enter the GC.
-                            {
-                                ScriptRuntime::GcTempRoot root(*runtime);
-                                root.add(&obj);
-                                while (handle->state == HandleData::Running && !Runtime::g_shutdown_requested.load()) {
-                                    runtime->process_completed_io();
-                                    if (handle->state == HandleData::Running) {
-                                        NARI_SLEEP_MILLIS(1);
-                                    }
-                                }
-                            }
-                            if (Runtime::g_shutdown_requested.load()) {
+                        Value out_val;
+                        switch (eval_handle_member(runtime.get(), obj, name, out_val, [&] { runtime->process_completed_io(); })) {
+                            case HandleMemberResult::Ok:
+                                VM::push(std::move(out_val));
+                                break;
+                            case HandleMemberResult::Shutdown:
                                 return false;
-                            }
-                            if (handle->state == HandleData::Failed) {
-                                Value error = handle->error;
-                                if (!dispatch_throw(error)) {
+                            case HandleMemberResult::Throw:
+                                if (!dispatch_throw(out_val)) {
                                     return false;
                                 }
-                            } else {
-                                VM::push(handle->result);
-                            }
-                        } else if (name == "ready") {
-                            {
-                                ScriptRuntime::GcTempRoot root(*runtime);
-                                root.add(&obj);
-                                runtime->process_completed_io();
-                            }
-                            VM::push(Value::make_bool(handle->state != HandleData::Running));
-                        } else if (name == "failed") {
-                            VM::push(Value::make_bool(handle->state == HandleData::Failed));
-                        } else if (name == "error") {
-                            VM::push(handle->error);
-                        } else if (name == "status_code") {
-                            // For HTTP response handles
-                            const Value *sc = handle->result.is_object() ? handle->result.get_obj_ptr()->get_field("status_code") : nullptr;
-                            VM::push(sc ? *sc : Value::none());
-                        } else if (name == "duration") {
-                            if (handle->state == HandleData::Running) {
-                                auto now = chrono::steady_clock::now();
-                                auto elapsed = chrono::duration_cast<chrono::milliseconds>(now - handle->start_time);
-                                VM::push(Value::make_int(elapsed.count()));
-                            } else {
-                                auto elapsed = chrono::duration_cast<chrono::milliseconds>(handle->end_time - handle->start_time);
-                                VM::push(Value::make_int(elapsed.count()));
-                            }
-                        } else if (starts_with(name, "__")) {
-                            // compiler-internal speculative probes stay silent, as for objects below.
-                            VM::push(Value::none());
-                        } else {
-                            bytecode_runtime_fatal("Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name);
-                            has_error = true;
-                            return false;
+                                break;
+                            case HandleMemberResult::Fatal:
+                                bytecode_runtime_fatal("Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name);
+                                has_error = true;
+                                return false;
                         }
                     } else if (obj.is_string()) {
                         std::string class_name = obj.get_string();
@@ -2013,112 +2005,21 @@ bool VM::execute_instruction() {
                 // top of stack has the iterable (array or object)
                 // push an iterator: [array_or_keys, index=0] on stack
                 Value iterable = pop();
-                if (iterable.is_bytes()) {
-                    std::vector<Value> elements;
-                    const auto &data = iterable.get_bytes();
-                    elements.reserve(data.size());
-                    for (uint8_t byte : data) {
-                        elements.push_back(Value::make_int(static_cast<int64_t>(byte)));
-                    }
-                    VM::push(Value::make_array(std::move(elements)));
-                    VM::push(Value::make_int(0)); // current index
-                } else if (iterable.is_array()) {
-                    VM::push(iterable);           // the array
-                    VM::push(Value::make_int(0)); // current index
-                } else if (iterable.is_object()) {
-                    // create an array from the object's keys, then iterate that.
-                    // The loop variable receives each key, values are accessible via obj[key].
-                    const ObjectObj *oobj = iterable.get_obj_ptr();
-                    std::vector<Value> keys;
-                    for (const auto &name : oobj->get_keys()) {
-                        keys.push_back(Value::make_string(name));
-                    }
-                    VM::push(Value::make_array(std::move(keys)));
-                    VM::push(Value::make_int(0));
-                } else {
-                    fprintf(stderr, "bytecode: for-each requires an array or object\n");
-                    has_error = true;
-                    VM::push(Value::make_array()); // dummy empty array
-                    VM::push(Value::make_int(0));  // dummy index
-                }
+                VM::push(normalize_iterable_to_array(iterable, has_error));
+                VM::push(Value::make_int(0));
                 break;
             }
 
             case OpCode::OP_ITER_ARRAY: {
-                // Normalize an iterable to a plain array so the compiler can drive a desugared index-loop
-                // mirrors the single-variable normalization of OP_MAKE_ITERATOR:
-                //   array  -> itself
-                //   object -> its keys as an array
-                // anything else is an error, we just dump an empty array
                 Value iterable = pop();
-                if (iterable.is_bytes()) {
-                    std::vector<Value> elements;
-                    const auto &data = iterable.get_bytes();
-                    elements.reserve(data.size());
-                    for (uint8_t byte : data) {
-                        elements.push_back(Value::make_int(static_cast<int64_t>(byte)));
-                    }
-                    VM::push(Value::make_array(std::move(elements)));
-                } else if (iterable.is_array()) {
-                    VM::push(iterable);
-                } else if (iterable.is_object()) {
-                    const ObjectObj *oobj = iterable.get_obj_ptr();
-                    std::vector<Value> keys;
-                    for (const auto &name : oobj->get_keys()) {
-                        keys.push_back(Value::make_string(name));
-                    }
-                    VM::push(Value::make_array(std::move(keys)));
-                } else {
-                    fprintf(stderr, "bytecode: for-each requires an array or object\n");
-                    has_error = true;
-                    VM::push(Value::make_array()); // dummy empty array
-                }
+                VM::push(normalize_iterable_to_array(iterable, has_error));
                 break;
             }
 
-            case OpCode::OP_MAKE_ITERATOR_KV: {
-                // key-value for-each: for (key, value in ...)
-                // Builds a pairs array [[key0, val0], [key1, val1], ...] and pushes [pairs, index=0]
-                Value iterable = pop();
-                std::vector<Value> pairs;
-                if (iterable.is_bytes()) {
-                    const auto &data = iterable.get_bytes();
-                    pairs.reserve(data.size());
-                    for (size_t _ki = 0; _ki < data.size(); _ki++) {
-                        std::vector<Value> pair;
-                        pair.push_back(Value::make_int(static_cast<int64_t>(_ki)));
-                        pair.push_back(Value::make_int(static_cast<int64_t>(data[_ki])));
-                        pairs.push_back(Value::make_array(std::move(pair)));
-                    }
-                } else if (iterable.is_array()) {
-                    const auto &arr = iterable.get_array();
-                    pairs.reserve(arr.size());
-                    for (size_t _ki = 0; _ki < arr.size(); _ki++) {
-                        std::vector<Value> pair;
-                        pair.push_back(Value::make_int(static_cast<int64_t>(_ki)));
-                        pair.push_back(arr[_ki]);
-                        pairs.push_back(Value::make_array(std::move(pair)));
-                    }
-                } else if (iterable.is_object()) {
-                    const ObjectObj *obj = iterable.get_obj_ptr();
-                    for (const auto &name : obj->get_keys()) {
-                        const Value *val = obj->get_field(name);
-                        if (!val) {
-                            continue;
-                        }
-                        std::vector<Value> pair;
-                        pair.push_back(Value::make_string(name));
-                        pair.push_back(*val);
-                        pairs.push_back(Value::make_array(std::move(pair)));
-                    }
-                } else {
-                    fprintf(stderr, "bytecode: for-each (key, value) requires an array or object\n");
-                    has_error = true;
-                }
-                VM::push(Value::make_array(std::move(pairs)));
+            case OpCode::OP_MAKE_ITERATOR_KV:
+                VM::push(build_kv_pairs(pop(), has_error));
                 VM::push(Value::make_int(0));
                 break;
-            }
 
             case OpCode::OP_ITER_NEXT: {
                 // stack has: [..., array, index]
@@ -2183,64 +2084,14 @@ bool VM::execute_instruction() {
             }
 
             case OpCode::OP_CHECK_TYPE: {
-                // Capture instruction pc *before* reading operands (opcode already consumed).
                 size_t instr_pc = static_cast<size_t>((ip() - current_function()->code.data())) - 1;
                 uint16_t type_str_idx = read_short();
                 uint8_t ctx_byte = read_byte(); // 0=param, 1=return, 2=variable
-                // peek TOS without consuming it
                 const Value &val = stack.back();
                 const std::string &expected = chunk->strings[type_str_idx];
                 RuntimeType expected_type = RuntimeTypeParser(expected).parse();
-                bool ok = runtime_type_matches(runtime.get(), val, expected_type);
-                if (!ok) {
-                    std::string actual;
-                    if (val.is_none()) {
-                        actual = "null";
-                    } else if (val.is_int()) {
-                        actual = "int";
-                    } else if (val.is_float()) {
-                        actual = "float";
-                    } else if (val.is_string()) {
-                        actual = "string";
-                    } else if (val.is_bool()) {
-                        actual = "bool";
-                    } else if (val.is_array()) {
-                        actual = "array";
-                    } else if (val.is_object()) {
-                        actual = "object";
-                    } else if (val.is_function()) {
-                        actual = "function";
-                    } else if (val.is_regex()) {
-                        actual = "regex";
-                    } else if (val.is_handle()) {
-                        actual = "handle";
-                    } else if (val.is_bytes()) {
-                        actual = "bytes";
-                    } else if (val.is_delegate()) {
-                        actual = "function";
-                    } else if (val.is_class_instance()) {
-                        actual = val.get_class_instance()->class_name;
-                    } else {
-                        actual = "unknown";
-                    }
-                    const char *ctx_str = ctx_byte == 0 ? "parameter" : ctx_byte == 1 ? "return value" : "variable";
-                    // Resolve source location from the line map.
-                    const FunctionMeta *fn = current_function();
-                    int src_line = fn ? fn->resolve_line(instr_pc) : 0;
-                    const std::string fn_name = fn ? fn->display_name() : "";
-                    const std::string src_file = fn ? fn->source_file_for_pc(chunk->strings, instr_pc) : "";
-                    std::string loc;
-                    if (!src_file.empty()) {
-                        loc = " at '" + (fn_name.empty() ? std::string("<anonymous>") : fn_name) + "' (" + src_file;
-                        if (src_line > 0) {
-                            loc += ":" + std::to_string(src_line);
-                        }
-                        loc += ")";
-                    } else if (!fn_name.empty()) {
-                        loc = " at '" + fn_name + "'";
-                    }
-                    std::string msg = std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
-                    Value err = Value::make_string(msg);
+                if (!runtime_type_matches(runtime.get(), val, expected_type)) {
+                    Value err = format_type_error(current_function(), chunk, instr_pc, ctx_byte, expected, val);
                     if (!dispatch_throw(err)) {
                         return false;
                     }
@@ -2361,13 +2212,8 @@ bool VM::execute_instruction() {
                             Value return_value = Value::none();
                             auto mit = chunk->method_func_idx.find(found);
                             if (mit != chunk->method_func_idx.end()) {
-                                auto saved_instance = current_instance;
-                                auto saved_class = current_class_name;
-                                current_instance = nullptr;
-                                current_class_name = class_name;
+                                ClassContextScope ctx_scope(*this, nullptr, class_name);
                                 return_value = call_class_function_sync(mit->second, args.data(), args.size(), nullptr);
-                                current_instance = saved_instance;
-                                current_class_name = saved_class;
                             }
                             VM::push(std::move(return_value));
                             break;
@@ -2381,23 +2227,8 @@ bool VM::execute_instruction() {
                             std::vector<Value> args(stack.begin() + args_base, stack.end());
                             Value func = sit->second;
                             stack.resize(obj_idx);
-                            const auto &fn = func.get_function();
-                            // Internal builtin values have no `builtins` entry, their pre-resolved jit slot is the dispatch path.
-                            ScriptRuntime::BuiltinFn builtin_fn = fn.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn.jit_builtin_id] : nullptr;
-                            auto bit = builtin_fn ? builtins.end() : builtins.find(fn.name);
-                            if (builtin_fn || bit != builtins.end()) {
-                                Value result =
-                                    builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fn.name, args.data(), args.size());
-                                if (!push_builtin_result(std::move(result))) {
-                                    return false;
-                                }
-                            } else {
-                                auto fit = func_indices.find(fn.name);
-                                if (fit != func_indices.end()) {
-                                    call_user_function(fit->second, args, nullptr, fn.captures);
-                                } else {
-                                    VM::push(Value::none());
-                                }
+                            if (!dispatch_callable_value(func, std::move(args), nullptr, nullptr)) {
+                                return false;
                             }
                             break;
                         }
@@ -2443,32 +2274,8 @@ bool VM::execute_instruction() {
                         Value func = *it_v;
                         std::vector<Value> args(stack.begin() + args_base, stack.end());
                         stack.resize(obj_idx);
-                        const FunctionData &fd = func.get_function();
-                        const std::string &fname = fd.name;
-
-                        ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
-
-                        auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
-                        if (builtin_fn || bit != builtins.end()) {
-                            Value result =
-                                builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fname, args.data(), args.size());
-                            if (!push_builtin_result(std::move(result))) {
-                                return false;
-                            }
-                        } else {
-                            auto fit = func_indices.find(fname);
-                            if (fit != func_indices.end()) {
-                                const auto &captures = func.get_function().captures;
-                                if (captures && !captures->empty()) {
-                                    call_user_function(fit->second, args, nullptr, captures, &obj);
-                                } else {
-                                    call_user_function(fit->second, args, nullptr, {}, &obj);
-                                }
-                            } else {
-                                bytecode_runtime_fatal("Method '" + method_name + "' is not callable or is otherwise unknown!", "");
-                                has_error = true;
-                                return false;
-                            }
+                        if (!dispatch_callable_value(func, std::move(args), &obj, &method_name)) {
+                            return false;
                         }
                         break;
                     }
@@ -2519,17 +2326,7 @@ bool VM::execute_instruction() {
                         }
                     } else {
                         // Uncommon / error path: give a typed diagnostic.
-                        const Value &ov = argv[0];
-                        std::string type_str = ov.is_string()   ? "string"
-                                               : ov.is_bytes()  ? "bytes"
-                                               : ov.is_array()  ? "array"
-                                               : ov.is_object() ? "object"
-                                               : ov.is_int()    ? "number"
-                                               : ov.is_float()  ? "number"
-                                               : ov.is_bool()   ? "boolean"
-                                               : ov.is_none()   ? "null"
-                                               : ov.is_regex()  ? "regex"
-                                                                : "value";
+                        std::string type_str = method_receiver_type_name(argv[0]);
                         if (runtime->is_builtin_name(method_name)) {
                             bytecode_runtime_fatal("Method '" + method_name + "' does not exist on type '" + type_str + "'!", "");
                         } else {
@@ -2611,19 +2408,7 @@ bool VM::run(Chunk *compiled_chunk) {
     if (stdlib_init_it != func_indices.end()) {
         std::vector<Value> empty_args;
         call_user_function(stdlib_init_it->second, empty_args);
-
-        // execute __stdlib_init__() function
-        while (!frames.empty()) {
-            if (!execute_instruction()) {
-                break;
-            }
-
-            // check for end of current function
-            size_t code_offset = ip() - current_function()->code.data();
-            if (code_offset >= current_function()->code.size()) {
-                break;
-            }
-        }
+        drain_frames();
     }
 
     // build indexed global cache now that all globals (builtins + user funcs + __stdlib_init__) are registered
@@ -2652,44 +2437,14 @@ bool VM::run(Chunk *compiled_chunk) {
 #endif
 
     // Set up longjmp recovery for fatal errors raised from JIT helpers
-    std::jmp_buf overflow_jmp_buf;
-    overflow_jmp = &overflow_jmp_buf;
-    {
-        const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
-        int jmp_val = setjmp(overflow_jmp_buf);
-        if (jmp_val != 0) {
-            // longjmp skipped any decrement of jit_call_depth on the unwound C++ frames, reset it before continuing
-            jit_call_depth = 0;
-            set_jit_captures_raw(nullptr);
-            // longjmp also skipped TempRootScope/GcTempRoot destructors.
-            restore_gc_roots(saved_gc_roots);
-        }
-        if (jmp_val == 1) {
-            overflow_jmp = nullptr;
-            return false;
-        }
-        if (jmp_val == 3) {
-            overflow_jmp = nullptr;
-            return true;
-        }
-        // jmp_val == 0 (first entry) or 2
-    }
-
-    // execute instructions until done
     entry_result_set = false; // ignore __stdlib_init__'s return, captured above
-    while (true) {
-        if (!execute_instruction()) {
-            break;
-        }
-
-        // check for end of function
-        size_t code_offset = ip() - current_function()->code.data();
-        if (code_offset >= current_function()->code.size()) {
-            break;
-        }
+    const int jmp_val = run_with_recovery(true, [&] { drain_frames(); });
+    if (jmp_val == 1) {
+        return false;
     }
-
-    overflow_jmp = nullptr;
+    if (jmp_val == 3) {
+        return true;
+    }
 
     // An Err propagated out of top-level code has no caller.
     if (!has_error && entry_result_set && report_entry_error(*runtime, entry_result)) {
@@ -2700,42 +2455,24 @@ bool VM::run(Chunk *compiled_chunk) {
     if (!has_error && !Runtime::g_shutdown_requested.load()) {
         auto start_it = func_indices.find("start");
         if (start_it != func_indices.end()) {
-            std::jmp_buf start_jmp;
-            overflow_jmp = &start_jmp;
             bool start_called = false;
-            const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
-            int start_jmp_val = setjmp(start_jmp);
-            if (start_jmp_val != 0) {
-                jit_call_depth = 0;
-                set_jit_captures_raw(nullptr);
-                restore_gc_roots(saved_gc_roots);
-            }
+            size_t stack_before_start = 0;
+            const int start_jmp_val = run_with_recovery(true, [&] {
+                entry_result_set = false;
+                if (!start_called) {
+                    stack_before_start = stack.size();
+                    start_called = true;
+                    std::vector<Value> empty_args;
+                    call_user_function(start_it->second, empty_args);
+                }
+                drain_frames();
+            });
             if (start_jmp_val == 1) {
-                overflow_jmp = nullptr;
                 return false;
             }
             if (start_jmp_val == 3) {
-                overflow_jmp = nullptr;
                 return true;
             }
-            // start_jmp_val == 0 (first entry) or 2 (caught)
-            entry_result_set = false;
-            const size_t stack_before_start = stack.size();
-            if (!start_called) {
-                start_called = true;
-                std::vector<Value> empty_args;
-                call_user_function(start_it->second, empty_args);
-            }
-            while (!frames.empty()) {
-                if (!execute_instruction()) {
-                    break;
-                }
-                size_t code_offset = ip() - current_function()->code.data();
-                if (code_offset >= current_function()->code.size()) {
-                    break;
-                }
-            }
-            overflow_jmp = nullptr;
 
             // An Err propagated (or returned) out of start() has no caller
             // either, report it the same way as a top-level propagation.

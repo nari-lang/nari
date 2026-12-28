@@ -13,9 +13,7 @@ namespace nari {
 namespace jit {
 
 JitSession::JitSession() : method(std::make_unique<AsmJITMethodCompiler>()), trace_stats_enabled(std::getenv("NARI_TRACE_STATS") != nullptr) {
-    if (!std::getenv("NARI_DISABLE_TRACE_JIT")) {
-        this->trace = std::make_unique<TraceJITCompilerAsmJit>();
-    }
+    this->trace = std::make_unique<TraceJITCompilerAsmJit>();
 }
 
 JitSession::~JitSession() {

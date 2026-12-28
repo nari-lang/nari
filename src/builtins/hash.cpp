@@ -48,71 +48,53 @@ std::string sha256_to_hex(const unsigned char (&digest)[SHA256_DIGEST_SIZE]) {
     return digest_to_hex(digest, SHA256_DIGEST_SIZE);
 }
 
+template <size_t DigestSize, typename Ctx, typename StartFn, typename UpdateFn, typename FinishFn, typename InitFn, typename FreeFn>
+Value hash_string_impl(
+    ScriptRuntime *rt, Value *argvals, size_t argc, const nari::CallExpr *call, const char *builtin_name, const char *algo_name, InitFn init_fn,
+    StartFn start_fn, UpdateFn update_fn, FinishFn finish_fn, FreeFn free_fn
+) {
+    if (argc != 1 || !argvals[0].is_string()) {
+        return runtime_fatal(std::string(builtin_name) + " expects a single string argument", call);
+    }
+
+    const std::string &input = argvals[0].get_string();
+    Ctx ctx;
+    init_fn(&ctx);
+
+    if (start_fn(&ctx) != 0) {
+        free_fn(&ctx);
+        return runtime_fatal(std::string(builtin_name) + ": mbedtls_" + algo_name + "_starts failed", call);
+    }
+
+    if (!input.empty() && update_fn(&ctx, reinterpret_cast<const unsigned char *>(input.data()), input.size()) != 0) {
+        free_fn(&ctx);
+        return runtime_fatal(std::string(builtin_name) + ": mbedtls_" + algo_name + "_update failed", call);
+    }
+
+    unsigned char digest[DigestSize];
+    if (finish_fn(&ctx, digest) != 0) {
+        free_fn(&ctx);
+        return runtime_fatal(std::string(builtin_name) + ": mbedtls_" + algo_name + "_finish failed", call);
+    }
+
+    free_fn(&ctx);
+    return Value::make_string(digest_to_hex(digest, DigestSize));
+}
+
 } // namespace
 
 Value ScriptRuntime::builtin_hash_sha1(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc != 1 || !argvals[0].is_string()) {
-        return runtime_fatal("Hash.sha1 expects a single string argument", call);
-    }
-
-    const std::string &input = argvals[0].get_string();
-
-    mbedtls_sha1_context ctx;
-    mbedtls_sha1_init(&ctx);
-
-    if (mbedtls_sha1_starts(&ctx) != 0) {
-        mbedtls_sha1_free(&ctx);
-        return runtime_fatal("Hash.sha1: mbedtls_sha1_starts failed", call);
-    }
-
-    if (!input.empty()) {
-        if (mbedtls_sha1_update(&ctx, reinterpret_cast<const unsigned char *>(input.data()), input.size()) != 0) {
-            mbedtls_sha1_free(&ctx);
-            return runtime_fatal("Hash.sha1: mbedtls_sha1_update failed", call);
-        }
-    }
-
-    unsigned char digest[SHA1_DIGEST_SIZE];
-    if (mbedtls_sha1_finish(&ctx, digest) != 0) {
-        mbedtls_sha1_free(&ctx);
-        return runtime_fatal("Hash.sha1: mbedtls_sha1_finish failed", call);
-    }
-
-    mbedtls_sha1_free(&ctx);
-    return Value::make_string(digest_to_hex(digest, SHA1_DIGEST_SIZE));
+    return hash_string_impl<SHA1_DIGEST_SIZE, mbedtls_sha1_context>(
+        this, argvals, argc, call, "Hash.sha1", "sha1", mbedtls_sha1_init, mbedtls_sha1_starts, mbedtls_sha1_update, mbedtls_sha1_finish, mbedtls_sha1_free
+    );
 }
 
 Value ScriptRuntime::builtin_hash_sha256(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc != 1 || !argvals[0].is_string()) {
-        return runtime_fatal("Hash.sha256 expects a single string argument", call);
-    }
-
-    const std::string &input = argvals[0].get_string();
-
-    mbedtls_sha256_context ctx;
-    mbedtls_sha256_init(&ctx);
-
-    // Second arg = 0 selects SHA-256 (1 would select the legacy SHA-224).
-    if (mbedtls_sha256_starts(&ctx, 0) != 0) {
-        mbedtls_sha256_free(&ctx);
-        return runtime_fatal("Hash.sha256: mbedtls_sha256_starts failed", call);
-    }
-
-    if (!input.empty()) {
-        if (mbedtls_sha256_update(&ctx, reinterpret_cast<const unsigned char *>(input.data()), input.size()) != 0) {
-            mbedtls_sha256_free(&ctx);
-            return runtime_fatal("Hash.sha256: mbedtls_sha256_update failed", call);
-        }
-    }
-
-    unsigned char digest[SHA256_DIGEST_SIZE];
-    if (mbedtls_sha256_finish(&ctx, digest) != 0) {
-        mbedtls_sha256_free(&ctx);
-        return runtime_fatal("Hash.sha256: mbedtls_sha256_finish failed", call);
-    }
-
-    mbedtls_sha256_free(&ctx);
-    return Value::make_string(sha256_to_hex(digest));
+    return hash_string_impl<SHA256_DIGEST_SIZE, mbedtls_sha256_context>(
+        this, argvals, argc, call, "Hash.sha256", "sha256", mbedtls_sha256_init,
+        // Second arg = 0 selects SHA-256 (1 would select the legacy SHA-224).
+        [](mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); }, mbedtls_sha256_update, mbedtls_sha256_finish, mbedtls_sha256_free
+    );
 }
 
 Value ScriptRuntime::builtin_hash_sha256_file(Value *argvals, size_t argc, const nari::CallExpr *call) {

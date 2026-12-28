@@ -71,6 +71,13 @@ class Parser {
     // advance past tokens until a likely statement boundary so that the
     // top-level loop can attempt to parse the next construct cleanly.
     void synchronize();
+    template <typename Node>
+    inline void set_loc(Node *node, const Token &tok) const {
+        node->line = tok.line;
+        node->col = tok.col;
+        node->filename = tok.filename.empty() ? current_filename : tok.filename;
+    }
+    bool skip_balanced(size_t &pos, TokenKind open, TokenKind close) const;
     bool is_eof() const;
     const Token &peek(size_t n = 0) const;
     const Token &next();
@@ -161,6 +168,7 @@ class Parser {
     ExprPtr parse_spawn_expression();
     ExprPtr parse_arrow_function_expression();
     void check_statement_boundary();
+    StmtPtr finish_assign_or_expr_stmt(const Token &tok, size_t target_start_idx, ExprPtr target, bool require_assign = false);
     StmtPtr parse_stmt();
     StmtPtr parse_stmt_core();
     StmtPtr parse_switch_stmt();
@@ -222,5 +230,7 @@ class Parser {
     ExprPtr parse_match_expression();
     ExprPtr parse_primary();
 };
+
+void report_fatal_at(const std::string &msg, const std::string &fname, int line, int col, bool with_loc_suffix);
 
 } // namespace Parser

@@ -1,5 +1,4 @@
 #ifndef DISABLE_JIT
-#include "asmjit_dump.h"
 #include "asmjit_jit.h"
 #include "asmjit_jit_async.h"
 #include "core_types.h"
@@ -27,36 +26,14 @@ using namespace nari::bytecode;
 namespace nari {
 namespace jit {
 
-void AsmJITMethodCompiler::report(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const char *what) {
-    static const bool kJitReport = getenv("NARI_JIT_REPORT") != nullptr;
-    if (kJitReport) {
-        fprintf(stderr, "[JIT] %-30s %s\n", chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(), what);
-    }
-}
-
 DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, const ir::Inst &in, uint32_t argc) {
-    static const bool kNoDirectCall = getenv("NARI_DISABLE_DIRECT_CALL") != nullptr;
-    static DcsCensus dcs;
-    static const bool kDcsCensus = getenv("NARI_DCS_CENSUS") != nullptr;
     auto &chunk = ctx.chunk;
     auto &irFuncs = ctx.irFuncs;
     DirectCallee d;
-    if (kDcsCensus) {
-        dcs.sites++;
-    }
-    if (kNoDirectCall || in.operands.empty() || argc > 4) {
-        if (kDcsCensus && !in.operands.empty()) {
-            dcs.argc_gt4++;
-        }
-        return d;
-    }
-    if (!compile_vm_) {
+    if (in.operands.empty() || argc > 4 || !compile_vm_) {
         return d;
     }
     const ir::Inst &callee_in = irFuncs.inst(in.operands[0]);
-    if (kDcsCensus && callee_in.op != ir::Op::LoadCapture && callee_in.op != ir::Op::LoadGlobal) {
-        dcs.callee_op[0]++;
-    }
     // Either an upvalue read (module-level function referenced through the
     // caller's closure) or a global read. Both are compile-time observations
     // that the emitted identity guard re-validates at run time, so a global
@@ -67,25 +44,16 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
         // note_jit_callee path; elsewhere jit_captures_raw may describe an unrelated
         // closure, which would make this a guaranteed guard miss.
         if (!compile_captures_ok_) {
-            if (kDcsCensus) {
-                dcs.cap_not_ok++;
-            }
             return d;
         }
         auto *caps = compile_vm_->jit_captures_raw;
         if (!caps || callee_in.imm_u32 >= caps->size()) {
-            if (kDcsCensus) {
-                dcs.cap_oob++;
-            }
             return d;
         }
         cvp = (*caps)[callee_in.imm_u32].get();
     } else if (callee_in.op == ir::Op::LoadGlobal) {
         const uint32_t ni = callee_in.imm_u32;
         if (ni >= compile_vm_->global_cache_valid.size() || !compile_vm_->global_cache_valid[ni] || ni >= compile_vm_->global_cache.size()) {
-            if (kDcsCensus) {
-                dcs.cap_oob++;
-            }
             return d;
         }
         cvp = &compile_vm_->global_cache[ni];
@@ -93,47 +61,23 @@ DirectCallee AsmJITMethodCompiler::resolve_direct_callee(IrEmitContext &ctx, con
         return d;
     }
     if (cvp == nullptr || !cvp->is_function()) {
-        if (kDcsCensus) {
-            dcs.not_fn++;
-        }
         return d;
     }
     const Value &cv = *cvp;
     const FunctionData &fd = cv.get_function();
-    if (fd.jit_func_idx < 0 || static_cast<size_t>(fd.jit_func_idx) >= chunk.functions.size()) {
-        if (kDcsCensus) {
-            dcs.no_meta++;
-        }
-        return d;
-    }
-    if (fd.jit_meta == nullptr) {
-        if (kDcsCensus) {
-            dcs.no_meta++;
-        }
+    if (fd.jit_func_idx < 0 || static_cast<size_t>(fd.jit_func_idx) >= chunk.functions.size() || fd.jit_meta == nullptr) {
         return d;
     }
     if (fd.jit_rest_param_index >= 0 || fd.jit_inline_kind == JitInlineKind::Capture0) {
-        if (kDcsCensus) {
-            dcs.rest_or_cap0++;
-        }
         return d;
     }
     // Exact arity only: no missing-argument fill, so param_count needs no check.
     if (static_cast<uint32_t>(fd.jit_param_count) != argc || fd.jit_locals_count < argc) {
-        if (kDcsCensus) {
-            dcs.arity++;
-        }
         return d;
     }
     // The none-fill of non-parameter locals is unrolled, so bound it.
     if (fd.jit_locals_count - argc > 8) {
-        if (kDcsCensus) {
-            dcs.fill_gt8++;
-        }
         return d;
-    }
-    if (kDcsCensus) {
-        dcs.ok++;
     }
     d.ok = true;
     d.expected_raw = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fd.jit_meta));
@@ -278,58 +222,36 @@ void AsmJITMethodCompiler::check_error_bail(IrEmitContext &ctx) {
     arch::jcc(cc, arch::CC::kNE, ctx.error_bail);
 }
 
-void AsmJITMethodCompiler::call_u32(IrEmitContext &ctx, const void *helper, uint32_t a) {
+template <typename... Args>
+static void emit_call_imm_args(IrEmitContext &ctx, const void *helper, Args... args) {
     auto &cc = ctx.cc;
-    auto &fc = ctx.fc;
-    auto &vm_arg_scratch = ctx.vm_arg_scratch;
-    fc.invalidate();
+    ctx.fc.invalidate();
     InvokeNode *inv;
     (void)vm_arg0(ctx);
-    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t>());
-    inv->set_arg(0, vm_arg_scratch);
-    inv->set_arg(1, Imm(a));
+    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, Args...>());
+    inv->set_arg(0, ctx.vm_arg_scratch);
+    uint32_t idx = 1;
+    (void)std::initializer_list<int>{(inv->set_arg(idx++, Imm(args)), 0)...};
+}
+
+void AsmJITMethodCompiler::call_u32(IrEmitContext &ctx, const void *helper, uint32_t a) {
+    emit_call_imm_args(ctx, helper, a);
     check_error_bail(ctx);
 }
 
 void AsmJITMethodCompiler::call_u32_u32(IrEmitContext &ctx, const void *helper, uint32_t a, uint32_t b) {
-    auto &cc = ctx.cc;
-    auto &fc = ctx.fc;
-    auto &vm_arg_scratch = ctx.vm_arg_scratch;
-    fc.invalidate();
-    InvokeNode *inv;
-    (void)vm_arg0(ctx);
-    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint32_t>());
-    inv->set_arg(0, vm_arg_scratch);
-    inv->set_arg(1, Imm(a));
-    inv->set_arg(2, Imm(b));
+    emit_call_imm_args(ctx, helper, a, b);
     check_error_bail(ctx);
 }
 
 void AsmJITMethodCompiler::call_i64(IrEmitContext &ctx, const void *helper, int64_t a) {
-    auto &cc = ctx.cc;
-    auto &fc = ctx.fc;
-    auto &vm_arg_scratch = ctx.vm_arg_scratch;
-    fc.invalidate();
-    InvokeNode *inv;
-    (void)vm_arg0(ctx);
-    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, int64_t>());
-    inv->set_arg(0, vm_arg_scratch);
-    inv->set_arg(1, Imm(a));
+    emit_call_imm_args(ctx, helper, a);
     check_error_bail(ctx);
 }
 
 // jit_slot_store_raw(vm, uint32_t idx, uint64_t raw).
 void AsmJITMethodCompiler::call_u32_u64(IrEmitContext &ctx, const void *helper, uint32_t a, uint64_t b) {
-    auto &cc = ctx.cc;
-    auto &fc = ctx.fc;
-    auto &vm_arg_scratch = ctx.vm_arg_scratch;
-    fc.invalidate();
-    InvokeNode *inv;
-    (void)vm_arg0(ctx);
-    arch::invoke_imm(cc, &inv, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(helper)), FuncSignature::build<void, void *, uint32_t, uint64_t>());
-    inv->set_arg(0, vm_arg_scratch);
-    inv->set_arg(1, Imm(a));
-    inv->set_arg(2, Imm(b));
+    emit_call_imm_args(ctx, helper, a, b);
     check_error_bail(ctx);
 }
 
@@ -354,66 +276,6 @@ bool is_cmp_op(ir::Op op) {
     return op == ir::Op::DynCmpLt || op == ir::Op::DynCmpLe || op == ir::Op::DynCmpGt || op == ir::Op::DynCmpGe || op == ir::Op::DynCmpEq ||
            op == ir::Op::DynCmpNe || op == ir::Op::DynStrictCmpEq || op == ir::Op::DynStrictCmpNe || op == ir::Op::ICmpLt || op == ir::Op::ICmpLe ||
            op == ir::Op::ICmpGt || op == ir::Op::ICmpGe || op == ir::Op::ICmpEq || op == ir::Op::ICmpNe;
-}
-
-// Writes a one-time legend mapping struct offsets to field names so a reader
-// can decode memory operands like `[reg+160]` in the dump.
-void jit_write_layout_legend(FILE *f) {
-    static bool written = false;
-    if (written) {
-        return;
-    }
-    written = true;
-    fprintf(
-        f,
-        "; ============================================================\n"
-        "; NARI JIT asm dump. `call` targets are symbolized to helper names where known.\n"
-        "; Memory operands `[base+off]` into the VM pointer (first arg) or a CallFrame use these offsets:\n"
-        ";\n"
-        ";   VM.stack.begin      +%-4lld    VM.stack.end        +%-4lld\n"
-        ";   VM.stack.cap        +%-4lld    VM.jit_captures_raw +%-4lld\n"
-        ";   VM.global_cache     +%-4lld    VM.gcache_valid     +%-4lld\n"
-        ";   VM.frames.begin     +%-4lld    VM.frames.end       +%-4lld\n"
-        ";   VM.frames.cap       +%-4lld\n"
-        ";   sizeof(Value)=%lld  sizeof(CallFrame)=%lld\n"
-        ";   CallFrame.function  +%-4lld    CallFrame.ip        +%-4lld\n"
-        ";   CallFrame.slot_base +%-4lld    CallFrame.captures  +%-4lld\n"
-        ";   CallFrame.open_upvalues +%lld\n"
-        "; ============================================================\n",
-        static_cast<long long>(VMStackStartOff),
-        static_cast<long long>(VMStackFinishOff),
-        static_cast<long long>(VMStackCapacityOff),
-        static_cast<long long>(VMCapturesRawOff),
-        static_cast<long long>(VMGlobalCacheStartOff),
-        static_cast<long long>(VMGlobalCacheValidStartOff),
-        static_cast<long long>(FramesStartOff),
-        static_cast<long long>(FramesFinishOff),
-        static_cast<long long>(VMFramesCapacityOff),
-        static_cast<long long>(ValSize),
-        static_cast<long long>(FrameSize),
-        static_cast<long long>(FrameFunctionOff),
-        static_cast<long long>(FrameIpOff),
-        static_cast<long long>(SlotBaseOff),
-        static_cast<long long>(FrameCapturesOff),
-        static_cast<long long>(FrameOpenUpvalOff)
-    );
-}
-
-void jit_dump_asm(const std::string &func_name, const char *asm_text, uint64_t extra_addr, const char *extra_name) {
-    const char *env = getenv("NARI_JIT_DUMP_ASM");
-    if (!env) {
-        return;
-    }
-    const char *path = (env[0] != '\0') ? env : "output.asm";
-    FILE *f = fopen(path, "a");
-    if (!f) {
-        return;
-    }
-    nari::jit::jit_write_layout_legend(f);
-    fprintf(f, "\n; -- %s --\n", func_name.c_str());
-    std::string symbolized = jit_symbolize_calls(asm_text, extra_addr, extra_name);
-    fputs(symbolized.c_str(), f);
-    fclose(f);
 }
 
 } // namespace jit

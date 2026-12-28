@@ -80,34 +80,30 @@ Value ScriptRuntime::builtin_http_fetch(Value *argvals, size_t argc, const nari:
     http_op->body = body;
     http_op->headers = headers;
 
-    auto handle = Value::make_handle_ptr();
-    handle->state = HandleData::Running;
-
-    http_op->callback = [this, handle, http_op = http_op.get()]() {
-        handle->end_time = chrono::steady_clock::now();
-        if (http_op->success) {
+    return submit_async_result(
+        this, http_op,
+        [](HttpOperation *op) {
             auto response = Value::make_object();
             ObjectObj *resp_oobj = response.get_obj_ptr();
-            resp_oobj->set_field("status_code", Value::make_int(http_op->status_code));
-            resp_oobj->set_field("body", Value::make_string(http_op->result_string));
+            resp_oobj->set_field("status_code", Value::make_int(op->status_code));
+            resp_oobj->set_field("body", Value::make_string(op->result_string));
             auto resp_headers = Value::make_object();
             ObjectObj *hdrs_oobj = resp_headers.get_obj_ptr();
-            for (const auto &[k, v] : http_op->response_headers) {
+            for (const auto &[k, v] : op->response_headers) {
                 hdrs_oobj->set_field(k, Value::make_string(v));
             }
             resp_oobj->set_field("headers", resp_headers);
-            handle->result = ScriptRuntime::make_ok(response);
-            handle->state = HandleData::Completed;
-        } else {
-            handle->result = ScriptRuntime::make_error_result(http_op->error_kind.c_str(), http_op->error_msg);
-            handle->state = HandleData::Completed;
+            // Free large response data, process_completed_io will null this callback.
+            op->result_string = {};
+            op->response_headers.clear();
+            return response;
+        },
+        [](ScriptRuntime *rt, HttpOperation *op) {
+            Value err = rt->make_error_result(op->error_kind.c_str(), op->error_msg);
+            op->result_string = {};
+            op->response_headers.clear();
+            return err;
         }
-        // Free large response data, process_completed_io will null this callback.
-        http_op->result_string = {};
-        http_op->response_headers.clear();
-    };
-
-    submit_handle_io(http_op, handle);
-    return Value::make_handle(handle);
+    );
 }
 #endif // !DISABLE_HTTP

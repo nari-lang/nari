@@ -7,6 +7,26 @@
 
 namespace Parser {
 
+bool Parser::skip_balanced(size_t &pos, TokenKind open, TokenKind close) const {
+    if (pos >= toks.size() || toks[pos].kind != open) {
+        return false;
+    }
+    int depth = 1;
+    ++pos;
+    while (pos < toks.size() && depth > 0 && toks[pos].kind != TokenKind::TK_EOF) {
+        const TokenKind k = toks[pos].kind;
+        if (k == open) {
+            ++depth;
+        } else if (k == close) {
+            --depth;
+        } else if (close == TokenKind::TK_GT && k == TokenKind::TK_RSHIFT) {
+            depth -= 2;
+        }
+        ++pos;
+    }
+    return depth <= 0;
+}
+
 bool Parser::skip_type_annotation(size_t &pos) const {
     auto skip_postfix = [&](auto &self_primary, size_t &p) -> bool {
         if (!self_primary(self_primary, p)) {
@@ -40,36 +60,13 @@ bool Parser::skip_type_annotation(size_t &pos) const {
         const TokenKind k = toks[p].kind;
         if (k == TokenKind::TK_IDENT) {
             ++p;
-            if (p < toks.size() && toks[p].kind == TokenKind::TK_LT) {
-                int depth = 0;
-                do {
-                    if (toks[p].kind == TokenKind::TK_LT) {
-                        ++depth;
-                    } else if (toks[p].kind == TokenKind::TK_GT) {
-                        --depth;
-                    } else if (toks[p].kind == TokenKind::TK_RSHIFT) {
-                        depth -= 2;
-                    }
-                    ++p;
-                } while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF);
-                if (depth > 0) {
-                    return false;
-                }
+            if (p < toks.size() && toks[p].kind == TokenKind::TK_LT && !skip_balanced(p, TokenKind::TK_LT, TokenKind::TK_GT)) {
+                return false;
             }
             return true;
         }
         if (k == TokenKind::TK_LPAREN) {
-            int depth = 1;
-            ++p;
-            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
-                if (toks[p].kind == TokenKind::TK_LPAREN) {
-                    ++depth;
-                } else if (toks[p].kind == TokenKind::TK_RPAREN) {
-                    --depth;
-                }
-                ++p;
-            }
-            if (depth != 0) {
+            if (!skip_balanced(p, TokenKind::TK_LPAREN, TokenKind::TK_RPAREN)) {
                 return false;
             }
             // Function type: (...) => ReturnType
@@ -80,30 +77,10 @@ bool Parser::skip_type_annotation(size_t &pos) const {
             return true;
         }
         if (k == TokenKind::TK_LBRACKET) {
-            int depth = 1;
-            ++p;
-            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
-                if (toks[p].kind == TokenKind::TK_LBRACKET) {
-                    ++depth;
-                } else if (toks[p].kind == TokenKind::TK_RBRACKET) {
-                    --depth;
-                }
-                ++p;
-            }
-            return depth == 0;
+            return skip_balanced(p, TokenKind::TK_LBRACKET, TokenKind::TK_RBRACKET);
         }
         if (k == TokenKind::TK_LBRACE) {
-            int depth = 1;
-            ++p;
-            while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
-                if (toks[p].kind == TokenKind::TK_LBRACE) {
-                    ++depth;
-                } else if (toks[p].kind == TokenKind::TK_RBRACE) {
-                    --depth;
-                }
-                ++p;
-            }
-            return depth == 0;
+            return skip_balanced(p, TokenKind::TK_LBRACE, TokenKind::TK_RBRACE);
         }
         return false;
     };
@@ -133,42 +110,16 @@ bool Parser::looks_like_func_keyword_decl() {
         return false;
     }
     size_t lparen = idx + 2;
-    if (toks[lparen].kind == TokenKind::TK_LT) {
-        int gdepth = 1;
-        ++lparen;
-        while (lparen < toks.size() && gdepth > 0 && toks[lparen].kind != TokenKind::TK_EOF) {
-            if (toks[lparen].kind == TokenKind::TK_LT) {
-                ++gdepth;
-            } else if (toks[lparen].kind == TokenKind::TK_GT) {
-                --gdepth;
-            }
-            ++lparen;
-        }
-        if (gdepth != 0) {
-            return false;
-        }
+    if (lparen < toks.size() && toks[lparen].kind == TokenKind::TK_LT && !skip_balanced(lparen, TokenKind::TK_LT, TokenKind::TK_GT)) {
+        return false;
     }
     if (lparen >= toks.size() || toks[lparen].kind != TokenKind::TK_LPAREN) {
         return false;
     }
     // find matching RPAREN
-    size_t i = lparen + 1;
-    int depth = 1;
-    while (i < toks.size()) {
-        if (toks[i].kind == TokenKind::TK_LPAREN) {
-            ++depth;
-        } else if (toks[i].kind == TokenKind::TK_RPAREN) {
-            --depth;
-            if (depth == 0) {
-                break;
-            }
-        } else if (toks[i].kind == TokenKind::TK_EOF) {
-            break;
-        }
-        ++i;
-    }
+    size_t next_idx = lparen;
+    skip_balanced(next_idx, TokenKind::TK_LPAREN, TokenKind::TK_RPAREN);
     // after ')' we might have '-> <type_expr>' before '{'
-    size_t next_idx = i + 1;
     if (next_idx < toks.size() && toks[next_idx].kind == TokenKind::TK_ARROW) {
         ++next_idx;
         if (!skip_type_annotation(next_idx)) {
@@ -272,9 +223,7 @@ nari::TypeDeclPtr Parser::parse_type_decl() {
         return {};
     }
     auto type_decl = std::make_unique<nari::TypeDecl>(nameTok.text, is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
-    type_decl->line = nameTok.line;
-    type_decl->col = nameTok.col;
-    type_decl->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
+    set_loc(type_decl.get(), nameTok);
 
     if (!is_union) {
         parse_generic_arguments(type_decl.get());
@@ -359,20 +308,8 @@ bool Parser::consume_type_gt() {
 }
 
 bool Parser::looks_like_function_type() const {
-    if (peek().kind != TokenKind::TK_LPAREN) {
-        return false;
-    }
-    size_t p = idx + 1;
-    int depth = 1;
-    while (p < toks.size() && depth > 0 && toks[p].kind != TokenKind::TK_EOF) {
-        if (toks[p].kind == TokenKind::TK_LPAREN) {
-            ++depth;
-        } else if (toks[p].kind == TokenKind::TK_RPAREN) {
-            --depth;
-        }
-        ++p;
-    }
-    return depth == 0 && p < toks.size() && toks[p].kind == TokenKind::TK_FATARROW;
+    size_t p = idx;
+    return skip_balanced(p, TokenKind::TK_LPAREN, TokenKind::TK_RPAREN) && p < toks.size() && toks[p].kind == TokenKind::TK_FATARROW;
 }
 
 // TypeScript-like type expression parser:
@@ -627,9 +564,7 @@ nari::EnumDeclPtr Parser::parse_enum_decl() {
         return {};
     }
     auto enum_decl = std::make_unique<nari::EnumDecl>(nameTok.text);
-    enum_decl->line = nameTok.line;
-    enum_decl->col = nameTok.col;
-    enum_decl->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
+    set_loc(enum_decl.get(), nameTok);
 
     // parse generic parameters
     parse_generic_arguments(enum_decl.get());
@@ -727,9 +662,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
         return {};
     }
     auto class_decl = std::make_unique<nari::ClassDecl>(nameTok.text);
-    class_decl->line = nameTok.line;
-    class_decl->col = nameTok.col;
-    class_decl->filename = nameTok.filename.empty() ? current_filename : nameTok.filename;
+    set_loc(class_decl.get(), nameTok);
     class_decl->origin_module = current_origin_module;
 
     // parse generic parameters
@@ -775,51 +708,24 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
             is_static = true;
         }
 
-        // now parse either field or method, check if it's a constructor
-        if (peek().kind == TokenKind::TK_IDENT && peek().text == "init" && peek(1).kind == TokenKind::TK_LPAREN) {
-            // constructor
-            FunctionScopeGuard function_scope(function_depth);
-            const Token &methodTok = next();
-            std::string method_name = methodTok.text;
-            nari::ClassMethod method(method_name, visibility);
-            method.line = methodTok.line;
-            method.col = methodTok.col;
-            method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
-            method.origin_module = current_origin_module;
-            method.is_constructor = true;
-
-            if (!parse_parameter_list(method.params, "'(' for constructor parameters", "')' after constructor parameters")) {
-                return {};
-            }
-
-            // parse body
-            method.body = parse_block();
-            if (recover_failed_) {
-                return {};
-            }
-
-            method.is_static = is_static;
-            class_decl->methods.push_back(std::move(method));
-            continue;
-        }
-
-        // check if it's a method: identifier followed by '('
+        // constructor ('init') or method: identifier followed by '('
         if (peek().kind == TokenKind::TK_IDENT && peek(1).kind == TokenKind::TK_LPAREN) {
             FunctionScopeGuard function_scope(function_depth);
             const Token &methodTok = next();
-            std::string method_name = methodTok.text;
-            nari::ClassMethod method(method_name, visibility);
-            method.line = methodTok.line;
-            method.col = methodTok.col;
-            method.filename = methodTok.filename.empty() ? current_filename : methodTok.filename;
+            const bool is_ctor = (methodTok.text == "init");
+            nari::ClassMethod method(methodTok.text, visibility);
+            set_loc(&method, methodTok);
             method.origin_module = current_origin_module;
+            method.is_constructor = is_ctor;
 
-            if (!parse_parameter_list(method.params, "'(' for method parameters", "')' after method parameters")) {
+            const char *open_msg = is_ctor ? "'(' for constructor parameters" : "'(' for method parameters";
+            const char *close_msg = is_ctor ? "')' after constructor parameters" : "')' after method parameters";
+            if (!parse_parameter_list(method.params, open_msg, close_msg)) {
                 return {};
             }
 
-            // parse optional return type
-            if (peek().kind == TokenKind::TK_ARROW) {
+            // parse optional return type (methods only)
+            if (!is_ctor && peek().kind == TokenKind::TK_ARROW) {
                 next(); // consume '->'
                 method.return_type = parse_type_annotation();
                 if (recover_failed_) {
@@ -868,9 +774,7 @@ nari::ClassDeclPtr Parser::parse_class_decl() {
         }
 
         class_decl->fields.emplace_back(field_name, visibility, std::move(field_type), std::move(default_value));
-        class_decl->fields.back().filename = fieldTok.filename.empty() ? current_filename : fieldTok.filename;
-        class_decl->fields.back().line = fieldTok.line;
-        class_decl->fields.back().col = fieldTok.col;
+        set_loc(&class_decl->fields.back(), fieldTok);
         class_decl->fields.back().is_static = is_static;
 
         if (peek().kind == TokenKind::TK_SEMICOLON) {

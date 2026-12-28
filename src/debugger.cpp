@@ -3,8 +3,6 @@
 #include "nari_fs.h"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <mutex>
 
 namespace nari {
@@ -20,24 +18,6 @@ std::string canonicalise_path(const std::string &in) {
     // on Windows weakly_canonical already uses forward slashes via generic_string.
     return s;
 }
-
-// optional debug log shared with the DAP server. Enabled by NARI_DAP_LOG.
-namespace {
-FILE *g_dbg_log = nullptr;
-std::mutex g_dbg_log_mu;
-bool g_dbg_log_init_done = false;
-
-FILE *dbg_log() {
-    if (!g_dbg_log_init_done) {
-        g_dbg_log_init_done = true;
-        const char *path = std::getenv("NARI_DAP_LOG");
-        if (path && *path) {
-            g_dbg_log = std::fopen(path, "a");
-        }
-    }
-    return g_dbg_log;
-}
-} // namespace
 
 void DebugController::set_breakpoints(const std::string &path, std::vector<int> lines) {
     std::lock_guard<std::mutex> lock(this->mtx);
@@ -99,12 +79,6 @@ bool DebugController::should_stop(const bytecode::VM &vm, size_t pc, size_t fram
     // We never stop on instructions that don't have a source mapping, since the top-level `<main>` function has an
     // empty line_map
     const bool has_line = cur_line > 0 && !cur_file.empty();
-
-    if (FILE *f = dbg_log()) {
-        std::lock_guard<std::mutex> log_lock(g_dbg_log_mu);
-        std::fprintf(f, "[vm] pc=%zu depth=%zu line=%d file='%s' mode=%d\n", pc, frame_depth, cur_line, cur_file.c_str(), static_cast<int>(this->step_mode));
-        std::fflush(f);
-    }
 
     // fire on the first instruction with a real source line
     if (!entry_stop_done && stop_on_entry) {

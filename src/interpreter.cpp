@@ -295,9 +295,6 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Bytecode compilation failed!\n");
                 return ERROR_BYTECODE_COMPILATION;
             }
-            if (getenv("NARI_DUMP_CHUNK")) {
-                nari::bytecode::dump_chunk(*chunk);
-            }
         }
 
         // merge any pre-compiled .naric modules that were imported from source.

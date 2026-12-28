@@ -357,132 +357,60 @@ Value ScriptRuntime::builtin_math_atan2(Value *argvals, size_t argc, const nari:
     return Value::make_float(0.0);
 }
 
+static Value fs_error_result(ScriptRuntime *rt, NariFileOperation *io_op) {
+    return rt->make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
+}
+
+static Value fs_write_impl(ScriptRuntime *rt, Value *argvals, size_t argc, IOOperation::Type op_type) {
+    if (argc < 2) {
+        return Value::none();
+    }
+    std::string content;
+    if (argvals[1].is_bytes()) {
+        const auto &data = argvals[1].get_bytes();
+        content.assign(reinterpret_cast<const char *>(data.data()), data.size());
+    } else {
+        content = argvals[1].to_string();
+    }
+
+    auto io_op = std::make_shared<NariFileOperation>(op_type);
+    io_op->file_path = argvals[0].to_string();
+    io_op->file_content = std::move(content);
+    return submit_async_result(rt, io_op, [](NariFileOperation *) { return Value::none(); }, fs_error_result);
+}
+
 // File system builtins
 Value ScriptRuntime::builtin_fs_readFile(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 1) {
-        std::string path = argvals[0].to_string();
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
-        io_op->file_path = path;
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        // submit_handle_io roots the handle until this callback completes.
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                handle->result = ScriptRuntime::make_ok(Value::make_string(std::move(io_op->result_string)));
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
+    if (argc < 1) {
+        return Value::none();
     }
-    return Value::none();
+    auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
+    io_op->file_path = argvals[0].to_string();
+    return submit_async_result(this, io_op, [](NariFileOperation *op) { return Value::make_string(std::move(op->result_string)); }, fs_error_result);
 }
 
 Value ScriptRuntime::builtin_fs_readFileBytes(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 1) {
-        std::string path = argvals[0].to_string();
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
-        io_op->file_path = path;
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        // submit_handle_io roots the handle until this callback completes.
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                const std::string &raw = io_op->result_string;
-                handle->result = ScriptRuntime::make_ok(Value::make_bytes(reinterpret_cast<const uint8_t *>(raw.data()), raw.size()));
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
+    if (argc < 1) {
+        return Value::none();
     }
-    return Value::none();
+    auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
+    io_op->file_path = argvals[0].to_string();
+    return submit_async_result(
+        this, io_op,
+        [](NariFileOperation *op) {
+            const std::string &raw = op->result_string;
+            return Value::make_bytes(reinterpret_cast<const uint8_t *>(raw.data()), raw.size());
+        },
+        fs_error_result
+    );
 }
 
 Value ScriptRuntime::builtin_fs_writeFile(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 2) {
-        std::string path = argvals[0].to_string();
-        std::string content;
-        if (argvals[1].is_bytes()) {
-            const auto &data = argvals[1].get_bytes();
-            content.assign(reinterpret_cast<const char *>(data.data()), data.size());
-        } else {
-            content = argvals[1].to_string();
-        }
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileWrite);
-        io_op->file_path = path;
-        io_op->file_content = std::move(content);
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                handle->result = ScriptRuntime::make_ok(Value::none());
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
-    }
-    return Value::none();
+    return fs_write_impl(this, argvals, argc, IOOperation::Type::FileWrite);
 }
 
 Value ScriptRuntime::builtin_fs_appendFile(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 2) {
-        std::string path = argvals[0].to_string();
-        std::string content;
-        if (argvals[1].is_bytes()) {
-            const auto &data = argvals[1].get_bytes();
-            content.assign(reinterpret_cast<const char *>(data.data()), data.size());
-        } else {
-            content = argvals[1].to_string();
-        }
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileAppend);
-        io_op->file_path = path;
-        io_op->file_content = std::move(content); // avoid copying data unnecessarily
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                handle->result = ScriptRuntime::make_ok(Value::none());
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
-    }
-    return Value::none();
+    return fs_write_impl(this, argvals, argc, IOOperation::Type::FileAppend);
 }
 
 Value ScriptRuntime::builtin_fs_fileExists(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -555,60 +483,30 @@ Value ScriptRuntime::builtin_fs_mkdirAll(Value *argvals, size_t argc, const nari
 }
 
 Value ScriptRuntime::builtin_fs_deleteFile(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 1) {
-        std::string path = argvals[0].to_string();
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileDelete);
-        io_op->file_path = path;
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                handle->result = ScriptRuntime::make_ok(Value::make_bool(io_op->result_bool));
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
+    if (argc < 1) {
+        return Value::none();
     }
-    return Value::none();
+    auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileDelete);
+    io_op->file_path = argvals[0].to_string();
+    return submit_async_result(this, io_op, [](NariFileOperation *op) { return Value::make_bool(op->result_bool); }, fs_error_result);
 }
 
 Value ScriptRuntime::builtin_fs_listDir(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc >= 1) {
-        std::string path = argvals[0].to_string();
-
-        auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::ListDir);
-        io_op->file_path = path;
-
-        auto handle = Value::make_handle_ptr();
-        handle->state = HandleData::Running;
-
-        io_op->callback = [this, handle, io_op = io_op.get()]() {
-            handle->end_time = chrono::steady_clock::now();
-            if (io_op->success) {
-                std::vector<Value> arr;
-                arr.reserve(io_op->result_entries.size());
-                for (auto &item : io_op->result_entries) {
-                    arr.push_back(Value::make_string(std::move(item)));
-                }
-                handle->result = ScriptRuntime::make_ok(Value::make_array(std::move(arr)));
-                handle->state = HandleData::Completed;
-            } else {
-                handle->result = ScriptRuntime::make_error_result(io_op->error_kind.c_str(), io_op->error_msg);
-                handle->state = HandleData::Completed;
-            }
-        };
-
-        submit_handle_io(io_op, handle);
-        return Value::make_handle(handle);
+    if (argc < 1) {
+        return Value::none();
     }
-    return Value::none();
+    auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::ListDir);
+    io_op->file_path = argvals[0].to_string();
+    return submit_async_result(
+        this, io_op,
+        [](NariFileOperation *op) {
+            std::vector<Value> arr;
+            arr.reserve(op->result_entries.size());
+            for (auto &item : op->result_entries) {
+                arr.push_back(Value::make_string(std::move(item)));
+            }
+            return Value::make_array(std::move(arr));
+        },
+        fs_error_result
+    );
 }

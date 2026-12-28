@@ -53,144 +53,102 @@ Value ScriptRuntime::builtin_length(Value *argvals, size_t argc, const nari::Cal
     return Value::make_int(0);
 }
 
+template <typename Vec, typename MakeEmpty, typename MakeResult>
+static Value slice_container(const Vec &src, Value *argvals, size_t argc, MakeEmpty make_empty, MakeResult make_result) {
+    const int64_t sz = static_cast<int64_t>(src.size());
+    int64_t start = 0;
+    if (argc > 1) {
+        if (!argvals[1].is_int()) {
+            return make_empty();
+        }
+        start = argvals[1].get_int();
+    }
+    int64_t end = sz;
+    if (argc > 2) {
+        if (!argvals[2].is_int()) {
+            return make_empty();
+        }
+        end = argvals[2].get_int();
+    }
+    if (start < 0) {
+        start = 0;
+    }
+    if (end > sz) {
+        end = sz;
+    }
+    if (start > end) {
+        start = end;
+    }
+    std::vector<typename Vec::value_type> result;
+    result.reserve(static_cast<size_t>(end - start));
+    for (int64_t i = start; i < end; ++i) {
+        result.push_back(src[static_cast<size_t>(i)]);
+    }
+    return make_result(std::move(result));
+}
+
+template <typename Vec, typename MakeResult>
+static Value concat_container(const Vec &a, const Vec &b, MakeResult make_result) {
+    std::vector<typename Vec::value_type> result(a.begin(), a.end());
+    result.insert(result.end(), b.begin(), b.end());
+    return make_result(std::move(result));
+}
+
 Value ScriptRuntime::builtin_slice(Value *argvals, size_t argc, const nari::CallExpr *) {
     if ((argc > 0) && argvals[0].is_bytes()) {
-        const auto &data = argvals[0].get_bytes();
-        int64_t start = 0;
-        if (argc > 1) {
-            if (!argvals[1].is_int()) {
-                return Value::make_bytes();
-            }
-            start = argvals[1].get_int();
-        }
-        int64_t end = static_cast<int64_t>(data.size());
-        if (argc > 2) {
-            if (!argvals[2].is_int()) {
-                return Value::make_bytes();
-            }
-            end = argvals[2].get_int();
-        }
-        if (start < 0) {
-            start = 0;
-        }
-        if (end > static_cast<int64_t>(data.size())) {
-            end = static_cast<int64_t>(data.size());
-        }
-        if (start > end) {
-            start = end;
-        }
-        std::vector<uint8_t> result;
-        for (int64_t i = start; i < end; ++i) {
-            result.push_back(data[static_cast<size_t>(i)]);
-        }
-        return Value::make_bytes(std::move(result));
+        return slice_container(
+            argvals[0].get_bytes(), argvals, argc, [] { return Value::make_bytes(); },
+            [](std::vector<uint8_t> &&v) { return Value::make_bytes(std::move(v)); }
+        );
     }
     if ((argc > 0) && argvals[0].is_array()) {
-        auto &arr_ptr = argvals[0].get_array();
-        const int64_t sz = static_cast<int64_t>(arr_ptr.size());
-
-        int64_t start = 0;
-        if (argc > 1) {
-            if (!argvals[1].is_int()) {
-                return Value::make_array();
-            }
-            start = argvals[1].get_int();
-        }
-        int64_t end = sz;
-        if (argc > 2) {
-            if (!argvals[2].is_int()) {
-                return Value::make_array();
-            }
-            end = argvals[2].get_int();
-        }
-
-        if (start < 0) {
-            start = 0;
-        }
-        if (end > sz) {
-            end = sz;
-        }
-        if (start > end) {
-            start = end;
-        }
-
-        std::vector<Value> result;
-        result.reserve(static_cast<size_t>(end - start));
-        for (int64_t i = start; i < end; ++i) {
-            result.push_back(arr_ptr[static_cast<size_t>(i)]);
-        }
-        return Value::make_array(std::move(result));
+        return slice_container(
+            argvals[0].get_array(), argvals, argc, [] { return Value::make_array(); },
+            [](std::vector<Value> &&v) { return Value::make_array(std::move(v)); }
+        );
     }
     return Value::make_array();
 }
 
 Value ScriptRuntime::builtin_concat(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc >= 2 && argvals[0].is_bytes() && argvals[1].is_bytes()) {
-        const auto &a = argvals[0].get_bytes();
-        const auto &b = argvals[1].get_bytes();
-        std::vector<uint8_t> result(a.begin(), a.end());
-        result.insert(result.end(), b.begin(), b.end());
-        return Value::make_bytes(std::move(result));
+        return concat_container(argvals[0].get_bytes(), argvals[1].get_bytes(), [](std::vector<uint8_t> &&v) { return Value::make_bytes(std::move(v)); });
     }
     if (argc >= 2 && argvals[0].is_array() && argvals[1].is_array()) {
-        auto &arr1 = argvals[0].get_array();
-        auto &arr2 = argvals[1].get_array();
-
-        std::vector<Value> result(arr1.begin(), arr1.end());
-        result.insert(result.end(), arr2.begin(), arr2.end());
-        return Value::make_array(std::move(result));
+        return concat_container(argvals[0].get_array(), argvals[1].get_array(), [](std::vector<Value> &&v) { return Value::make_array(std::move(v)); });
     }
     return Value::make_array();
+}
+
+template <typename EmitFn>
+static Value for_each_prop(Value *argvals, size_t argc, EmitFn &&emit) {
+    std::vector<Value> result;
+    if (argc > 0 && argvals[0].is_function()) {
+        const FunctionData &fn = argvals[0].get_function();
+        for (const auto &name : fn.property_keys()) {
+            emit(result, name, fn.get_property(name));
+        }
+    } else if (argc > 0 && argvals[0].is_object()) {
+        if (const ObjectObj *oobj = argvals[0].get_obj_ptr()) {
+            for (const auto &name : oobj->get_keys()) {
+                emit(result, name, oobj->get_field(name));
+            }
+        }
+    }
+    return Value::make_array(std::move(result));
 }
 
 // Object builtins
 Value ScriptRuntime::builtin_keys(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc > 0 && argvals[0].is_function()) {
-        std::vector<Value> result;
-        for (const auto &name : argvals[0].get_function().property_keys()) {
-            result.push_back(Value::make_string(name));
-        }
-        return Value::make_array(std::move(result));
-    }
-    if (argc > 0 && argvals[0].is_object()) {
-        const ObjectObj *oobj = argvals[0].get_obj_ptr();
-
-        std::vector<Value> result;
-        if (oobj) {
-            for (const auto &name : oobj->get_keys()) {
-                result.push_back(Value::make_string(name));
-            }
-        }
-        return Value::make_array(std::move(result));
-    }
-    return Value::make_array();
+    return for_each_prop(argvals, argc, [](std::vector<Value> &result, const std::string &name, const Value *) { result.push_back(Value::make_string(name)); });
 }
 
 Value ScriptRuntime::builtin_values(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc > 0 && argvals[0].is_function()) {
-        const FunctionData &fn = argvals[0].get_function();
-        std::vector<Value> result;
-        for (const auto &name : fn.property_keys()) {
-            if (const Value *v = fn.get_property(name)) {
-                result.push_back(*v);
-            }
+    return for_each_prop(argvals, argc, [](std::vector<Value> &result, const std::string &, const Value *v) {
+        if (v) {
+            result.push_back(*v);
         }
-        return Value::make_array(std::move(result));
-    }
-    if (argc > 0 && argvals[0].is_object()) {
-        const ObjectObj *oobj = argvals[0].get_obj_ptr();
-
-        std::vector<Value> result;
-        if (oobj) {
-            for (const auto &name : oobj->get_keys()) {
-                if (const Value *v = oobj->get_field(name)) {
-                    result.push_back(*v);
-                }
-            }
-        }
-        return Value::make_array(std::move(result));
-    }
-    return Value::make_array();
+    });
 }
 
 Value ScriptRuntime::builtin_has_key(Value *argvals, size_t argc, const nari::CallExpr *call) {
@@ -226,39 +184,15 @@ Value ScriptRuntime::builtin_has_key(Value *argvals, size_t argc, const nari::Ca
 }
 
 Value ScriptRuntime::builtin_entries(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc > 0 && argvals[0].is_function()) {
-        const FunctionData &fn = argvals[0].get_function();
-        std::vector<Value> result;
-        for (const auto &name : fn.property_keys()) {
-            const Value *val = fn.get_property(name);
-            if (!val) {
-                continue;
-            }
-            std::vector<Value> pair;
-            pair.push_back(Value::make_string(name));
-            pair.push_back(*val);
-            result.push_back(Value::make_array(std::move(pair)));
+    return for_each_prop(argvals, argc, [](std::vector<Value> &result, const std::string &name, const Value *val) {
+        if (!val) {
+            return;
         }
-        return Value::make_array(std::move(result));
-    }
-    if (argc > 0 && argvals[0].is_object()) {
-        const ObjectObj *oobj = argvals[0].get_obj_ptr();
-        std::vector<Value> result;
-        if (oobj) {
-            for (const auto &name : oobj->get_keys()) {
-                const Value *val = oobj->get_field(name);
-                if (!val) {
-                    continue;
-                }
-                std::vector<Value> pair;
-                pair.push_back(Value::make_string(name));
-                pair.push_back(*val);
-                result.push_back(Value::make_array(std::move(pair)));
-            }
-        }
-        return Value::make_array(std::move(result));
-    }
-    return Value::make_array();
+        std::vector<Value> pair;
+        pair.push_back(Value::make_string(name));
+        pair.push_back(*val);
+        result.push_back(Value::make_array(std::move(pair)));
+    });
 }
 
 Value ScriptRuntime::builtin_assign(Value *argvals, size_t argc, const nari::CallExpr *call) {
@@ -373,43 +307,50 @@ Value ScriptRuntime::builtin_sort(Value *argvals, size_t argc, const nari::CallE
     return argvals[0];
 }
 
-Value ScriptRuntime::builtin_map(Value *argvals, size_t argc, const nari::CallExpr *) {
+template <typename StepFn>
+static Value iterate_array(ScriptRuntime *rt, Value *argvals, size_t argc, Value fallback, std::vector<Value> *root_vec, StepFn &&step) {
     if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_array();
+        return fallback;
     }
     const auto &arr = argvals[0].get_array();
     Value fn = argvals[1];
     Value arr_val = argvals[0];
-    std::vector<Value> result;
-    result.reserve(arr.size());
-    GcTempRoot temp_root(*this);
+    ScriptRuntime::GcTempRoot temp_root(*rt);
     temp_root.add(&fn);
     temp_root.add(&arr_val);
-    temp_root.add_vec(&result);
-    for (size_t i = 0; i < arr.size(); i++) {
-        result.push_back(call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val}));
+    if (root_vec) {
+        temp_root.add_vec(root_vec);
     }
+    for (size_t i = 0; i < arr.size(); i++) {
+        Value r = rt->call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+        Value out;
+        if (step(arr[i], i, r, out)) {
+            return out;
+        }
+    }
+    return fallback;
+}
+
+Value ScriptRuntime::builtin_map(Value *argvals, size_t argc, const nari::CallExpr *) {
+    std::vector<Value> result;
+    if (argc >= 2 && argvals[0].is_array()) {
+        result.reserve(argvals[0].get_array().size());
+    }
+    iterate_array(this, argvals, argc, Value::none(), &result, [&](const Value &, size_t, const Value &r, Value &) {
+        result.push_back(r);
+        return false;
+    });
     return Value::make_array(std::move(result));
 }
 
 Value ScriptRuntime::builtin_filter(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_array();
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
     std::vector<Value> result;
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    temp_root.add_vec(&result);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value keep = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    iterate_array(this, argvals, argc, Value::none(), &result, [&](const Value &el, size_t, const Value &keep, Value &) {
         if (keep.as_bool()) {
-            result.push_back(arr[i]);
+            result.push_back(el);
         }
-    }
+        return false;
+    });
     return Value::make_array(std::move(result));
 }
 
@@ -442,41 +383,23 @@ Value ScriptRuntime::builtin_reduce(Value *argvals, size_t argc, const nari::Cal
 }
 
 Value ScriptRuntime::builtin_find(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::none();
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    return iterate_array(this, argvals, argc, Value::none(), nullptr, [](const Value &el, size_t, const Value &r, Value &out) {
         if (r.as_bool()) {
-            return arr[i];
+            out = el;
+            return true;
         }
-    }
-    return Value::none();
+        return false;
+    });
 }
 
 Value ScriptRuntime::builtin_find_index(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_int(-1);
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    return iterate_array(this, argvals, argc, Value::make_int(-1), nullptr, [](const Value &, size_t i, const Value &r, Value &out) {
         if (r.as_bool()) {
-            return Value::make_int(static_cast<int64_t>(i));
+            out = Value::make_int(static_cast<int64_t>(i));
+            return true;
         }
-    }
-    return Value::make_int(-1);
+        return false;
+    });
 }
 
 Value ScriptRuntime::builtin_reverse(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -523,57 +446,27 @@ Value ScriptRuntime::builtin_includes(Value *argvals, size_t argc, const nari::C
 }
 
 Value ScriptRuntime::builtin_every(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_bool(true);
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    return iterate_array(this, argvals, argc, Value::make_bool(true), nullptr, [](const Value &, size_t, const Value &r, Value &out) {
         if (!r.as_bool()) {
-            return Value::make_bool(false);
+            out = Value::make_bool(false);
+            return true;
         }
-    }
-    return Value::make_bool(true);
+        return false;
+    });
 }
 
 Value ScriptRuntime::builtin_some(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_bool(false);
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value r = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    return iterate_array(this, argvals, argc, Value::make_bool(false), nullptr, [](const Value &, size_t, const Value &r, Value &out) {
         if (r.as_bool()) {
-            return Value::make_bool(true);
+            out = Value::make_bool(true);
+            return true;
         }
-    }
-    return Value::make_bool(false);
+        return false;
+    });
 }
 
 Value ScriptRuntime::builtin_for_each(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::none();
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    for (size_t i = 0; i < arr.size(); i++) {
-        call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
-    }
-    return Value::none();
+    return iterate_array(this, argvals, argc, Value::none(), nullptr, [](const Value &, size_t, const Value &, Value &) { return false; });
 }
 
 Value ScriptRuntime::builtin_splice(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -696,25 +589,15 @@ Value ScriptRuntime::builtin_flat(Value *argvals, size_t argc, const nari::CallE
 }
 
 Value ScriptRuntime::builtin_flat_map(Value *argvals, size_t argc, const nari::CallExpr *) {
-    if (argc < 2 || !argvals[0].is_array() || !argvals[1].is_function()) {
-        return Value::make_array();
-    }
-    const auto &arr = argvals[0].get_array();
-    Value fn = argvals[1];
-    Value arr_val = argvals[0];
     std::vector<Value> result;
-    GcTempRoot temp_root(*this);
-    temp_root.add(&fn);
-    temp_root.add(&arr_val);
-    temp_root.add_vec(&result);
-    for (size_t i = 0; i < arr.size(); i++) {
-        Value mapped = call_function_value(fn, {arr[i], Value::make_int(static_cast<int64_t>(i)), arr_val});
+    iterate_array(this, argvals, argc, Value::none(), &result, [&](const Value &, size_t, const Value &mapped, Value &) {
         if (mapped.is_array()) {
             const auto &inner = mapped.get_array();
             result.insert(result.end(), inner.begin(), inner.end());
         } else {
             result.push_back(mapped);
         }
-    }
+        return false;
+    });
     return Value::make_array(std::move(result));
 }

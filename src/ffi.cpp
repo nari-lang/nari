@@ -247,7 +247,7 @@ void nari::FFILibrary::enumerate_symbols() {
 #endif // _WIN32
 }
 
-static ffi_type *get_ffi_type(nari::FFIType type) {
+static ffi_type *get_ffi_type(nari::FFIType type, bool for_callback = false) {
     switch (type) {
         case nari::FFIType::Void:
             return &ffi_type_void;
@@ -272,11 +272,11 @@ static ffi_type *get_ffi_type(nari::FFIType type) {
         case nari::FFIType::Double:
             return &ffi_type_double;
         case nari::FFIType::Bool:
-            return &ffi_type_uchar;
+            return for_callback ? &ffi_type_uint8 : &ffi_type_uchar;
         case nari::FFIType::Pointer:
             return &ffi_type_pointer;
         case nari::FFIType::Struct:
-            return nullptr; // structs need custom handling
+            return for_callback ? &ffi_type_void : nullptr; // structs need custom handling
         default:
             return &ffi_type_void;
     }
@@ -368,68 +368,39 @@ static ffi_type *get_ffi_struct_type(FFIStructDef *struct_def) {
     return ffi_struct;
 }
 
+template <typename T>
+static inline T read_as(const char *ptr) {
+    T val;
+    memcpy(&val, ptr, sizeof(val));
+    return val;
+}
+
 static Value read_ffi_scalar(const char *ptr, nari::FFIType type) {
     switch (type) {
-        case nari::FFIType::Int8: {
-            int8_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::UInt8: {
-            uint8_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::Int16: {
-            int16_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::UInt16: {
-            uint16_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::Int32: {
-            int32_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::UInt32: {
-            uint32_t v;
-            memcpy(&v, ptr, sizeof(v));
-            return Value::make_int(v);
-        }
-        case nari::FFIType::Int64: {
-            int64_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(val);
-        }
-        case nari::FFIType::UInt64: {
-            uint64_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(static_cast<int64_t>(val));
-        }
-        case nari::FFIType::Float: {
-            float val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_float(val);
-        }
-        case nari::FFIType::Double: {
-            double val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_float(val);
-        }
-        case nari::FFIType::Bool: {
-            uint8_t val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_bool(val != 0);
-        }
-        case nari::FFIType::Pointer: {
-            void *val;
-            memcpy(&val, ptr, sizeof(val));
-            return Value::make_int(reinterpret_cast<int64_t>(val));
-        }
+        case nari::FFIType::Int8:
+            return Value::make_int(read_as<int8_t>(ptr));
+        case nari::FFIType::UInt8:
+            return Value::make_int(read_as<uint8_t>(ptr));
+        case nari::FFIType::Int16:
+            return Value::make_int(read_as<int16_t>(ptr));
+        case nari::FFIType::UInt16:
+            return Value::make_int(read_as<uint16_t>(ptr));
+        case nari::FFIType::Int32:
+            return Value::make_int(read_as<int32_t>(ptr));
+        case nari::FFIType::UInt32:
+            return Value::make_int(read_as<uint32_t>(ptr));
+        case nari::FFIType::Int64:
+            return Value::make_int(read_as<int64_t>(ptr));
+        case nari::FFIType::UInt64:
+            return Value::make_int(static_cast<int64_t>(read_as<uint64_t>(ptr)));
+        case nari::FFIType::Float:
+            return Value::make_float(read_as<float>(ptr));
+        case nari::FFIType::Double:
+            return Value::make_float(read_as<double>(ptr));
+        case nari::FFIType::Bool:
+            return Value::make_bool(read_as<uint8_t>(ptr) != 0);
+        case nari::FFIType::Pointer:
+            return Value::make_int(reinterpret_cast<int64_t>(read_as<void *>(ptr)));
         default:
             return Value::none();
     }
@@ -496,192 +467,68 @@ static const char *ffi_scalar_type_name(nari::FFIType type) {
     }
 }
 
+template <typename T>
+static bool write_int(char *ptr, nari::FFIType type, const Value &value) {
+    T val = 0;
+    if (value.is_int()) {
+        val = static_cast<T>(value.get_int());
+    } else if (value.is_float()) {
+        if (!try_float_to_int(value.get_float(), val)) {
+            runtime_fatal("RangeError: float value " + std::to_string(value.get_float()) + " cannot be represented as " + ffi_scalar_type_name(type));
+            return false;
+        }
+    } else if constexpr (std::is_unsigned_v<T>) {
+        if (value.is_bool()) {
+            val = value.get_bool();
+        }
+    }
+    memcpy(ptr, &val, sizeof(val));
+    return true;
+}
+
+template <typename T>
+static bool write_float(char *ptr, const Value &value) {
+    T val = 0;
+    if (value.is_float()) {
+        val = static_cast<T>(value.get_float());
+    } else if (value.is_int()) {
+        val = static_cast<T>(value.get_int());
+    }
+    memcpy(ptr, &val, sizeof(val));
+    return true;
+}
+
 static bool write_ffi_scalar(char *ptr, nari::FFIType type, const Value &value, std::deque<std::string> *strings = nullptr) {
-    const auto range_error = [&]() -> bool {
-        runtime_fatal("RangeError: float value " + std::to_string(value.get_float()) + " cannot be represented as " + ffi_scalar_type_name(type));
-        return false;
-    };
-
     switch (type) {
-        case nari::FFIType::Int8: {
-            int8_t val = 0;
-
-            if (value.is_int()) {
-                val = static_cast<int8_t>(value.get_int());
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-        case nari::FFIType::UInt8: {
-            uint8_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            } else if (value.is_bool()) {
-                val = value.get_bool();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-        case nari::FFIType::Int16: {
-            int16_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::UInt16: {
-            uint16_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            } else if (value.is_bool()) {
-                val = value.get_bool();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::Int32: {
-            int32_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::Int64: {
-            int64_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::UInt32: {
-            uint32_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            } else if (value.is_bool()) {
-                val = value.get_bool();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::UInt64: {
-            uint64_t val = 0;
-
-            if (value.is_int()) {
-                val = value.get_int();
-            } else if (value.is_float()) {
-                if (!try_float_to_int(value.get_float(), val)) {
-                    if (!range_error()) {
-                        return false;
-                    }
-                }
-            } else if (value.is_bool()) {
-                val = value.get_bool();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::Float: {
-            float val = 0;
-
-            if (value.is_float()) {
-                val = value.get_float();
-            } else if (value.is_int()) {
-                val = value.get_int();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
-        case nari::FFIType::Double: {
-            double val = 0;
-
-            if (value.is_float()) {
-                val = value.get_float();
-            } else if (value.is_int()) {
-                val = value.get_int();
-            }
-
-            memcpy(ptr, &val, sizeof(val));
-            break;
-        }
-
+        case nari::FFIType::Int8:
+            return write_int<int8_t>(ptr, type, value);
+        case nari::FFIType::UInt8:
+            return write_int<uint8_t>(ptr, type, value);
+        case nari::FFIType::Int16:
+            return write_int<int16_t>(ptr, type, value);
+        case nari::FFIType::UInt16:
+            return write_int<uint16_t>(ptr, type, value);
+        case nari::FFIType::Int32:
+            return write_int<int32_t>(ptr, type, value);
+        case nari::FFIType::Int64:
+            return write_int<int64_t>(ptr, type, value);
+        case nari::FFIType::UInt32:
+            return write_int<uint32_t>(ptr, type, value);
+        case nari::FFIType::UInt64:
+            return write_int<uint64_t>(ptr, type, value);
+        case nari::FFIType::Float:
+            return write_float<float>(ptr, value);
+        case nari::FFIType::Double:
+            return write_float<double>(ptr, value);
         case nari::FFIType::Bool: {
             uint8_t val = 0;
-
             if (value.is_bool()) {
                 val = value.get_bool();
             } else if (value.is_int()) {
                 val = value.get_int() != 0;
             }
-
             memcpy(ptr, &val, sizeof(val));
-            break;
+            return true;
         }
         case nari::FFIType::Pointer: {
             void *val = nullptr;
@@ -695,12 +542,11 @@ static bool write_ffi_scalar(char *ptr, nari::FFIType type, const Value &value, 
                 val = managed_struct_pointer(value_copy);
             }
             memcpy(ptr, &val, sizeof(val));
-            break;
+            return true;
         }
         default:
-            break;
+            return true;
     }
-    return true;
 }
 
 static bool write_ffi_struct(char *buffer, const FFIStructDef &def, const Value &object, std::deque<std::string> *strings = nullptr) {
@@ -1017,109 +863,70 @@ static void store_ffi_argument(std::vector<T> &values, std::vector<void *> &arg_
     arg_pointers.push_back(&values.back());
 }
 
+template <typename T>
+static inline T convert_scalar(const Value &arg) {
+    if constexpr (std::is_floating_point_v<T>) {
+        if (arg.is_float()) {
+            return static_cast<T>(arg.get_float());
+        }
+        if (arg.is_int()) {
+            return static_cast<T>(arg.get_int());
+        }
+        return static_cast<T>(0);
+    } else {
+        if (arg.is_int()) {
+            return static_cast<T>(arg.get_int());
+        }
+        if (arg.is_float()) {
+            return static_cast<T>(arg.get_float());
+        }
+        if constexpr (std::is_unsigned_v<T>) {
+            if (arg.is_bool()) {
+                return static_cast<T>(arg.get_bool() ? 1 : 0);
+            }
+        }
+        return static_cast<T>(0);
+    }
+}
+
 static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType type, const Value &arg) {
     switch (type) {
         case nari::FFIType::Int8:
-            store_ffi_argument(
-                storage.int8_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<int8_t>(arg.get_int())
-                : arg.is_float() ? static_cast<int8_t>(arg.get_float())
-                                 : (int8_t)0
-            );
+            store_ffi_argument(storage.int8_storage, storage.arg_pointers, convert_scalar<int8_t>(arg));
             return true;
         case nari::FFIType::UInt8:
-            store_ffi_argument(
-                storage.uint8_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<uint8_t>(arg.get_int())
-                : arg.is_float() ? static_cast<uint8_t>(arg.get_float())
-                : arg.is_bool()  ? static_cast<uint8_t>((arg.get_bool() ? 1 : 0))
-                                 : (uint8_t)0
-            );
+            store_ffi_argument(storage.uint8_storage, storage.arg_pointers, convert_scalar<uint8_t>(arg));
             return true;
         case nari::FFIType::Int16:
-            store_ffi_argument(
-                storage.int16_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<int16_t>(arg.get_int())
-                : arg.is_float() ? static_cast<int16_t>(arg.get_float())
-                                 : (int16_t)0
-            );
+            store_ffi_argument(storage.int16_storage, storage.arg_pointers, convert_scalar<int16_t>(arg));
             return true;
         case nari::FFIType::UInt16:
-            store_ffi_argument(
-                storage.uint16_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<uint16_t>(arg.get_int())
-                : arg.is_float() ? static_cast<uint16_t>(arg.get_float())
-                : arg.is_bool()  ? static_cast<uint16_t>((arg.get_bool() ? 1 : 0))
-                                 : (uint16_t)0
-            );
+            store_ffi_argument(storage.uint16_storage, storage.arg_pointers, convert_scalar<uint16_t>(arg));
             return true;
         case nari::FFIType::Int32:
-            store_ffi_argument(
-                storage.int32_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<int32_t>(arg.get_int())
-                : arg.is_float() ? static_cast<int32_t>(arg.get_float())
-                                 : (int32_t)0
-            );
+            store_ffi_argument(storage.int32_storage, storage.arg_pointers, convert_scalar<int32_t>(arg));
             return true;
         case nari::FFIType::Int64:
-            store_ffi_argument(
-                storage.int64_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? arg.get_int()
-                : arg.is_float() ? static_cast<int64_t>((arg.get_float()))
-                                 : static_cast<int64_t>(0)
-            );
+            store_ffi_argument(storage.int64_storage, storage.arg_pointers, convert_scalar<int64_t>(arg));
             return true;
         case nari::FFIType::UInt32:
-            store_ffi_argument(
-                storage.uint32_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<uint32_t>(arg.get_int())
-                : arg.is_float() ? static_cast<uint32_t>(arg.get_float())
-                : arg.is_bool()  ? static_cast<uint32_t>((arg.get_bool() ? 1 : 0))
-                                 : static_cast<uint32_t>(0)
-            );
+            store_ffi_argument(storage.uint32_storage, storage.arg_pointers, convert_scalar<uint32_t>(arg));
             return true;
         case nari::FFIType::UInt64:
-            store_ffi_argument(
-                storage.uint64_storage,
-                storage.arg_pointers,
-                arg.is_int()     ? static_cast<uint64_t>(arg.get_int())
-                : arg.is_float() ? static_cast<uint64_t>(arg.get_float())
-                : arg.is_bool()  ? static_cast<uint64_t>((arg.get_bool() ? 1 : 0))
-                                 : static_cast<uint64_t>(0)
-            );
+            store_ffi_argument(storage.uint64_storage, storage.arg_pointers, convert_scalar<uint64_t>(arg));
             return true;
         case nari::FFIType::Float:
-            store_ffi_argument(
-                storage.float_storage,
-                storage.arg_pointers,
-                arg.is_float() ? static_cast<float>(arg.get_float())
-                : arg.is_int() ? static_cast<float>(arg.get_int())
-                               : 0.0f
-            );
+            store_ffi_argument(storage.float_storage, storage.arg_pointers, convert_scalar<float>(arg));
             return true;
         case nari::FFIType::Double:
-            store_ffi_argument(
-                storage.double_storage,
-                storage.arg_pointers,
-                arg.is_float() ? arg.get_float()
-                : arg.is_int() ? static_cast<double>(arg.get_int())
-                               : 0.0
-            );
+            store_ffi_argument(storage.double_storage, storage.arg_pointers, convert_scalar<double>(arg));
             return true;
         case nari::FFIType::Bool:
             store_ffi_argument(
-                storage.bool_storage,
-                storage.arg_pointers,
-                arg.is_bool()  ? static_cast<uint8_t>((arg.get_bool() ? 1 : 0))
-                : arg.is_int() ? static_cast<uint8_t>((arg.get_int() != 0 ? 1 : 0))
-                               : (uint8_t)0
+                storage.bool_storage, storage.arg_pointers,
+                arg.is_bool()  ? static_cast<uint8_t>(arg.get_bool() ? 1 : 0)
+                : arg.is_int() ? static_cast<uint8_t>(arg.get_int() != 0 ? 1 : 0)
+                               : uint8_t{0}
             );
             return true;
         case nari::FFIType::Pointer: {
@@ -1141,6 +948,62 @@ static bool marshal_ffi_scalar_argument(FFIArgStorage &storage, nari::FFIType ty
             return false;
     }
     return false;
+}
+
+union FFIReturnBuffer {
+    int8_t i8;
+    uint8_t u8_int;
+    int16_t i16;
+    uint16_t u16;
+    int32_t i32;
+    int64_t i64;
+    uint32_t u32;
+    uint64_t u64;
+    float f32;
+    double f64;
+    uint8_t u8;
+    void *ptr;
+};
+
+static Value unpack_ffi_return(
+    nari::FFIType return_type, const FFIReturnBuffer &rv, const std::vector<char> *struct_storage = nullptr,
+    const std::shared_ptr<FFIStructDef> &struct_def = nullptr
+) {
+    switch (return_type) {
+        case nari::FFIType::Void:
+            return Value::none();
+        case nari::FFIType::Int8:
+            return Value::make_int(rv.i8);
+        case nari::FFIType::UInt8:
+            return Value::make_int(static_cast<int64_t>(rv.u8_int));
+        case nari::FFIType::Int16:
+            return Value::make_int(rv.i16);
+        case nari::FFIType::UInt16:
+            return Value::make_int(static_cast<int64_t>(rv.u16));
+        case nari::FFIType::Int32:
+            return Value::make_int(rv.i32);
+        case nari::FFIType::Int64:
+            return Value::make_int_checked(rv.i64);
+        case nari::FFIType::UInt32:
+            return Value::make_int(static_cast<int64_t>(rv.u32));
+        case nari::FFIType::UInt64:
+            return rv.u64 <= static_cast<uint64_t>(Value::INT48_MAX) ? Value::make_int(static_cast<int64_t>(rv.u64))
+                                                                     : Value::make_float(static_cast<double>(rv.u64));
+        case nari::FFIType::Float:
+            return Value::make_float(rv.f32);
+        case nari::FFIType::Double:
+            return Value::make_float(rv.f64);
+        case nari::FFIType::Bool:
+            return Value::make_bool(rv.u8 != 0);
+        case nari::FFIType::Pointer:
+            return Value::make_int(static_cast<int64_t>(reinterpret_cast<intptr_t>(rv.ptr)));
+        case nari::FFIType::Struct:
+            if (!struct_storage || !struct_def) {
+                return Value::none();
+            }
+            return read_ffi_struct(struct_storage->data(), *struct_def);
+    }
+    return Value::none();
 }
 
 Value nari::FFICaller::call_function(void *func_ptr, const nari::FFISignature &sig, const std::vector<Value> &args) {
@@ -1218,20 +1081,7 @@ Value nari::FFICaller::call_function(void *func_ptr, const nari::FFISignature &s
         }
     }
 
-    union {
-        int8_t i8;
-        uint8_t u8_int;
-        int16_t i16;
-        uint16_t u16;
-        int32_t i32;
-        int64_t i64;
-        uint32_t u32;
-        uint64_t u64;
-        float f32;
-        double f64;
-        uint8_t u8;
-        void *ptr;
-    } return_value;
+    FFIReturnBuffer return_value;
 
     std::vector<char> struct_return_storage;
     void *return_ptr = &return_value;
@@ -1251,43 +1101,7 @@ Value nari::FFICaller::call_function(void *func_ptr, const nari::FFISignature &s
 
     ffi_call(&cache->cif, FFI_FN(func_ptr), return_ptr, storage.arg_pointers.data());
 
-    switch (sig.return_type) {
-        case nari::FFIType::Void:
-            return Value::none();
-        case nari::FFIType::Int8:
-            return Value::make_int(return_value.i8);
-        case nari::FFIType::UInt8:
-            return Value::make_int(static_cast<int64_t>(return_value.u8_int));
-        case nari::FFIType::Int16:
-            return Value::make_int(return_value.i16);
-        case nari::FFIType::UInt16:
-            return Value::make_int(static_cast<int64_t>(return_value.u16));
-        case nari::FFIType::Int32:
-            return Value::make_int(return_value.i32);
-        case nari::FFIType::Int64:
-            return Value::make_int_checked(return_value.i64);
-        case nari::FFIType::UInt32:
-            return Value::make_int(static_cast<int64_t>(return_value.u32));
-        case nari::FFIType::UInt64:
-            return return_value.u64 <= static_cast<uint64_t>(Value::INT48_MAX) ? Value::make_int(static_cast<int64_t>(return_value.u64))
-                                                                               : Value::make_float(static_cast<double>(return_value.u64));
-        case nari::FFIType::Float:
-            return Value::make_float(return_value.f32);
-        case nari::FFIType::Double:
-            return Value::make_float(return_value.f64);
-        case nari::FFIType::Bool:
-            return Value::make_bool(return_value.u8 != 0);
-        case nari::FFIType::Pointer:
-            return Value::make_int(static_cast<int64_t>(reinterpret_cast<intptr_t>(return_value.ptr)));
-        case nari::FFIType::Struct: {
-            if (!sig.return_struct_def) {
-                return Value::none();
-            }
-            return read_ffi_struct(struct_return_storage.data(), *sig.return_struct_def);
-        }
-    }
-
-    return Value::none();
+    return unpack_ffi_return(sig.return_type, return_value, &struct_return_storage, sig.return_struct_def);
 }
 
 Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISignature &sig, const std::vector<Value> &args) {
@@ -1325,21 +1139,7 @@ Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISig
         marshal_ffi_scalar_argument(storage_v, sig.param_types[i], args[i]);
     }
 
-    union {
-        int8_t i8;
-        uint8_t u8_int;
-        int16_t i16;
-        uint16_t u16;
-        int32_t i32;
-        int64_t i64;
-        uint32_t u32;
-        uint64_t u64;
-        float f32;
-        double f64;
-        uint8_t u8;
-        void *ptr;
-        char struct_buf[256];
-    } return_value;
+    FFIReturnBuffer return_value;
 
     if (storage_v.arg_pointers.size() != cache->param_types.size()) {
         fprintf(stderr, "ERROR: Could not prepare variadic FFI call\n");
@@ -1347,39 +1147,7 @@ Value nari::FFICaller::call_function_variadic(void *func_ptr, const nari::FFISig
     }
     ffi_call(&cache->cif, FFI_FN(func_ptr), &return_value, storage_v.arg_pointers.data());
 
-    switch (sig.return_type) {
-        case nari::FFIType::Void:
-            return Value::none();
-        case nari::FFIType::Int8:
-            return Value::make_int(return_value.i8);
-        case nari::FFIType::UInt8:
-            return Value::make_int(static_cast<int64_t>(return_value.u8_int));
-        case nari::FFIType::Int16:
-            return Value::make_int(return_value.i16);
-        case nari::FFIType::UInt16:
-            return Value::make_int(static_cast<int64_t>(return_value.u16));
-        case nari::FFIType::Int32:
-            return Value::make_int(return_value.i32);
-        case nari::FFIType::Int64:
-            return Value::make_int_checked(return_value.i64);
-        case nari::FFIType::UInt32:
-            return Value::make_int(static_cast<int64_t>(return_value.u32));
-        case nari::FFIType::UInt64:
-            return return_value.u64 <= static_cast<uint64_t>(Value::INT48_MAX) ? Value::make_int(static_cast<int64_t>(return_value.u64))
-                                                                               : Value::make_float(static_cast<double>(return_value.u64));
-        case nari::FFIType::Float:
-            return Value::make_float(return_value.f32);
-        case nari::FFIType::Double:
-            return Value::make_float(return_value.f64);
-        case nari::FFIType::Bool:
-            return Value::make_bool(return_value.u8 != 0);
-        case nari::FFIType::Pointer:
-            return Value::make_int(static_cast<int64_t>(reinterpret_cast<intptr_t>(return_value.ptr)));
-        case nari::FFIType::Struct:
-            return Value::none();
-    }
-
-    return Value::none();
+    return unpack_ffi_return(sig.return_type, return_value);
 }
 
 std::shared_ptr<nari::FFILibrary> nari::FFIRegistry::load_library(const std::string &path) {
@@ -1403,86 +1171,51 @@ std::shared_ptr<nari::FFILibrary> nari::FFIRegistry::load_library(const std::str
     return nullptr;
 }
 
+static void split_env_paths(std::vector<std::string> &paths, const char *env_name, char sep) {
+    const char *env_path = getenv(env_name);
+    if (!env_path) {
+        return;
+    }
+    std::string env_str(env_path);
+    size_t start = 0;
+    size_t end = 0;
+    while ((end = env_str.find(sep, start)) != std::string::npos) {
+        if (end > start) {
+            paths.push_back(env_str.substr(start, end - start));
+        }
+        start = end + 1;
+    }
+    if (start < env_str.length()) {
+        paths.push_back(env_str.substr(start));
+    }
+}
+
 void push_linux_search_paths(std::vector<std::string> &paths) {
     paths.push_back(".");
-
     paths.push_back("/usr/lib");
     paths.push_back("/usr/local/lib");
     paths.push_back("/lib");
     paths.push_back("/usr/lib64");
     paths.push_back("/usr/local/lib64");
     paths.push_back("/lib64");
-
-    // LD_LIBRARY_PATH
-    const char *ld_path = getenv("LD_LIBRARY_PATH");
-    if (ld_path) {
-        std::string ld_str(ld_path);
-        size_t start = 0;
-        size_t end = 0;
-        while ((end = ld_str.find(':', start)) != std::string::npos) {
-            if (end > start) {
-                paths.push_back(ld_str.substr(start, end - start));
-            }
-            start = end + 1;
-        }
-        if (start < ld_str.length()) {
-            paths.push_back(ld_str.substr(start));
-        }
-    }
+    split_env_paths(paths, "LD_LIBRARY_PATH", ':');
 }
 
 void push_windows_search_paths(std::vector<std::string> &paths) {
     paths.push_back(".");
-
     paths.push_back("C:\\Windows\\System32");
     paths.push_back("C:\\Windows");
     paths.push_back("C:\\Windows\\SysWOW64");
-
-    // PATH
-    const char *path = getenv("PATH");
-    if (path) {
-        std::string path_str(path);
-        size_t start = 0;
-        size_t end = 0;
-        while ((end = path_str.find(';', start)) != std::string::npos) {
-            if (end > start) {
-                paths.push_back(path_str.substr(start, end - start));
-            }
-            start = end + 1;
-        }
-        if (start < path_str.length()) {
-            paths.push_back(path_str.substr(start));
-        }
-    }
+    split_env_paths(paths, "PATH", ';');
 }
 
 void push_macos_search_paths(std::vector<std::string> &paths) {
     paths.push_back(".");
-
     paths.push_back("/usr/lib");
     paths.push_back("/usr/local/lib");
     paths.push_back("/opt/homebrew/lib");
-
-    auto get_path_at_env = [&paths](const char *env_var) {
-        const char *env_path = getenv(env_var);
-        if (env_path) {
-            std::string env_str(env_path);
-            size_t start = 0;
-            size_t end = 0;
-            while ((end = env_str.find(':', start)) != std::string::npos) {
-                if (end > start) {
-                    paths.push_back(env_str.substr(start, end - start));
-                }
-                start = end + 1;
-            }
-            if (start < env_str.length()) {
-                paths.push_back(env_str.substr(start));
-            }
-        }
-    };
-
-    get_path_at_env("DYLD_LIBRARY_PATH");
-    get_path_at_env("DYLD_FALLBACK_LIBRARY_PATH");
+    split_env_paths(paths, "DYLD_LIBRARY_PATH", ':');
+    split_env_paths(paths, "DYLD_FALLBACK_LIBRARY_PATH", ':');
 }
 
 std::string nari::FFIRegistry::find_library(const std::string &name) {
@@ -1694,6 +1427,23 @@ extern "C" int ffi_reentry_depth() {
     return g_ffi_reentry_depth;
 }
 
+template <typename T>
+static inline void write_callback_int(void *ret, const Value &result) {
+    // Preserve trampoline semantics: non-int returns become 0 for integer return types.
+    *static_cast<T *>(ret) = result.is_int() ? static_cast<T>(result.get_int()) : 0;
+}
+
+template <typename T>
+static inline void write_callback_float(void *ret, const Value &result) {
+    if (result.is_float()) {
+        *static_cast<T *>(ret) = static_cast<T>(result.get_float());
+    } else if (result.is_int()) {
+        *static_cast<T *>(ret) = static_cast<T>(result.get_int());
+    } else {
+        *static_cast<T *>(ret) = static_cast<T>(0);
+    }
+}
+
 // trampoline function that gets called from C and dispatches to Nari
 void FFICallbackManager::callback_trampoline(ffi_cif *cif, void *ret, void **args, void *user_data) {
     auto *callback = static_cast<FFICallback *>(user_data);
@@ -1706,55 +1456,7 @@ void FFICallbackManager::callback_trampoline(ffi_cif *cif, void *ret, void **arg
     nari_args.reserve(callback->signature.param_types.size());
 
     for (size_t i = 0; i < callback->signature.param_types.size(); i++) {
-        nari::FFIType param_type = callback->signature.param_types[i];
-        void *arg_ptr = args[i];
-
-        switch (param_type) {
-            case nari::FFIType::Void:
-                nari_args.push_back(Value::none());
-                break;
-            case nari::FFIType::Int8:
-                nari_args.push_back(Value::make_int(*static_cast<int8_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::UInt8:
-                nari_args.push_back(Value::make_int(*static_cast<uint8_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::Int16:
-                nari_args.push_back(Value::make_int(*static_cast<int16_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::UInt16:
-                nari_args.push_back(Value::make_int(*static_cast<uint16_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::Int32:
-                nari_args.push_back(Value::make_int(*static_cast<int32_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::Int64:
-                nari_args.push_back(Value::make_int(*static_cast<int64_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::UInt32:
-                nari_args.push_back(Value::make_int(*static_cast<uint32_t *>(arg_ptr)));
-                break;
-            case nari::FFIType::UInt64:
-                nari_args.push_back(Value::make_int(static_cast<int64_t>(*static_cast<uint64_t *>(arg_ptr))));
-                break;
-            case nari::FFIType::Float:
-                nari_args.push_back(Value::make_float(*static_cast<float *>(arg_ptr)));
-                break;
-            case nari::FFIType::Double:
-                nari_args.push_back(Value::make_float(*static_cast<double *>(arg_ptr)));
-                break;
-            case nari::FFIType::Bool:
-                nari_args.push_back(Value::make_bool(*static_cast<uint8_t *>(arg_ptr) != 0));
-                break;
-            case nari::FFIType::Pointer: {
-                void *ptr = *static_cast<void **>(arg_ptr);
-                nari_args.push_back(Value::make_int(reinterpret_cast<int64_t>(ptr)));
-                break;
-            }
-            default:
-                nari_args.push_back(Value::none());
-                break;
-        }
+        nari_args.push_back(read_ffi_scalar(static_cast<const char *>(args[i]), callback->signature.param_types[i]));
     }
 
     // Bump the FFI-reentry depth so the bytecode VM and JIT entry paths can
@@ -1777,46 +1479,34 @@ void FFICallbackManager::callback_trampoline(ffi_cif *cif, void *ret, void **arg
         case nari::FFIType::Void:
             break;
         case nari::FFIType::Int8:
-            *static_cast<int8_t *>(ret) = result.is_int() ? static_cast<int8_t>(result.get_int()) : 0;
+            write_callback_int<int8_t>(ret, result);
             break;
         case nari::FFIType::UInt8:
-            *static_cast<uint8_t *>(ret) = result.is_int() ? static_cast<uint8_t>(result.get_int()) : 0;
+            write_callback_int<uint8_t>(ret, result);
             break;
         case nari::FFIType::Int16:
-            *static_cast<int16_t *>(ret) = result.is_int() ? static_cast<int16_t>(result.get_int()) : 0;
+            write_callback_int<int16_t>(ret, result);
             break;
         case nari::FFIType::UInt16:
-            *static_cast<uint16_t *>(ret) = result.is_int() ? static_cast<uint16_t>(result.get_int()) : 0;
+            write_callback_int<uint16_t>(ret, result);
             break;
         case nari::FFIType::Int32:
-            *static_cast<int32_t *>(ret) = result.is_int() ? static_cast<int32_t>(result.get_int()) : 0;
+            write_callback_int<int32_t>(ret, result);
             break;
         case nari::FFIType::Int64:
-            *static_cast<int64_t *>(ret) = result.is_int() ? result.get_int() : 0;
+            write_callback_int<int64_t>(ret, result);
             break;
         case nari::FFIType::UInt32:
-            *static_cast<uint32_t *>(ret) = result.is_int() ? static_cast<uint32_t>(result.get_int()) : 0;
+            write_callback_int<uint32_t>(ret, result);
             break;
         case nari::FFIType::UInt64:
-            *static_cast<uint64_t *>(ret) = result.is_int() ? static_cast<uint64_t>(result.get_int()) : 0;
+            write_callback_int<uint64_t>(ret, result);
             break;
         case nari::FFIType::Float:
-            if (result.is_float()) {
-                *static_cast<float *>(ret) = static_cast<float>(result.get_float());
-            } else if (result.is_int()) {
-                *static_cast<float *>(ret) = static_cast<float>(result.get_int());
-            } else {
-                *static_cast<float *>(ret) = 0.0f;
-            }
+            write_callback_float<float>(ret, result);
             break;
         case nari::FFIType::Double:
-            if (result.is_float()) {
-                *static_cast<double *>(ret) = result.get_float();
-            } else if (result.is_int()) {
-                *static_cast<double *>(ret) = static_cast<double>(result.get_int());
-            } else {
-                *static_cast<double *>(ret) = 0.0;
-            }
+            write_callback_float<double>(ret, result);
             break;
         case nari::FFIType::Bool:
             if (result.is_bool()) {
@@ -1839,39 +1529,6 @@ void FFICallbackManager::callback_trampoline(ffi_cif *cif, void *ret, void **arg
     }
 }
 
-static ffi_type *get_ffi_type_ptr(nari::FFIType type) {
-    switch (type) {
-        case nari::FFIType::Void:
-            return &ffi_type_void;
-        case nari::FFIType::Int8:
-            return &ffi_type_sint8;
-        case nari::FFIType::UInt8:
-            return &ffi_type_uint8;
-        case nari::FFIType::Int16:
-            return &ffi_type_sint16;
-        case nari::FFIType::UInt16:
-            return &ffi_type_uint16;
-        case nari::FFIType::Int32:
-            return &ffi_type_sint32;
-        case nari::FFIType::Int64:
-            return &ffi_type_sint64;
-        case nari::FFIType::UInt32:
-            return &ffi_type_uint32;
-        case nari::FFIType::UInt64:
-            return &ffi_type_uint64;
-        case nari::FFIType::Float:
-            return &ffi_type_float;
-        case nari::FFIType::Double:
-            return &ffi_type_double;
-        case nari::FFIType::Bool:
-            return &ffi_type_uint8;
-        case nari::FFIType::Pointer:
-            return &ffi_type_pointer;
-        default:
-            return &ffi_type_void;
-    }
-}
-
 void *FFICallbackManager::create_callback(const nari::FFISignature &sig, const Value &nari_func, ScriptRuntime *runtime) {
     if (!nari_func.is_function() || !runtime) {
         fprintf(stderr, "ERROR: Invalid arguments to create_callback\n");
@@ -1885,10 +1542,10 @@ void *FFICallbackManager::create_callback(const nari::FFISignature &sig, const V
 
     callback->param_types.reserve(sig.param_types.size());
     for (auto param_type : sig.param_types) {
-        callback->param_types.push_back(get_ffi_type_ptr(param_type));
+        callback->param_types.push_back(get_ffi_type(param_type, true));
     }
 
-    ffi_type *return_type = get_ffi_type_ptr(sig.return_type);
+    ffi_type *return_type = get_ffi_type(sig.return_type, true);
     ffi_status status =
         ffi_prep_cif(&callback->cif, FFI_DEFAULT_ABI, static_cast<unsigned int>(sig.param_types.size()), return_type, callback->param_types.data());
 

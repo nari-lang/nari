@@ -15,7 +15,6 @@
 #include <climits>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -25,12 +24,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
 
 using json = JsonValue;
 
@@ -47,36 +40,10 @@ std::mutex g_out_mtx;
 // id used for server-initiated events.
 int g_seq = 1;
 
-// If the NARI_DAP_LOG environment variable points to a writable path,
-// every incoming request and outgoing message is appended there
-static FILE *g_log = nullptr;
-static std::mutex g_log_mu;
-
-void log_init() {
-    const char *path = std::getenv("NARI_DAP_LOG");
-    if (path && *path) {
-        g_log = std::fopen(path, "a");
-        if (g_log) {
-            std::fprintf(g_log, "\n==== dap session start (pid=%d) ====\n", static_cast<int>(getpid()));
-            std::fflush(g_log);
-        }
-    }
-}
-
-void log_line(const char *prefix, const std::string &body) {
-    if (!g_log) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(g_log_mu);
-    std::fprintf(g_log, "%s %s\n", prefix, body.c_str());
-    std::fflush(g_log);
-}
-
 void write_message(const json &msg) {
     // error_handler_t::replace: program output and file paths can carry
     // arbitrary bytes, which dump() would otherwise report by throwing.
     std::string body = msg.dump();
-    log_line(">>", body);
     std::lock_guard<std::mutex> lock(g_out_mtx);
     std::cout << "Content-Length: " << body.size() << "\r\n\r\n" << body;
     std::cout.flush();
@@ -204,12 +171,6 @@ static bytecode::Chunk *compile_source_for_debug(const std::string &path) {
     Parser::set_source_filename(path);
     auto funcs = Parser::parse_program_from_source(source);
     auto *chunk = bytecode::compile_bytecode(funcs);
-    if (g_log && chunk) {
-        log_line("--", "compiled " + std::to_string(chunk->functions.size()) + " functions:");
-        for (const auto &fn : chunk->functions) {
-            log_line("  ", std::string("name='") + fn.name + "' source='" + fn.source_file + "' line_map_size=" + std::to_string(fn.line_map.size()));
-        }
-    }
     return chunk;
 }
 
@@ -1058,14 +1019,12 @@ static void dispatch(Server &server, const json &msg) {
 
 int run_dap_server(std::string initial_script, std::vector<std::string> argv) {
     protocol::use_binary_stdio();
-    log_init();
     Server server;
     server.script_path = std::move(initial_script);
     server.argv = std::move(argv);
 
     std::string body;
     while (protocol::read_message(std::cin, body)) {
-        log_line("<<", body);
         // allow_exceptions=false: malformed input yields a discarded value
         // instead of throwing, which this codebase does not use.
         json msg = json::parse(body);

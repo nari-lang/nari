@@ -605,20 +605,28 @@ NumericInfo TypeCheckerImpl::numeric_info(const TypeAnnotation *t) const {
     return info;
 }
 
-bool TypeCheckerImpl::has_string_member(const TypeAnnotation *t) const {
+template <typename Resolve, typename Pred>
+static bool any_union_member(const TypeAnnotation *t, const Resolve &resolve, const Pred &pred) {
     if (!t) {
         return false;
     }
-    auto r = resolve_type(t);
+    auto r = resolve(t);
     if (r->kind == TypeKind::Union) {
         for (const auto &m : r->union_types) {
-            if (has_string_member(m.get())) {
+            if (any_union_member(m.get(), resolve, pred)) {
                 return true;
             }
         }
         return false;
     }
-    return r->kind == TypeKind::Named && !r->is_array && r->name == "string";
+    return pred(r.get());
+}
+
+bool TypeCheckerImpl::has_string_member(const TypeAnnotation *t) const {
+    return any_union_member(
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        [](const TypeAnnotation *r) { return r->kind == TypeKind::Named && !r->is_array && r->name == "string"; }
+    );
 }
 
 bool TypeCheckerImpl::is_named_shape(const TypeAnnotation *t, const char *name) const {
@@ -626,54 +634,29 @@ bool TypeCheckerImpl::is_named_shape(const TypeAnnotation *t, const char *name) 
 }
 
 bool TypeCheckerImpl::contains_unknown(const TypeAnnotation *t) const {
-    if (!t) {
-        return false;
-    }
-    auto r = resolve_type(t);
-    if (r->kind == TypeKind::Union) {
-        for (const auto &m : r->union_types) {
-            if (contains_unknown(m.get())) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return is_named_shape(r.get(), "unknown");
+    return any_union_member(
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        [this](const TypeAnnotation *r) { return is_named_shape(r, "unknown"); }
+    );
 }
 
 bool TypeCheckerImpl::has_top_dynamic_member(const TypeAnnotation *t) const {
-    if (!t) {
-        return false;
-    }
-    auto r = resolve_type(t);
-    if (r->kind == TypeKind::Union) {
-        for (const auto &m : r->union_types) {
-            if (has_top_dynamic_member(m.get())) {
-                return true;
+    return any_union_member(
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        [this](const TypeAnnotation *r) {
+            if (r->kind != TypeKind::Named || r->is_array || r->fixed_array_count > 0) {
+                return false;
             }
+            return r->name == "any" || is_type_param(r->name);
         }
-        return false;
-    }
-    if (r->kind != TypeKind::Named || r->is_array || r->fixed_array_count > 0) {
-        return false;
-    }
-    return r->name == "any" || is_type_param(r->name);
+    );
 }
 
 bool TypeCheckerImpl::has_null_type(const TypeAnnotation *t) const {
-    if (!t) {
-        return false;
-    }
-    auto r = resolve_type(t);
-    if (r->kind == TypeKind::Union) {
-        for (const auto &m : r->union_types) {
-            if (has_null_type(m.get())) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return is_named_shape(r.get(), "null");
+    return any_union_member(
+        t, [this](const TypeAnnotation *x) { return resolve_type(x); },
+        [this](const TypeAnnotation *r) { return is_named_shape(r, "null"); }
+    );
 }
 
 TypeAnnotationPtr TypeCheckerImpl::union_of(const std::vector<TypeAnnotationPtr> &types) const {

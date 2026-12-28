@@ -70,10 +70,6 @@ uint32_t analyze_frozen_builtin(const nari::bytecode::Chunk &chunk, const char *
 // Removes a temporary to_string(x) result consumed only by string interpolation.
 bool fuse_tostring_concat(Func &f, uint32_t tostring_name_idx);
 
-// Prints the redundant expressions that a global CSE pass could remove. Set
-// NARI_IR_GVN_REPORT to enable. Changes nothing.
-void gvn_report(const Func &f, const char *fn_name, uint32_t fn_idx);
-
 // Plans LICM of an array base address and element count out of a read loop.
 // Caches a slot only when nothing in the loop can resize or rebind it.
 // Changes nothing.

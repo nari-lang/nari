@@ -1,6 +1,5 @@
 #ifndef DISABLE_JIT
 #include "asmjit_jit.h"
-#include "asmjit_dump.h"
 #include "asmjit_jit_async.h"
 #include "core_types.h"
 #include "ir.h"
@@ -188,15 +187,12 @@ AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_chunk(const nar
     this->async_pending = false;
     auto fn = ir_compile(chunk, chunk_idx, nullptr, &spec_candidate);
     if (this->async_pending) {
-        // The worker publishes into compiled_fn_vec when it lands. Recording this
-        // chunk as not_compilable would disable it permanently.
+        // The worker publishes into compiled_fn_vec when it lands. 
+        // Recording this chunk as not_compilable would disable it permanently.
         return nullptr;
     }
-    // for parameterized functions, attempt a speculative register-tier
-    // recompile with params typed Int48 (entry tag guards, a failed
-    // guard dispatches to the general-path version just compiled)
-    if (fn && spec_candidate && getenv("NARI_DISABLE_SPEC_JIT") == nullptr && chunk.functions[chunk_idx].param_count > 0 &&
-        chunk.functions[chunk_idx].param_count <= 8) {
+    // for parameterized functions, attempt a speculative register-tier recompile with params typed Int48
+    if (fn && spec_candidate && chunk.functions[chunk_idx].param_count > 0 && chunk.functions[chunk_idx].param_count <= 8) {
         if (CompiledFunc spec = ir_compile(chunk, chunk_idx, fn)) {
             fn = spec;
         }
@@ -209,98 +205,23 @@ AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_chunk(const nar
     return fn;
 }
 
-// Optimizing-IR tier
-//
-// Build SSA IR, then lower it to AsmJIT
+// Optimizing IR tier
 AsmJITMethodCompiler::CompiledFunc
 AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, CompiledFunc spec_fallback, bool *spec_candidate) {
     const bool spec = spec_fallback != nullptr;
-    static const bool kJitReport = getenv("NARI_JIT_REPORT") != nullptr;
     ir::Func irFuncs;
     if (!ir::build(chunk, chunk_idx, irFuncs)) {
-        report(chunk, chunk_idx, "BAIL build (non-P1 op or stack-spans-block)");
         return nullptr;
     }
     ir::optimize(irFuncs);
     ir::mark_bounded_counter_adds(irFuncs, this->global_const_ints, length_method_name_idx_);
 
-    // ---- inlining feasibility census (NARI_INLINE_CENSUS=1, diagnostic only) ----
-    static const bool kInlineCensus = getenv("NARI_INLINE_CENSUS") != nullptr;
-    if (kInlineCensus) {
-        struct Census {
-            uint64_t sites = 0, cap_callee = 0, resolved = 0, small12 = 0, small30 = 0, self_rec = 0;
-            ~Census() {
-                fprintf(
-                    stderr,
-                    "\n[INLINE CENSUS] Call sites in compiled fns: %llu\n"
-                    "  callee is LoadCapture:            %llu (%.1f%%)\n"
-                    "  resolved to a live FunctionData:  %llu (%.1f%%)\n"
-                    "    of which callee code <= 64B:    %llu (%.1f%%)\n"
-                    "    of which callee code <= 160B:   %llu (%.1f%%)\n"
-                    "    self-recursive (refuse):        %llu\n",
-                    static_cast<unsigned long long>(sites),
-                    static_cast<unsigned long long>(cap_callee),
-                    sites ? 100.0 * static_cast<double>(cap_callee) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(resolved),
-                    sites ? 100.0 * static_cast<double>(resolved) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(small12),
-                    sites ? 100.0 * static_cast<double>(small12) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(small30),
-                    sites ? 100.0 * static_cast<double>(small30) / static_cast<double>(sites) : 0.0,
-                    static_cast<unsigned long long>(self_rec)
-                );
-            }
-        };
-        static Census census;
-        for (const auto &in : irFuncs.insts) {
-            if (in.op != ir::Op::Call || in.operands.empty()) {
-                continue;
-            }
-            census.sites++;
-            const ir::Inst &callee_in = irFuncs.insts[in.operands[0]];
-            if (callee_in.op != ir::Op::LoadCapture) {
-                continue;
-            }
-            census.cap_callee++;
-            auto *caps = compile_vm_ ? compile_vm_->jit_captures_raw : nullptr;
-            if (!caps || callee_in.imm_u32 >= caps->size()) {
-                continue;
-            }
-            const Value &cv = *(*caps)[callee_in.imm_u32];
-            if (!cv.is_function()) {
-                continue;
-            }
-            const int32_t fidx = cv.get_function().jit_func_idx;
-            if (fidx < 0 || static_cast<size_t>(fidx) >= chunk.functions.size()) {
-                continue;
-            }
-            census.resolved++;
-            if (static_cast<uint32_t>(fidx) == chunk_idx) {
-                census.self_rec++;
-                continue;
-            }
-            const size_t bytes = chunk.functions[static_cast<uint32_t>(fidx)].code.size();
-            if (bytes <= 64) {
-                census.small12++;
-            }
-            if (bytes <= 160) {
-                census.small30++;
-            }
-        }
-    }
-    // Resolve a Call site to a single pinned closure, or return {ok=false}.
-    // Reads compile_vm_->jit_captures_raw, i.e. the *compiling* caller's
-    // captures, so this is a speculation -- the emitted guard is what makes it
-    // sound, and a failed guard falls back to jit_call_value.
-    // TEMP: A/B the inline strict-eq tag-dispatch tail
-    std::vector<ir::Ty> slot_types;
-    // Initial type inference (no int-array info yet), so MakeArray
-    // initializers and CallMethod push args are typed before
-    // analyze_int_array_slots() inspects them.
+    // resolve a Call site to a single pinned closure, or return {ok=false
+    std::vector<ir::Ty> slot_types; 
+    // MakeArray initializers and CallMethod push args are typed before analyze_int_array_slots() inspects
     ir::infer_types(irFuncs, slot_types, &this->global_const_types, nullptr, spec);
     // identify slots that statically hold an int-only array.
-    // Requires value types from the previous infer_types() to check that init values
-    // and push args are Int48.
+    // Requires value types from the previous infer_types() to check that init values and push args are Int48.
     ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irFuncs);
     ir::mark_fixed_array_bounded_reads(irFuncs, int_arr_slots, length_method_name_idx_);
     ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_);
@@ -320,7 +241,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
     ir::specialize_types(irFuncs);
     if (!ir::verify_checked_arithmetic(irFuncs)) {
-        report(chunk, chunk_idx, "checked arithmetic IR invalid");
         return nullptr;
     }
     ir::fold_redundant_not(irFuncs);
@@ -336,15 +256,12 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     ir::specialize_string_add(irFuncs);
     // Elide temporary to_string(x) results consumed only by string interpolation.
     ir::fuse_tostring_concat(irFuncs, tostring_fuse_name_idx_);
-    // Collapse pure multi-link StrConcat chains into a single StrConcatN call,
-    // then mark any remaining 2-link chains for in-place append lowering.
+    // Collapse pure StrConcat chains into a single StrConcatN call
     ir::fuse_concat_chains(irFuncs);
     ir::fuse_substr_to_number(irFuncs, substr_method_name_idx_, to_number_name_idx_);
     ir::mark_inplace_concat(irFuncs);
     if (spec_candidate) {
-        // These operations are unaffected by parameter type specialization and
-        // are not supported by the register tier. Avoid rebuilding and
-        // optimizing the same IR only to reject it during lowering.
+        // These operations are unaffected by parameter type specialization and are not supported by the register tier.
         for (const ir::Inst &in : irFuncs.insts) {
             switch (in.op) {
                 case ir::Op::StoreGlobal:
@@ -406,31 +323,13 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
             }
         }
     }
-    if (getenv("NARI_IR_DUMP")) {
-        fprintf(stderr, "=== IR for '%s' (func %u) ===\n%s", chunk.functions[chunk_idx].name.c_str(), chunk_idx, ir::dump(irFuncs).c_str());
-    }
-    // quantify cross-block redundant expressions that a future global-CSE/GVN pass could eliminate.
-    // pure analysis: does not touch irFuncs or codegen. Runs on the final typed IR.
-    static const bool kGvnReport = getenv("NARI_IR_GVN_REPORT") != nullptr;
-    if (kGvnReport) {
-        ir::gvn_report(irFuncs, chunk.functions[chunk_idx].name.c_str(), chunk_idx);
-    }
-
     // Heap-allocated so ownership can transfer to the background compile worker.
     // The references below keep every existing `code_holder` / `cc` use unchanged.
     auto code_holder_owned = std::make_unique<CodeHolder>();
     CodeHolder &code_holder = *code_holder_owned;
     code_holder.init(this->rt.environment(), this->rt.cpu_features());
-    StringLogger asm_logger;
-    if (jit_dump_asm_enabled()) {
-        asm_logger.add_flags(FormatFlags::kMachineCode);
-        code_holder.set_logger(&asm_logger);
-    }
     auto cc_owned = std::make_unique<arch::Compiler>(&code_holder);
     arch::Compiler &cc = *cc_owned;
-    if (getenv("NARI_JIT_VALIDATE") != nullptr) {
-        cc.add_diagnostic_options(asmjit::DiagnosticOptions::kValidateAssembler | asmjit::DiagnosticOptions::kValidateIntermediate);
-    }
     FuncNode *func_node = cc.add_func(FuncSignature::build<void, void *>());
     // Density of operations that lower to a helper invoke.
     // Pinning `vm` to a callee-saved register below pays off once per call but costs one register
@@ -486,7 +385,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     Label error_bail = cc.new_label();
     std::vector<asmjit::Label> blabels(irFuncs.blocks.size());
     bool ok = true;
-    ir::Op unhandled_op = ir::Op::Return; // captured for NARI_JIT_REPORT
     ir::BlockId lowering_block = ir::InvalidBlock;
     SlotRegCache slot_cache(cc, irFuncs.num_slots);
 
@@ -501,7 +399,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         slot_types,
         int_arr_slots,
         code_holder,
-        asm_logger,
         cc,
         func_node,
         pin_vm_callee_saved,
@@ -511,7 +408,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         error_bail,
         blabels,
         ok,
-        unhandled_op,
         lowering_block,
         fc,
         slot_cache,
@@ -533,7 +429,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
 
     // speculative mode compiles only the register tier, the general-path version already exists (it's `spec_fallback`).
     if (spec) {
-        report(chunk, chunk_idx, "spec param tier ineligible");
         return nullptr;
     }
 
@@ -632,14 +527,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         }
     }
     if (!ok) {
-        if (kJitReport) {
-            fprintf(
-                stderr,
-                "[JIT] %-30s BAIL general (unhandled op %s)\n",
-                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(),
-                ir::op_name(unhandled_op)
-            );
-        }
         return nullptr; // unhandled op; VM runs this function in the interpreter
     }
 
@@ -654,19 +541,13 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     }
     cc.ret();
     cc.end_func();
-    if (getenv("NARI_JIT_DUMP_NODES") != nullptr) {
-        asmjit::String nodes_sb;
-        asmjit::FormatOptions fo;
-        asmjit::Formatter::format_node_list(nodes_sb, fo, &cc);
-        fprintf(stderr, "==== pre-RA nodes for '%s' ====\n%s\n", chunk.functions[chunk_idx].name.c_str(), nodes_sb.data());
-    }
     // Hand RA+encode to the worker unless something downstream needs the pointer
     // immediately. Spec recompiles are excluded both ways: compile_chunk passes this
     // general-tier pointer in as the spec tier's guard-failure fallback target.
-    const bool will_spec = spec_candidate != nullptr && *spec_candidate && getenv("NARI_DISABLE_SPEC_JIT") == nullptr &&
-                           chunk.functions[chunk_idx].param_count > 0 && chunk.functions[chunk_idx].param_count <= 8;
+    const bool will_spec =
+        spec_candidate != nullptr && *spec_candidate && chunk.functions[chunk_idx].param_count > 0 && chunk.functions[chunk_idx].param_count <= 8;
 
-    if (async_jit_enabled() && spec_fallback == nullptr && !will_spec) {
+    if (spec_fallback == nullptr && !will_spec) {
         auto job = std::make_unique<CompileJob>();
         job->chunk_idx = chunk_idx;
         job->sym = chunk.functions[chunk_idx].name.empty() ? std::string("anon_ir") : chunk.functions[chunk_idx].name + "_ir";
@@ -676,23 +557,10 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         // `cc` and `code_holder` dangle past this point; nothing below touches them.
         enqueue_compile_job(std::move(job));
         this->async_pending = true;
-        report(chunk, chunk_idx, "OK  [ir-stack general path, async RA]");
         return nullptr;
     }
     Error err = cc.finalize();
     if (err != kErrorOk) {
-        if (kJitReport) {
-            fprintf(
-                stderr,
-                "[JIT] %-30s BAIL asmjit finalize err=%u (%s)\n",
-                chunk.functions[chunk_idx].name.empty() ? "<anon>" : chunk.functions[chunk_idx].name.c_str(),
-                static_cast<unsigned>(err),
-                asmjit::DebugUtils::error_as_string(err)
-            );
-            if (jit_dump_asm_enabled()) {
-                fprintf(stderr, "---- partial asm ----\n%s---------------------\n", asm_logger.data());
-            }
-        }
         return nullptr;
     }
     size_t generated_code_size = code_holder.code_size();
@@ -707,8 +575,6 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         register_gdb_jit_function(this, sym, reinterpret_cast<const void *>(fn), generated_code_size);
         perf_jitdump_register(sym, reinterpret_cast<const void *>(fn), generated_code_size);
     }
-    jit_dump_asm(chunk.functions[chunk_idx].name.empty() ? "<anon> [ir]" : chunk.functions[chunk_idx].name + " [ir]", asm_logger.data());
-    report(chunk, chunk_idx, "OK  [ir-stack general path]");
     return fn;
 }
 

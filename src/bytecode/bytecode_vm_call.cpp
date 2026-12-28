@@ -26,6 +26,43 @@ extern "C" int ffi_reentry_depth();
 namespace nari {
 namespace bytecode {
 
+#ifndef DISABLE_JIT
+static NARI_ALWAYS_INLINE Value run_jit_fast_sync(
+    VM &vm, FunctionMeta *fast_func, void (*fast_compiled)(VM *), const Value *args, size_t argc, const Value *receiver, CallFrame *saved_frame_end,
+    Value *saved_stack_end, size_t saved_frame_depth, size_t saved_stack_size
+) {
+    const size_t locals_needed = fast_func->var_names.size();
+    Value *dst = saved_stack_end;
+    const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
+    for (size_t i = 0; i < arg_fill; i++) {
+        dst[i] = args[i];
+    }
+    if (arg_fill < locals_needed) {
+        for (size_t i = arg_fill; i < locals_needed; i++) {
+            dst[i] = Value::none();
+        }
+    }
+    vm.stack.storage_end = dst + locals_needed;
+    CallFrame &frame = vm.push_jit_frame(fast_func, saved_stack_size, Value::none());
+    if (receiver) {
+        frame.receiver = *receiver;
+    }
+    auto *prev_captures = vm.jit_captures_raw;
+    vm.jit_captures_raw = nullptr;
+    vm.jit_call_depth++;
+    fast_compiled(&vm);
+    vm.jit_call_depth--;
+    vm.jit_captures_raw = prev_captures;
+    if (NARI_UNLIKELY(vm.frames.storage_end > saved_frame_end)) {
+        vm.drain_to_depth(saved_frame_depth);
+    }
+    if (NARI_UNLIKELY(vm.jit_bail)) {
+        return Value::none();
+    }
+    return (vm.stack.storage_end > saved_stack_end) ? *--vm.stack.storage_end : Value::none();
+}
+#endif
+
 Value VM::call_function_value_sync(const Value &func_val, const std::vector<Value> &args, const Value *receiver) {
     return call_function_value_span(func_val, args.data(), args.size(), receiver);
 }
@@ -70,40 +107,13 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     }
     if (NARI_LIKELY(
             fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver && !gdb_nari_active &&
-            ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH
+            ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH &&
+            saved_stack_end + fast_func->var_names.size() <= stack.storage_capacity
         )) {
-        const size_t locals_needed = fast_func->var_names.size();
-        if (NARI_LIKELY(saved_stack_end + locals_needed <= stack.storage_capacity)) {
-            Value *dst = saved_stack_end;
-            const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
-            for (size_t i = 0; i < arg_fill; i++) {
-                dst[i] = args[i];
-            }
-            if (arg_fill < locals_needed) {
-                for (size_t i = arg_fill; i < locals_needed; i++) {
-                    dst[i] = Value::none();
-                }
-            }
-            stack.storage_end = dst + locals_needed;
-            push_jit_frame(fast_func, static_cast<size_t>(saved_stack_end - stack.storage_begin), Value::none());
-            auto *prev_captures = jit_captures_raw;
-            jit_captures_raw = nullptr;
-            jit_call_depth++;
-            fast_compiled(this);
-            jit_call_depth--;
-            jit_captures_raw = prev_captures;
-            if (NARI_UNLIKELY(frames.storage_end > saved_frame_end)) {
-                while (frames.storage_end > saved_frame_end) {
-                    if (!execute_instruction()) {
-                        break;
-                    }
-                }
-            }
-            if (NARI_UNLIKELY(jit_bail)) {
-                return Value::none();
-            }
-            return (stack.storage_end > saved_stack_end) ? *--stack.storage_end : Value::none();
-        }
+        return run_jit_fast_sync(
+            *this, fast_func, fast_compiled, args, argc, nullptr, saved_frame_end, saved_stack_end,
+            static_cast<size_t>(saved_frame_end - frames.storage_begin), static_cast<size_t>(saved_stack_end - stack.storage_begin)
+        );
     }
 #endif
     size_t saved_frame_depth = static_cast<size_t>(saved_frame_end - frames.storage_begin);
@@ -119,11 +129,7 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     call_user_function_span(func_idx, args, argc, fn.captures, receiver);
 
     // Execute instructions until this function returns
-    while (frames.size() > saved_frame_depth) {
-        if (!execute_instruction()) {
-            break;
-        }
-    }
+    drain_to_depth(saved_frame_depth);
 
     Value result = Value::none();
     if (stack.size() > saved_stack_size) {
@@ -134,6 +140,8 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
 }
 
 Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t argc, const Value *receiver) {
+    CallFrame *saved_frame_end = frames.storage_end;
+    Value *saved_stack_end = stack.storage_end;
     size_t saved_frame_depth = frames.size();
     size_t saved_stack_size = stack.size();
 
@@ -141,44 +149,12 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
     FunctionMeta *fast_func = &chunk->functions[func_idx];
     auto fast_compiled = fast_func->jit_entry;
     if (NARI_LIKELY(
-            fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 && saved_frame_depth < MAX_CALL_DEPTH
+            fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 &&
+            saved_frame_depth < MAX_CALL_DEPTH && saved_stack_size + fast_func->var_names.size() <= stack.capacity()
         )) {
-        const size_t locals_needed = fast_func->var_names.size();
-        if (NARI_LIKELY(saved_stack_size + locals_needed <= stack.capacity())) {
-            Value *dst = stack.storage_end;
-            const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
-            for (size_t i = 0; i < arg_fill; i++) {
-                dst[i] = args[i];
-            }
-            if (arg_fill < locals_needed) {
-                for (size_t i = arg_fill; i < locals_needed; i++) {
-                    dst[i] = Value::none();
-                }
-            }
-            stack.storage_end = dst + locals_needed;
-            CallFrame &frame = push_jit_frame(fast_func, saved_stack_size, Value::none());
-            if (receiver) {
-                frame.receiver = *receiver;
-            }
-            auto *prev_captures = jit_captures_raw;
-            jit_captures_raw = nullptr;
-            jit_call_depth++;
-            fast_compiled(this);
-            jit_call_depth--;
-            jit_captures_raw = prev_captures;
-            if (NARI_UNLIKELY(frames.size() > saved_frame_depth)) {
-                while (frames.size() > saved_frame_depth) {
-                    if (!execute_instruction()) {
-                        break;
-                    }
-                }
-            }
-            if (NARI_UNLIKELY(jit_bail)) {
-                // Error dispatched while frames were at/below our entry depth
-                return Value::none();
-            }
-            return stack.size() > saved_stack_size ? pop() : Value::none();
-        }
+        return run_jit_fast_sync(
+            *this, fast_func, fast_compiled, args, argc, receiver, saved_frame_end, saved_stack_end, saved_frame_depth, saved_stack_size
+        );
     }
 #endif
 
@@ -186,11 +162,7 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
     // below is naturally skipped in that case -- same contract as call_function_value_span.
     call_user_function_span(func_idx, args, argc, {}, receiver);
 
-    while (frames.size() > saved_frame_depth) {
-        if (!execute_instruction()) {
-            break;
-        }
-    }
+    drain_to_depth(saved_frame_depth);
 
     Value result = Value::none();
     if (stack.size() > saved_stack_size) {
@@ -296,8 +268,6 @@ void VM::register_chunk_functions(size_t from) {
     if (from == 0) {
         runtime->build_variant_descriptors();
     }
-    constexpr const char *export_prefix = "__module_export_";
-    constexpr size_t export_prefix_len = sizeof("__module_export_") - 1;
     for (size_t i = from; i < chunk->functions.size(); i++) {
         FunctionMeta &fmeta = chunk->functions[i];
         fmeta.self_idx = static_cast<uint32_t>(i);
@@ -318,14 +288,8 @@ void VM::register_chunk_functions(size_t from) {
             // If two enums share a variant name the unscoped alias is
             // inherently ambiguous; scoped references remain distinct.
             globals[fmeta.variant_name] = ctor;
-            if (starts_with(name, export_prefix)) {
-                size_t i = export_prefix_len;
-                while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
-                    ++i;
-                }
-                if (i > export_prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
-                    globals[name.substr(i + 2)] = ctor;
-                }
+            if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
+                globals[alias] = ctor;
             }
             continue;
         }
@@ -344,14 +308,8 @@ void VM::register_chunk_functions(size_t from) {
             fd.jit_inline_kind = fmeta.jit_inline_kind;
             fd.jit_inline_imm = fmeta.jit_inline_imm;
 
-            if (starts_with(name, export_prefix)) {
-                size_t i = export_prefix_len;
-                while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
-                    ++i;
-                }
-                if (i > export_prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
-                    globals[name.substr(i + 2)] = globals[name]; // copy with all metadata intact
-                }
+            if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
+                globals[alias] = globals[name]; // copy with all metadata intact
             }
         }
     }
@@ -411,33 +369,16 @@ void VM::reset_execution_state() {
 // A panics leaves the VM reset and ready for the next line
 bool VM::run_repl_line(const FuncList &funcs) {
     reset_execution_state();
-    std::jmp_buf buf;
-    jmp_buf *saved_jmp = overflow_jmp;
-    overflow_jmp = &buf;
-    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
-    const int jmp_val = setjmp(buf);
-    if (jmp_val != 0) {
-        jit_call_depth = 0;
-#ifndef DISABLE_JIT
-        set_jit_captures_raw(nullptr);
-#endif
-        restore_gc_roots(saved_gc_roots);
-    }
+    const int jmp_val = run_with_recovery(false, [&] { eval_compile_run(funcs, ""); });
     if (jmp_val == 1) {
-        overflow_jmp = saved_jmp;
         reset_execution_state();
         return false;
     }
     if (jmp_val == 3) {
-        overflow_jmp = saved_jmp;
         reset_execution_state();
         return true;
     }
-    if (jmp_val == 0) {
-        eval_compile_run(funcs, "");
-    }
     // jmp_val 2/4: error unwound to here. The line is done either way.
-    overflow_jmp = saved_jmp;
     const bool ok = !has_error && !Runtime::g_runtime_error_occurred.load();
     if (!ok) {
         reset_execution_state();

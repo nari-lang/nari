@@ -5,6 +5,7 @@
 #include "abi.h"
 #include "asmjit_jit.h"
 #include "jit_arch.h"
+#include "jit_helpers.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -26,34 +27,6 @@ struct DirectCallee {
     const void *cap0 = nullptr;
     const void *cap1 = nullptr;
     const void *cap2 = nullptr;
-};
-
-// NARI_DCS_CENSUS=1: per-emitted-site tally of why a Call could not become a
-// guarded direct call. Static (site) counts, not dynamic frequency.
-struct DcsCensus {
-    uint64_t sites = 0, argc_gt4 = 0, callee_op[64] = {}, cap_not_ok = 0, cap_oob = 0, not_fn = 0, no_meta = 0, rest_or_cap0 = 0, arity = 0,
-             fill_gt8 = 0, ok = 0;
-    ~DcsCensus() {
-        if (sites == 0) {
-            return;
-        }
-        fprintf(stderr, "\n=== direct-call SITE census (%llu Call sites) ===\n", static_cast<unsigned long long>(sites));
-        auto p = [&](const char *n, uint64_t v) {
-            if (v) {
-                fprintf(stderr, "%10llu  %5.1f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(sites), n);
-            }
-        };
-        p("argc > 4", argc_gt4);
-        p("callee not LoadGlobal/LoadCapture", callee_op[0]);
-        p("captures not resolvable", cap_not_ok);
-        p("capture idx out of range", cap_oob);
-        p("callee value not a function", not_fn);
-        p("no jit_meta", no_meta);
-        p("rest param / Capture0", rest_or_cap0);
-        p("arity mismatch", arity);
-        p("locals-argc > 8", fill_gt8);
-        p("DIRECT OK", ok);
-    }
 };
 
 // Moved verbatim from AsmJITMethodCompiler::ir_compile (asmjit_jit.cpp).
@@ -296,7 +269,6 @@ struct IrEmitContext {
     std::vector<ir::Ty> &slot_types;
     ir::IntArraySlots &int_arr_slots;
     asmjit::CodeHolder &code_holder;
-    asmjit::StringLogger &asm_logger;
     arch::Compiler &cc;
     asmjit::FuncNode *func_node;
     const bool &pin_vm_callee_saved;
@@ -306,7 +278,6 @@ struct IrEmitContext {
     asmjit::Label &error_bail;
     std::vector<asmjit::Label> &blabels;
     bool &ok;
-    ir::Op &unhandled_op;
     ir::BlockId &lowering_block;
     FinishCache &fc;
     SlotRegCache &slot_cache;
@@ -314,11 +285,50 @@ struct IrEmitContext {
     arch::Gp &cmp_scratch;
 };
 
-// Asm dump helper (moved from asmjit_jit.cpp; shared by all lowering TUs).
-void jit_dump_asm(const std::string &func_name, const char *asm_text, uint64_t extra_addr = 0, const char *extra_name = nullptr);
-
 // Pure opcode predicate (no capture in its original lambda form).
 bool is_cmp_op(ir::Op op);
+inline arch::CC::Cond ir_cmp_to_cc(ir::Op op) {
+    switch (op) {
+        case ir::Op::DynCmpLt:
+        case ir::Op::ICmpLt:
+            return arch::CC::kLT;
+        case ir::Op::DynCmpLe:
+        case ir::Op::ICmpLe:
+            return arch::CC::kLE;
+        case ir::Op::DynCmpGt:
+        case ir::Op::ICmpGt:
+            return arch::CC::kGT;
+        case ir::Op::DynCmpGe:
+        case ir::Op::ICmpGe:
+            return arch::CC::kGE;
+        case ir::Op::DynCmpEq:
+        case ir::Op::DynStrictCmpEq:
+        case ir::Op::ICmpEq:
+            return arch::CC::kEQ;
+        default:
+            return arch::CC::kNE;
+    }
+}
+inline const void *dyn_cmp_helper(ir::Op op) {
+    switch (op) {
+        case ir::Op::DynCmpLt:
+            return reinterpret_cast<const void *>(jit_lt);
+        case ir::Op::DynCmpLe:
+            return reinterpret_cast<const void *>(jit_le);
+        case ir::Op::DynCmpGt:
+            return reinterpret_cast<const void *>(jit_gt);
+        case ir::Op::DynCmpGe:
+            return reinterpret_cast<const void *>(jit_ge);
+        case ir::Op::DynCmpEq:
+            return reinterpret_cast<const void *>(jit_eq);
+        case ir::Op::DynStrictCmpEq:
+            return reinterpret_cast<const void *>(jit_strict_eq);
+        case ir::Op::DynStrictCmpNe:
+            return reinterpret_cast<const void *>(jit_strict_ne);
+        default:
+            return reinterpret_cast<const void *>(jit_ne);
+    }
+}
 // Register allocator helper: needs no compiler instance, only shared context.
 arch::Gp vm_arg0(IrEmitContext &ctx);
 arch::Gp emit_ir_slot_addr(IrEmitContext &ctx, uint32_t slot, const char *name);

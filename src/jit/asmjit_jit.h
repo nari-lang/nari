@@ -123,7 +123,6 @@ class AsmJITMethodCompiler : public MethodJITBase {
   private:
     // ir_compile lowering helpers (defined in src/jit/ir_emit_*.cpp).
     // Each takes the shared IrEmitContext explicitly; see ir_emit.h.
-    static void report(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, const char *what);
     DirectCallee resolve_direct_callee(IrEmitContext &ctx, const ir::Inst &in, uint32_t argc);
     void call0(IrEmitContext &ctx, const void *helper);
     void emit_call_typeof(IrEmitContext &ctx);

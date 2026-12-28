@@ -6,7 +6,6 @@
 #ifndef DISABLE_JIT
 
 #include "asmjit_jit_async.h"
-#include "asmjit_dump.h"
 #include "asmjit_jit.h"
 
 #include <algorithm>
@@ -111,16 +110,9 @@ void enqueue_compile_job(std::unique_ptr<CompileJob> job) {
     std::lock_guard<std::mutex> lock(g_jobs_mtx);
     if (!g_worker_started) {
         g_worker_started = true;
-        // RA+encode is independent per function. Bound the environment override
-        // so an invalid value cannot create an unbounded number of threads.
-        unsigned n = 2;
-        if (const char *e = getenv("NARI_JIT_WORKERS")) {
-            char *end = nullptr;
-            const long parsed = std::strtol(e, &end, 10);
-            if (end != e && *end == '\0') {
-                n = static_cast<unsigned>(std::clamp(parsed, 1L, 8L));
-            }
-        }
+        // RA+encode is independent per function; two workers keep the main
+        // thread compiling while background jobs drain.
+        constexpr unsigned n = 2;
         for (unsigned i = 0; i < n; i++) {
             g_workers.emplace_back(compile_worker_main);
         }
@@ -129,13 +121,6 @@ void enqueue_compile_job(std::unique_ptr<CompileJob> job) {
     ++g_jobs_active;
     g_jobs.push_back(std::move(job));
     g_jobs_cv.notify_one();
-}
-
-bool async_jit_enabled() {
-    // asm dumping attaches a stack-local StringLogger to the CodeHolder, which would dangle once the frame goes away
-    static const bool on = getenv("NARI_DISABLE_ASYNC_JIT") == nullptr && !jit_dump_asm_enabled() && getenv("NARI_JIT_VALIDATE") == nullptr &&
-                           getenv("NARI_JIT_DUMP_NODES") == nullptr;
-    return on;
 }
 
 void AsmJITMethodCompiler::publish_async(uint32_t chunk_idx, asmjit::CodeHolder *holder, const std::string &sym) {

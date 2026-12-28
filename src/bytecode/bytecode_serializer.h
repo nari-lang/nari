@@ -680,10 +680,7 @@ class BytecodeSerializer {
     static void write_f64(std::vector<uint8_t> &buf, double v) {
         uint64_t u;
         memcpy(&u, &v, sizeof(u));
-        for (int i = 0; i < 8; i++) {
-            buf.push_back(u & 0xFF);
-            u >>= 8;
-        }
+        write_u64(buf, u);
     }
 
     static void write_string(std::vector<uint8_t> &buf, const std::string &s) {
@@ -706,11 +703,7 @@ class BytecodeSerializer {
             return data[pos++];
         }
         int8_t i8() {
-            if (!ok || pos + 1 > length) {
-                ok = false;
-                return 0;
-            }
-            return static_cast<int8_t>(data[pos++]);
+            return static_cast<int8_t>(u8());
         }
         uint16_t u16() {
             if (!ok || pos + 2 > length) {
@@ -768,14 +761,7 @@ class BytecodeSerializer {
             return v;
         }
         double f64() {
-            if (!ok || pos + 8 > length) {
-                ok = false;
-                return 0.0;
-            }
-            uint64_t u = 0;
-            for (int i = 0; i < 8; i++) {
-                u |= static_cast<uint64_t>(data[pos++]) << (i * 8);
-            }
+            uint64_t u = u64();
             double v = 0.0;
             memcpy(&v, &u, sizeof(v));
             return v;

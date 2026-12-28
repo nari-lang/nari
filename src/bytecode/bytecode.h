@@ -256,6 +256,21 @@ inline uint64_t leaf_method_deopt_stub(VM *, void *) noexcept {
     return kLeafDeoptSentinel;
 }
 
+inline std::string strip_module_export_prefix(const std::string &name) {
+    constexpr const char *prefix = "__module_export_";
+    constexpr size_t prefix_len = sizeof("__module_export_") - 1;
+    if (starts_with(name, prefix)) {
+        size_t i = prefix_len;
+        while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+            ++i;
+        }
+        if (i > prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
+            return name.substr(i + 2);
+        }
+    }
+    return {};
+}
+
 struct FunctionMeta {
     // index of this meta within Chunk::functions; set during registration. Replaces
     // pointer arithmetic off functions.data(), which a deque cannot provide.
@@ -328,16 +343,8 @@ struct FunctionMeta {
         if (starts_with(name, top_level_pfx)) {
             return "<top level>";
         }
-        constexpr const char *prefix = "__module_export_";
-        constexpr size_t prefix_len = sizeof("__module_export_") - 1;
-        if (starts_with(name, prefix)) {
-            size_t i = prefix_len;
-            while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
-                i++;
-            }
-            if (i > prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
-                return name.substr(i + 2);
-            }
+        if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
+            return alias;
         }
         return name;
     }
@@ -389,46 +396,11 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
         p += w;
     }
 
-    // Skip any leading CHECK_TYPE parameter preamble if it exists.
-    size_t base = 0;
-    {
-        size_t pc = 0;
-        while (pc + 11 <= func_code.size()) {
-            if (static_cast<OpCode>(func_code[pc]) != OpCode::OP_LOAD_VAR) {
-                break;
-            }
-            if (static_cast<OpCode>(func_code[pc + 3]) != OpCode::OP_CHECK_TYPE) {
-                break;
-            }
-            if (func_code[pc + 6] != 0) {
-                break; // ctx=0
-            }
-            if (static_cast<OpCode>(func_code[pc + 7]) != OpCode::OP_STORE_VAR) {
-                break;
-            }
-            if (static_cast<OpCode>(func_code[pc + 10]) != OpCode::OP_POP) {
-                break;
-            }
-            pc += 11;
-        }
-        base = pc;
-    }
-
-    // Check if offset `end_off` is a valid inlineable body terminator:
-    // bare RETURN, or CHECK_TYPE(ctx=1, 4 bytes) then RETURN.
+    // Check if offset `end_off` is a valid inlineable body terminator (OP_CHECK_TYPE
+    // functions already bailed out above).
+    constexpr size_t base = 0;
     auto is_return_end = [&](size_t end_off) -> bool {
-        if (end_off >= func_code.size()) {
-            return false;
-        }
-        if (static_cast<OpCode>(func_code[end_off]) == OpCode::OP_RETURN) {
-            return true;
-        }
-        if (end_off + 4 < func_code.size() && static_cast<OpCode>(func_code[end_off]) == OpCode::OP_CHECK_TYPE &&
-            func_code[end_off + 3] == 1 && // ctx=1 = return check
-            static_cast<OpCode>(func_code[end_off + 4]) == OpCode::OP_RETURN) {
-            return true;
-        }
-        return false;
+        return end_off < func_code.size() && static_cast<OpCode>(func_code[end_off]) == OpCode::OP_RETURN;
     };
 
     // 0-arg closure getter: LOAD_CAPTURE(0) [CHECK_TYPE] RETURN.
@@ -972,6 +944,23 @@ class VM {
     ClassInstancePtr current_instance = nullptr;
     std::string current_class_name;
 
+    struct ClassContextScope {
+        VM &vm;
+        ClassInstancePtr saved_instance;
+        std::string saved_class;
+        ClassContextScope(VM &v, ClassInstance *inst, const std::string &cls)
+            : vm(v), saved_instance(v.current_instance), saved_class(std::move(v.current_class_name)) {
+            vm.current_instance = inst;
+            vm.current_class_name = cls;
+        }
+        ~ClassContextScope() {
+            vm.current_instance = saved_instance;
+            vm.current_class_name = std::move(saved_class);
+        }
+        ClassContextScope(const ClassContextScope &) = delete;
+        ClassContextScope &operator=(const ClassContextScope &) = delete;
+    };
+
     // runtime error flag, set by JIT helpers or execute_instruction on unrecoverable error.
     bool has_error = false;
     // Last fatal panic text, for host-side recovery diagnostics.
@@ -1037,6 +1026,45 @@ class VM {
 
     // execution
     bool execute_instruction();
+    NARI_ALWAYS_INLINE void drain_to_depth(size_t depth) {
+        while (frames.size() > depth) {
+            if (!execute_instruction()) {
+                break;
+            }
+        }
+    }
+    void drain_frames();
+    template <typename Fn>
+    int run_with_recovery(bool retry_on_caught, Fn &&fn) {
+        std::jmp_buf buf;
+        std::jmp_buf *saved_jmp = overflow_jmp;
+        overflow_jmp = &buf;
+        const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
+        const int jmp_val = setjmp(buf);
+        if (jmp_val != 0) {
+            jit_call_depth = 0;
+#ifndef DISABLE_JIT
+            set_jit_captures_raw(nullptr);
+#endif
+            restore_gc_roots(saved_gc_roots);
+        }
+        if (jmp_val == 0 || (retry_on_caught && jmp_val == 2)) {
+            fn();
+        }
+        overflow_jmp = saved_jmp;
+        return jmp_val;
+    }
+    bool dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread = false);
+    bool dispatch_callable_value(const Value &func, std::vector<Value> &&args, const Value *receiver, const std::string *fatal_method_name);
+    void handle_call_stack_overflow();
+    void pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed);
+    NARI_ALWAYS_INLINE void finish_call_frame(
+        FunctionMeta *func, uint32_t func_idx, size_t slot_base, const Value &closure_root, const CapturesList &cell_captures, const Value *receiver
+#ifndef DISABLE_JIT
+        ,
+        void (*compiled)(VM *)
+#endif
+    );
     Value call_builtin(const std::string &name, Value *argv, size_t argc);
     Value call_builtin_member(ScriptRuntime::BuiltinFn fn, Value *argv, size_t argc);
     // pushes a builtin's return value, but first promotes any pending
@@ -1116,8 +1144,7 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
 // Safe because calls resolve by name at runtime (OP_CALL carries a name label)
 AppendedCode compile_bytecode_append(Chunk *existing, const FuncList &functions, const std::string &entry_name);
 
-// Print a full disassembly of a compiled chunk (used by naric --dump and the
-// NARI_DUMP_CHUNK runtime debug hook).
+// Print a full disassembly of a compiled chunk (used by naric --dump and GDB helpers).
 void dump_chunk(const Chunk &chunk);
 // Print one function or a module's bytecode range within <main>.
 void dump_function_range(const Chunk &chunk, uint32_t func_idx, size_t begin_pc, size_t end_pc);

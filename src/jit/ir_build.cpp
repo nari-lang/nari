@@ -95,7 +95,6 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
     }
     const FunctionMeta &func_meta = chunk.functions[func_idx];
     const ByteArray &code = func_meta.code;
-    static const bool kBuildReport = getenv("NARI_IR_BUILD_REPORT") != nullptr;
     if (code.empty()) {
         return false;
     }
@@ -116,9 +115,6 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
             w = static_cast<int>(nari::bytecode::decoded_instruction_size(code, pc));
         }
         if (w == 0) {
-            if (kBuildReport) {
-                fprintf(stderr, "[IR-BUILD] %s: non-P1 opcode %s at pc=%zu\n", func_meta.name.c_str(), nari::bytecode::opcode_name(op), pc);
-            }
             return false; // non-P1 opcode
         }
         if (op == OpCode::OP_JUMP || op == OpCode::OP_JUMP_IF_FALSE || op == OpCode::OP_JUMP_IF_TRUE || op == OpCode::OP_JUMP_IF_NONE) {

@@ -363,14 +363,28 @@ void VM::ensure_static_fields_inited(const std::string &class_name, const nari::
 
     auto it = chunk->class_static_init_idx.find(class_decl);
     if (it != chunk->class_static_init_idx.end()) {
-        auto saved_instance = current_instance;
-        std::string saved_class = current_class_name;
-        current_instance = nullptr;
-        current_class_name = class_name;
+        ClassContextScope ctx_scope(*this, nullptr, class_name);
         call_class_function_sync(it->second, nullptr, 0, nullptr);
-        current_instance = saved_instance;
-        current_class_name = saved_class;
     }
+}
+
+static ClassLayout *get_or_create_class_layout(const std::string &class_name, const std::vector<const nari::ClassField *> &all_fields) {
+    auto &layout_reg = class_layout_registry();
+    auto layout_it = layout_reg.find(class_name);
+    if (layout_it == layout_reg.end()) {
+        ClassLayout layout;
+        layout.names.reserve(all_fields.size());
+        layout.index.reserve(all_fields.size());
+        for (size_t i = 0; i < all_fields.size(); i++) {
+            layout.names.push_back(all_fields[i]->name);
+            layout.index[all_fields[i]->name] = i;
+            if (all_fields[i]->visibility == nari::Visibility::Private) {
+                layout.private_fields.insert(all_fields[i]->name);
+            }
+        }
+        layout_it = layout_reg.emplace(class_name, std::move(layout)).first;
+    }
+    return &layout_it->second;
 }
 
 // Min args = params with no default.
@@ -420,26 +434,7 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
     bc_collect_all_fields(class_decl, all_fields);
 
     // register class layout once (shared across all instances)
-    auto &layout_reg = class_layout_registry();
-    if (layout_reg.find(class_name) == layout_reg.end()) {
-        ClassLayout layout;
-        layout.names.reserve(all_fields.size());
-        layout.index.reserve(all_fields.size());
-        for (size_t i = 0; i < all_fields.size(); i++) {
-            layout.names.push_back(all_fields[i]->name);
-            layout.index[all_fields[i]->name] = i;
-            if (all_fields[i]->visibility == nari::Visibility::Private) {
-                layout.private_fields.insert(all_fields[i]->name);
-            }
-        }
-        layout_reg.emplace(class_name, std::move(layout));
-    }
-    auto layout_it = layout_reg.find(class_name);
-    if (layout_it == layout_reg.end()) {
-        fprintf(stderr, "bytecode: missing layout for class '%s'\n", class_name.c_str());
-        return Value::none();
-    }
-    instance->layout = &layout_it->second;
+    instance->layout = get_or_create_class_layout(class_name, all_fields);
 
     // fields start empty; the compiled initializer assigns each declared default in MRO order
     instance->field_values.clear();
@@ -458,14 +453,9 @@ Value VM::instantiate_class(const std::string &class_name, std::vector<Value> ar
     auto init_it = chunk->class_init_idx.find(class_decl);
     if (init_it != chunk->class_init_idx.end()) {
         Value recv = Value::from_class_instance(instance);
-        ClassInstancePtr saved_instance = current_instance;
-        std::string saved_class = current_class_name;
         // keeps the half-built instance GC-rooted and lets defaults/ctor touch private fields
-        current_instance = instance;
-        current_class_name = class_name;
+        ClassContextScope ctx_scope(*this, instance, class_name);
         call_class_function_sync(init_it->second, args.data(), args.size(), &recv);
-        current_instance = saved_instance;
-        current_class_name = saved_class;
     }
 
     return Value::from_class_instance(instance);
@@ -486,22 +476,7 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
         }
         std::vector<const nari::ClassField *> all_fields;
         bc_collect_all_fields(class_decl, all_fields);
-        auto &layout_reg = class_layout_registry();
-        auto layout_it = layout_reg.find(class_name);
-        if (layout_it == layout_reg.end()) {
-            ClassLayout layout;
-            layout.names.reserve(all_fields.size());
-            layout.index.reserve(all_fields.size());
-            for (size_t i = 0; i < all_fields.size(); i++) {
-                layout.names.push_back(all_fields[i]->name);
-                layout.index[all_fields[i]->name] = i;
-                if (all_fields[i]->visibility == nari::Visibility::Private) {
-                    layout.private_fields.insert(all_fields[i]->name);
-                }
-            }
-            layout_it = layout_reg.emplace(class_name, std::move(layout)).first;
-        }
-        ic.layout = &layout_it->second;
+        ic.layout = get_or_create_class_layout(class_name, all_fields);
         ic.field_count = static_cast<uint32_t>(all_fields.size());
         const nari::ClassMethod *ctor = bc_find_method(class_decl, "init");
         if (ctor && ctor->is_constructor) {
@@ -524,13 +499,8 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
 
     if (NARI_LIKELY(ic.init_func_idx != UINT32_MAX)) {
         Value recv = Value::from_class_instance(instance);
-        ClassInstancePtr saved_instance = current_instance;
-        std::string saved_class = std::move(current_class_name);
-        current_instance = instance;
-        current_class_name = class_name;
+        ClassContextScope ctx_scope(*this, instance, class_name);
         call_class_function_sync(ic.init_func_idx, args, argc, &recv);
-        current_instance = saved_instance;
-        current_class_name = std::move(saved_class);
     }
 
     return Value::from_class_instance(instance);
@@ -561,17 +531,8 @@ Value VM::call_class_method(ClassInstance *instance, const std::string &method_n
     }
 
     Value recv = Value::from_class_instance(instance);
-    ClassInstancePtr saved_instance = current_instance;
-    std::string saved_class = current_class_name;
-    current_instance = instance;
-    current_class_name = instance->class_name;
-
-    Value return_value = call_class_function_sync(it->second, args.data(), args.size(), &recv);
-
-    current_instance = saved_instance;
-    current_class_name = saved_class;
-
-    return return_value;
+    ClassContextScope ctx_scope(*this, instance, instance->class_name);
+    return call_class_function_sync(it->second, args.data(), args.size(), &recv);
 }
 
 bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_idx, uint32_t &out_func_idx, bool &out_is_private) {
@@ -760,16 +721,65 @@ bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_cap
 }
 #endif
 
+void VM::handle_call_stack_overflow() {
+    fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
+    has_error = true;
+    if (jit_call_depth > 0) {
+        jit_bail = true;
+    } else if (this->overflow_jmp) {
+        std::longjmp(*this->overflow_jmp, 1);
+    }
+}
+
+void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed) {
+    const Value missing_arg = Value::none();
+    for (size_t i = 0; i < locals_needed; i++) {
+        if (i < rest_idx) {
+            stack.push_back(i < argc ? args[i] : missing_arg);
+        } else if (i == rest_idx) {
+            std::vector<Value> rest_arr;
+            for (size_t j = rest_idx; j < argc; j++) {
+                rest_arr.push_back(args[j]);
+            }
+            stack.push_back(Value::make_array(std::move(rest_arr)));
+        } else {
+            stack.push_back(Value::none());
+        }
+    }
+}
+
+void VM::finish_call_frame(
+    FunctionMeta *func, uint32_t func_idx, size_t slot_base, const Value &closure_root, const CapturesList &cell_captures, const Value *receiver
+#ifndef DISABLE_JIT
+    ,
+    JitMethodEntry compiled
+#endif
+) {
+    CallFrame &frame = push_jit_frame(func, slot_base, closure_root);
+    if (receiver) {
+        frame.receiver = *receiver;
+    }
+    // Root captures on the frame before any JIT call: compiled code can
+    // overwrite jit_captures_raw with a callee's captures and trigger GC.
+    if (cell_captures) {
+        frame.captures = cell_captures;
+    }
+
+#ifndef NARI_BYTECODE_ONLY
+    if (NARI_UNLIKELY(gdb_nari_active)) {
+        gdb_nari_note_function(*this, func_idx);
+    }
+#endif
+
+#ifndef DISABLE_JIT
+    invoke_jit_method(compiled, cell_captures);
+#endif
+}
+
 // no alloc version of call_user_function
 void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t argc, const CapturesList &cell_captures, const Value *receiver) {
     if (frames.size() >= MAX_CALL_DEPTH) {
-        fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
-        has_error = true;
-        if (jit_call_depth > 0) {
-            jit_bail = true;
-        } else if (this->overflow_jmp) {
-            std::longjmp(*this->overflow_jmp, 1);
-        }
+        handle_call_stack_overflow();
         return;
     }
 
@@ -803,21 +813,7 @@ void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t ar
             args_ptr = arg_vec.data();
         }
         stack.resize(slot_base);
-
-        size_t rest_idx = func->rest_param_index;
-        for (size_t i = 0; i < locals_needed; i++) {
-            if (i < rest_idx) {
-                stack.push_back(i < argc ? args_ptr[i] : missing_arg);
-            } else if (i == rest_idx) {
-                std::vector<Value> rest_arr;
-                for (size_t j = rest_idx; j < argc; j++) {
-                    rest_arr.push_back(args_ptr[j]);
-                }
-                stack.push_back(Value::make_array(std::move(rest_arr)));
-            } else {
-                stack.push_back(Value::none());
-            }
-        }
+        pack_rest_args(args_ptr, argc, func->rest_param_index, locals_needed);
     } else {
         // Shift arguments over the function slot in place. The destination
         // precedes the source, so the one-slot overlap is safe going forward.
@@ -836,39 +832,17 @@ void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t ar
         }
     }
 
-    CallFrame &frame = push_jit_frame(func, slot_base, closure_root);
-    if (receiver) {
-        frame.receiver = *receiver;
-    }
-    // Root captures on the frame before any JIT call: compiled code can
-    // overwrite jit_captures_raw with a callee's captures and trigger GC.
-    if (cell_captures) {
-        frame.captures = cell_captures;
-    }
-
-#ifndef NARI_BYTECODE_ONLY
-    if (NARI_UNLIKELY(gdb_nari_active)) {
-        gdb_nari_note_function(*this, func_idx);
-    }
-#endif
-
+    finish_call_frame(func, func_idx, slot_base, closure_root, cell_captures, receiver
 #ifndef DISABLE_JIT
-    if (invoke_jit_method(compiled, cell_captures)) {
-        return;
-    }
+        , compiled
 #endif
+    );
 }
 
 // Span variant of call_user_function for runtime re-entry, this avoids creating a Vector<Value>.
 void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t argc, const CapturesList &cell_captures, const Value *receiver) {
     if (frames.size() >= MAX_CALL_DEPTH) {
-        fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
-        has_error = true;
-        if (jit_call_depth > 0) {
-            jit_bail = true;
-        } else if (this->overflow_jmp) {
-            std::longjmp(*this->overflow_jmp, 1);
-        }
+        handle_call_stack_overflow();
         return;
     }
 
@@ -884,22 +858,8 @@ void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t ar
     const Value missing_arg = Value::none();
 
     if (NARI_UNLIKELY(func->rest_param_index >= 0)) {
-        // pack extra args into the rest array (same as call_user_function)
-        size_t rest_idx = func->rest_param_index;
         std::vector<Value> argv(args, args + argc);
-        for (size_t i = 0; i < locals_needed; i++) {
-            if (i < rest_idx) {
-                stack.push_back(i < argv.size() ? argv[i] : missing_arg);
-            } else if (i == rest_idx) {
-                std::vector<Value> rest_arr;
-                for (size_t j = rest_idx; j < argv.size(); j++) {
-                    rest_arr.push_back(argv[j]);
-                }
-                stack.push_back(Value::make_array(std::move(rest_arr)));
-            } else {
-                stack.push_back(Value::none());
-            }
-        }
+        pack_rest_args(argv.data(), argv.size(), func->rest_param_index, locals_needed);
     } else {
         size_t need = slot_base + locals_needed;
         Value arg_buf[8];
@@ -929,24 +889,11 @@ void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t ar
         stack.storage_end = dst + locals_needed;
     }
 
-    CallFrame &frame = push_jit_frame(func, slot_base, Value::none());
-    if (receiver) {
-        frame.receiver = *receiver;
-    }
-    // Root captures on the frame before any JIT call (see above).
-    if (cell_captures) {
-        frame.captures = cell_captures;
-    }
-
-#ifndef NARI_BYTECODE_ONLY
-    if (NARI_UNLIKELY(gdb_nari_active)) {
-        gdb_nari_note_function(*this, func_idx);
-    }
-#endif
-
+    finish_call_frame(func, func_idx, slot_base, Value::none(), cell_captures, receiver
 #ifndef DISABLE_JIT
-    invoke_jit_method(compiled, cell_captures);
+        , compiled
 #endif
+    );
 }
 
 } // namespace bytecode

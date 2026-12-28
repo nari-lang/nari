@@ -108,6 +108,30 @@ void pop_error_context() {
     }
 }
 
+void report_fatal_at(const std::string &msg, const std::string &fname, int line, int col, bool with_loc_suffix) {
+    fprintf(stderr, "Exception at %s:%d:%d\n", fname.c_str(), line, col);
+    if (with_loc_suffix) {
+        fprintf(stderr, "  %s %s:%d:%d\n", msg.c_str(), fname.c_str(), line, col);
+    } else {
+        fprintf(stderr, "  %s\n", msg.c_str());
+    }
+
+    nari::print_source_context(fname, line, col);
+
+    // prints out a trace of included files up to this point
+    if (!error_contexts.empty()) {
+        for (int i = static_cast<int>(error_contexts.size()) - 1; i >= 0; --i) {
+            if (with_loc_suffix) {
+                fprintf(stderr, "  included from %s:%d:%d\n", error_contexts[i].c_str(), line, col);
+            } else {
+                fprintf(stderr, "  included from %s\n", error_contexts[i].c_str());
+            }
+        }
+    }
+
+    std::exit(1);
+}
+
 // prints filename:line:col header + message, and then exits.
 // (declared in parser/lexer.h so the lexer can report lexical errors.)
 void fatal_error(const std::string &msg, const Token *tok) {
@@ -121,19 +145,7 @@ void fatal_error(const std::string &msg, const Token *tok) {
         c = tok->col;
     }
 
-    fprintf(stderr, "Exception at %s:%d:%d\n", fname.c_str(), l, c);
-    fprintf(stderr, "  %s\n", msg.c_str());
-
-    nari::print_source_context(fname, l, c);
-
-    // prints out a trace of included files up to this point
-    if (!error_contexts.empty()) {
-        for (int i = static_cast<int>(error_contexts.size()) - 1; i >= 0; --i) {
-            fprintf(stderr, "  included from %s\n", error_contexts[i].c_str());
-        }
-    }
-
-    exit(1);
+    report_fatal_at(msg, fname, l, c, false);
 }
 
 } // namespace Parser

@@ -90,7 +90,7 @@ inline uint32_t intern_field(const std::string &name) {
     struct LongNameEntry {
         uint64_t key = 0;
         uint32_t len = 0;
-        uint32_t fid = UINT32_MAX;
+        uint32_t fid = 0;
     };
     static LongNameEntry long_cache[4096];
     uint64_t first;
@@ -99,7 +99,7 @@ inline uint32_t intern_field(const std::string &name) {
     std::memcpy(&last, name.data() + len - sizeof(last), sizeof(last));
     uint64_t key = first ^ (last * 0x9E3779B97F4A7C15ull) ^ (len * 0xBF58476D1CE4E5B9ull);
     LongNameEntry &e = long_cache[(key ^ (key >> 32)) & 4095];
-    if (e.key == key && e.len == len && e.fid != UINT32_MAX && field_name(e.fid) == name) {
+    if (e.len == len && e.key == key && field_name(e.fid) == name) {
         return e.fid;
     }
     uint32_t id = intern_field_slow(name);

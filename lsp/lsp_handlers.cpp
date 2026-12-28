@@ -52,6 +52,89 @@ static const struct {
                      { "read_line", "func read_line() -> string" },
                      { nullptr, nullptr } };
 
+static json make_pos(int line, int col) {
+    json p;
+    p["line"] = int64_t(line);
+    p["character"] = int64_t(col);
+    return p;
+}
+
+static json make_range(int start_line, int start_col, int end_line, int end_col) {
+    json r;
+    r["start"] = make_pos(start_line, start_col);
+    r["end"] = make_pos(end_line, end_col);
+    return r;
+}
+
+static json make_location(const std::string &uri, int line, int col, int len) {
+    json loc;
+    loc["uri"] = uri;
+    loc["range"] = make_range(line, col, line, col + len);
+    return loc;
+}
+
+static json make_text_edit(int start_line, int start_col, int end_line, int end_col, const std::string &new_text) {
+    json edit;
+    edit["range"] = make_range(start_line, start_col, end_line, end_col);
+    edit["newText"] = new_text;
+    return edit;
+}
+
+static json make_completion_item(const std::string &label, const std::string &detail, int kind) {
+    json item;
+    item["label"] = label;
+    item["detail"] = detail;
+    item["kind"] = kind;
+    return item;
+}
+
+static json make_completion_item(const std::string &label, int kind) {
+    json item;
+    item["label"] = label;
+    item["kind"] = kind;
+    return item;
+}
+
+static std::string extract_doc_uri(const json &params) {
+    return params.contains("textDocument") ? params["textDocument"].value("uri", std::string{}) : std::string{};
+}
+
+static void extract_doc_pos(const json &params, std::string &uri, int &line, int &col) {
+    uri = extract_doc_uri(params);
+    const auto &pos = params.contains("position") ? params["position"] : json{};
+    line = pos.value("line", 0);
+    col = pos.value("character", 0);
+}
+
+static std::string trim_ws(std::string_view s) {
+    size_t b = s.find_first_not_of(" \t\r");
+    if (b == std::string_view::npos) {
+        return {};
+    }
+    size_t e = s.find_last_not_of(" \t\r");
+    return std::string(s.substr(b, e - b + 1));
+}
+
+static std::string resolve_import_path_safe(const std::string &spec, const std::string &uri) {
+#ifndef DISABLE_PARSER
+    return Parser::resolve_import_path(spec, uri_to_path(uri));
+#else
+    (void)spec;
+    (void)uri;
+    return {};
+#endif
+}
+
+static void strip_type_suffix(std::string &base_type) {
+    size_t generic = base_type.find('<');
+    if (generic != std::string::npos) {
+        base_type.resize(generic);
+    }
+    if (base_type.size() >= 2 && base_type.compare(base_type.size() - 2, 2, "[]") == 0) {
+        base_type.resize(base_type.size() - 2);
+    }
+}
+
 void NariLspServer::handle_initialize(const json &id) {
     json result;
     result["capabilities"]["textDocumentSync"] = 1;
@@ -110,8 +193,7 @@ void NariLspServer::handle_did_open(const json &params) {
 }
 
 void NariLspServer::handle_did_change(const json &params) {
-    const auto &_td1 = params.contains("textDocument") ? params["textDocument"] : json{};
-    std::string uri = _td1.value("uri", std::string{});
+    std::string uri = extract_doc_uri(params);
     if (uri.empty()) {
         return;
     }
@@ -135,8 +217,7 @@ void NariLspServer::handle_did_change(const json &params) {
 }
 
 void NariLspServer::handle_did_close(const json &params) {
-    const auto &_td2 = params.contains("textDocument") ? params["textDocument"] : json{};
-    std::string uri = _td2.value("uri", std::string{});
+    std::string uri = extract_doc_uri(params);
     if (uri.empty()) {
         return;
     }
@@ -151,11 +232,9 @@ void NariLspServer::handle_did_close(const json &params) {
 }
 
 void NariLspServer::handle_completion(const json &id, const json &params) {
-    const auto &_td3 = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &_pos3 = params.contains("position") ? params["position"] : json{};
-    std::string uri = _td3.value("uri", std::string{});
-    int line = _pos3.value("line", 0);
-    int col = _pos3.value("character", 0);
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
     // Hold a shared lock while reading docs (parse thread may be committing).
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
 
@@ -182,28 +261,15 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
         int insert_line = 0;
         if (docs.count(uri)) {
             auto doc_lines = lsp_split_lines(docs[uri].content);
-            auto trimmed = [](const std::string &s) {
-                size_t b = s.find_first_not_of(" \t\r");
-                return b == std::string::npos ? std::string() : s.substr(b);
-            };
-            while (insert_line < static_cast<int>(doc_lines.size()) && starts_with(trimmed(doc_lines[insert_line]), "import ")) {
+            while (insert_line < static_cast<int>(doc_lines.size()) && starts_with(trim_ws(doc_lines[insert_line]), "import ")) {
                 insert_line++;
             }
-            bool blank_after = insert_line >= static_cast<int>(doc_lines.size()) || trimmed(doc_lines[insert_line]).empty();
+            bool blank_after = insert_line >= static_cast<int>(doc_lines.size()) || trim_ws(doc_lines[insert_line]).empty();
             if (!blank_after) {
                 text += "\n";
             }
         }
-        json start_pos, end_pos, range, edit;
-        start_pos["line"] = insert_line;
-        start_pos["character"] = 0;
-        end_pos["line"] = insert_line;
-        end_pos["character"] = 0;
-        range["start"] = start_pos;
-        range["end"] = end_pos;
-        edit["range"] = range;
-        edit["newText"] = text;
-        return edit;
+        return make_text_edit(insert_line, 0, insert_line, 0, text);
     };
 
     // Function items insert a snippet with one tabstop per parameter name
@@ -282,21 +348,19 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 snippet += "${" + std::to_string(pi + 1) + ":" + params[pi] + "}";
             }
             snippet += ")$0";
-            json start_pos, end_pos, range, edit;
-            start_pos["line"] = line;
-            start_pos["character"] = word_start_col;
-            end_pos["line"] = line;
-            end_pos["character"] = col;
-            range["start"] = start_pos;
-            range["end"] = end_pos;
-            edit["range"] = range;
-            edit["newText"] = snippet;
-            item["textEdit"] = edit;
+            item["textEdit"] = make_text_edit(line, word_start_col, line, col, snippet);
             item["insertTextFormat"] = 2;
         }
     };
 
     json items = json::array();
+    auto send_items = [&]() {
+        json result;
+        result["isIncomplete"] = false;
+        add_call_parens(items);
+        result["items"] = std::move(items);
+        send_response(id, std::move(result));
+    };
 
     // dot-completion: detect "receiver.prefix"
     // get the source line so we can inspect the character before the word.
@@ -391,9 +455,7 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 i--;
             }
             std::string raw = src_line.substr(i + 1, dot_pos - (i + 1));
-            size_t b = raw.find_first_not_of(" \t");
-            size_t e = raw.find_last_not_of(" \t\r");
-            expr_receiver = (b == std::string::npos) ? "" : raw.substr(b, e - b + 1);
+            expr_receiver = trim_ws(raw);
         }
     }
 
@@ -403,20 +465,11 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
             const int cursor_line_1 = line + 1;
             if (const ObjectLiteralInfo *info = find_object_literal_info(docs[uri].object_literals, docs[uri].symbols, receiver, doc_fs_path, cursor_line_1)) {
                 for (const auto &mem : info->members) {
-                    if (!starts_with(mem.name, prefix)) {
-                        continue;
+                    if (starts_with(mem.name, prefix)) {
+                        items.push_back(make_completion_item(mem.name, mem.detail, mem.kind));
                     }
-                    json item;
-                    item["label"] = mem.name;
-                    item["detail"] = mem.detail;
-                    item["kind"] = mem.kind;
-                    items.push_back(std::move(item));
                 }
-                json result;
-                result["isIncomplete"] = false;
-                add_call_parens(items);
-                result["items"] = std::move(items);
-                send_response(id, std::move(result));
+                send_items();
                 return;
             }
 
@@ -432,20 +485,11 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 }
                 if (!module_source.empty()) {
                     for (const auto &sym : docs[uri].symbols) {
-                        if (sym.source_file != module_source || sym.kind == CK_Variable || sym.name == receiver || !starts_with(sym.name, prefix)) {
-                            continue;
+                        if (sym.source_file == module_source && sym.kind != CK_Variable && sym.name != receiver && starts_with(sym.name, prefix)) {
+                            items.push_back(make_completion_item(sym.name, sym.detail, sym.kind));
                         }
-                        json item;
-                        item["label"] = sym.name;
-                        item["detail"] = sym.detail;
-                        item["kind"] = sym.kind;
-                        items.push_back(std::move(item));
                     }
-                    json result;
-                    result["isIncomplete"] = false;
-                    add_call_parens(items);
-                    result["items"] = std::move(items);
-                    send_response(id, std::move(result));
+                    send_items();
                     return;
                 }
             }
@@ -468,21 +512,23 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                         if (!starts_with(mname, prefix)) {
                             continue;
                         }
-                        json item;
-                        item["label"] = mname;
-                        item["detail"] = mdetail;
-                        item["kind"] = starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
+                        json item = make_completion_item(mname, mdetail, starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field));
                         item["additionalTextEdits"] = json::array({ make_import_edit(receiver, info.module_spec) });
                         items.push_back(std::move(item));
                     }
-                    json result;
-                    result["isIncomplete"] = false;
-                    add_call_parens(items);
-                    result["items"] = std::move(items);
-                    send_response(id, std::move(result));
+                    send_items();
                     return;
                 }
             }
+
+            auto add_class_members = [&](const ClassInfo &ci, bool static_only) {
+                for (const auto &member : ci.members) {
+                    if (member.is_static != static_only || !starts_with(member.name, prefix)) {
+                        continue;
+                    }
+                    items.push_back(make_completion_item(member.name, member.detail, member.is_method ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field)));
+                }
+            };
 
             std::string receiver_class = resolve_receiver_class_name({ docs[uri].symbols, docs[uri].classes, doc_fs_path, cursor_line_1 }, receiver);
             if (!receiver_class.empty()) {
@@ -491,27 +537,8 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                     if (ci.name != receiver_class) {
                         continue;
                     }
-                    for (const auto &member : ci.members) {
-                        if (static_only && !member.is_static) {
-                            continue;
-                        }
-                        if (!static_only && member.is_static) {
-                            continue;
-                        }
-                        if (!starts_with(member.name, prefix)) {
-                            continue;
-                        }
-                        json item;
-                        item["label"] = member.name;
-                        item["detail"] = member.detail;
-                        item["kind"] = member.is_method ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
-                        items.push_back(std::move(item));
-                    }
-                    json result;
-                    result["isIncomplete"] = false;
-                    add_call_parens(items);
-                    result["items"] = std::move(items);
-                    send_response(id, std::move(result));
+                    add_class_members(ci, static_only);
+                    send_items();
                     return;
                 }
             }
@@ -524,13 +551,7 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
             const int cursor_line_c = line + 1;
             auto return_type_of = [](const std::string &detail) {
                 size_t arrow = detail.rfind(" -> ");
-                if (arrow == std::string::npos) {
-                    return std::string();
-                }
-                std::string t = detail.substr(arrow + 4);
-                size_t b = t.find_first_not_of(" \t");
-                size_t e = t.find_last_not_of(" \t\r");
-                return (b == std::string::npos) ? std::string() : t.substr(b, e - b + 1);
+                return (arrow == std::string::npos) ? std::string() : trim_ws(detail.substr(arrow + 4));
             };
             std::function<std::string(const std::string &)> resolve_callee_return = [&](const std::string &callee) -> std::string {
                 for (const char *kw : { "return ", "let ", "const ", "global " }) {
@@ -658,79 +679,39 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
             };
 
             std::string rtype = resolve_expr_return(expr_receiver);
-            auto send_items = [&]() {
-                json result;
-                result["isIncomplete"] = false;
-                add_call_parens(items);
-                result["items"] = std::move(items);
-                send_response(id, std::move(result));
+            auto add_special_type_methods = [&](const char *const *methods, bool is_property) {
+                for (const char *const *mp = methods; *mp; ++mp) {
+                    if (!starts_with(*mp, prefix)) {
+                        continue;
+                    }
+                    std::string mdetail = type_member_detail(rtype, *mp);
+                    if (mdetail.empty()) {
+                        continue;
+                    }
+                    int kind = is_property ? static_cast<int>(CK_Property)
+                                           : (starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field));
+                    items.push_back(make_completion_item(*mp, mdetail, kind));
+                }
+                send_items();
             };
-            #define RESULT_METHODS { "is_ok", "is_err", "expect", "unwrap", "unwrap_or", "unwrap_err", "map", "map_err", "and_then", "or_else" }
+            static const char *const kResultMethods[] = { "is_ok", "is_err", "expect", "unwrap", "unwrap_or", "unwrap_err", "map", "map_err", "and_then", "or_else", nullptr };
+            static const char *const kOptionMethods[] = { "is_some", "is_none", "expect", "unwrap", "unwrap_or", "map", "and_then", "or_else", "filter", nullptr };
+            static const char *const kHandleMethods[] = { "await", "ready", "failed", "error", "status_code", "duration", nullptr };
             if (starts_with(rtype, "Result")) {
-                for (const char *mname : RESULT_METHODS) {
-                    if (!starts_with(mname, prefix)) {
-                        continue;
-                    }
-                    std::string mdetail = type_member_detail(rtype, mname);
-                    if (mdetail.empty()) {
-                        continue;
-                    }
-                    json item;
-                    item["label"] = mname;
-                    item["detail"] = mdetail;
-                    item["kind"] = starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
-                    items.push_back(std::move(item));
-                }
-                send_items();
+                add_special_type_methods(kResultMethods, false);
                 return;
             }
-            #define OPTION_METHODS { "is_some", "is_none", "expect", "unwrap", "unwrap_or", "map", "and_then", "or_else", "filter" }
             if (starts_with(rtype, "Option")) {
-                for (const char *mname : OPTION_METHODS) {
-                    if (!starts_with(mname, prefix)) {
-                        continue;
-                    }
-                    std::string mdetail = type_member_detail(rtype, mname);
-                    if (mdetail.empty()) {
-                        continue;
-                    }
-                    json item;
-                    item["label"] = mname;
-                    item["detail"] = mdetail;
-                    item["kind"] = starts_with(mdetail, "func ") ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
-                    items.push_back(std::move(item));
-                }
-                send_items();
+                add_special_type_methods(kOptionMethods, false);
                 return;
             }
-            #define HANDLE_METHODS { "await", "ready", "failed", "error", "status_code", "duration" }
             if (starts_with(rtype, "Handle")) {
-                for (const char *mname : HANDLE_METHODS) {
-                    if (!starts_with(mname, prefix)) {
-                        continue;
-                    }
-                    std::string mdetail = type_member_detail(rtype, mname);
-                    if (mdetail.empty()) {
-                        continue;
-                    }
-                    json item;
-                    item["label"] = mname;
-                    item["detail"] = mdetail;
-                    item["kind"] = static_cast<int>(CK_Property);
-                    items.push_back(std::move(item));
-                }
-                send_items();
+                add_special_type_methods(kHandleMethods, true);
                 return;
             }
             {
                 std::string base_type = rtype;
-                size_t generic = base_type.find('<');
-                if (generic != std::string::npos) {
-                    base_type.resize(generic);
-                }
-                if (base_type.size() >= 2 && base_type.compare(base_type.size() - 2, 2, "[]") == 0) {
-                    base_type.resize(base_type.size() - 2);
-                }
+                strip_type_suffix(base_type);
                 bool served_class = false;
                 if (!base_type.empty()) {
                     for (const auto &ci : docs[uri].classes) {
@@ -738,14 +719,9 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                             continue;
                         }
                         for (const auto &member : ci.members) {
-                            if (member.is_static || !starts_with(member.name, prefix)) {
-                                continue;
+                            if (!member.is_static && starts_with(member.name, prefix)) {
+                                items.push_back(make_completion_item(member.name, member.detail, member.is_method ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field)));
                             }
-                            json item;
-                            item["label"] = member.name;
-                            item["detail"] = member.detail;
-                            item["kind"] = member.is_method ? static_cast<int>(CK_Method) : static_cast<int>(CK_Field);
-                            items.push_back(std::move(item));
                         }
                         served_class = true;
                     }
@@ -758,11 +734,7 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
         }
 
         if (!builtins_ready_.load(std::memory_order_acquire)) {
-            json result;
-            result["isIncomplete"] = false;
-            add_call_parens(items);
-            result["items"] = std::move(items);
-            send_response(id, std::move(result));
+            send_items();
             return;
         }
 
@@ -770,14 +742,9 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
         auto it = stdlib_member_syms_.find(receiver);
         if (it != stdlib_member_syms_.end()) {
             for (const auto &mem : it->second) {
-                if (!starts_with(mem.name, prefix)) {
-                    continue;
+                if (starts_with(mem.name, prefix)) {
+                    items.push_back(make_completion_item(mem.name, mem.detail, mem.kind));
                 }
-                json item;
-                item["label"] = mem.name;
-                item["detail"] = mem.detail;
-                item["kind"] = mem.kind;
-                items.push_back(std::move(item));
             }
         } else {
             // Try to resolve the receiver to a typed local variable so we
@@ -792,114 +759,70 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
                 }
             }
 
-            // Regex literals typed inline (e.g. /foo/.| -> receiver based on the literal text) won't match a symbol.
-            // Detect the common case where the source token before the dot is 'TK_REGEX'-like
-
             // If we have a known type, serve only that type's methods from the type-specific map.
+            auto add_methods = [&](const std::map<std::string, SymInfo> &map) {
+                for (const auto &[mname, msym] : map) {
+                    if (starts_with(mname, prefix)) {
+                        items.push_back(make_completion_item(mname, msym.detail, static_cast<int>(CK_Method)));
+                    }
+                }
+            };
             bool served_from_type = false;
             if (!resolved_type.empty()) {
                 auto tit = method_type_syms_.find(normalize_method_receiver_type(resolved_type));
                 if (tit != method_type_syms_.end()) {
                     served_from_type = true;
-                    for (const auto &[mname, msym] : tit->second) {
-                        if (!starts_with(mname, prefix)) {
-                            continue;
-                        }
-                        json item;
-                        item["label"] = mname;
-                        item["detail"] = msym.detail;
-                        item["kind"] = static_cast<int>(CK_Method);
-                        items.push_back(std::move(item));
-                    }
+                    add_methods(tit->second);
                 }
             }
             if (!served_from_type) {
-                for (const auto &[mname, msym] : method_syms_) {
-                    if (!starts_with(mname, prefix)) {
-                        continue;
-                    }
-                    json item;
-                    item["label"] = mname;
-                    item["detail"] = msym.detail;
-                    item["kind"] = static_cast<int>(CK_Method);
-                    items.push_back(std::move(item));
-                }
+                add_methods(method_syms_);
             }
         }
-        json result;
-        result["isIncomplete"] = false;
-        add_call_parens(items);
-        result["items"] = std::move(items);
-        send_response(id, std::move(result));
+        send_items();
         return;
     }
 
     auto prefix_matches = [&](const std::string &name) {
-        if (prefix.empty()) {
-            return true;
-        }
-        return starts_with(name, prefix);
+        return prefix.empty() || starts_with(name, prefix);
     };
 
     // Keywords
     for (int i = 0; NariKeywords[i]; ++i) {
         std::string kw = NariKeywords[i];
-        if (!prefix_matches(kw)) {
-            continue;
+        if (prefix_matches(kw)) {
+            items.push_back(make_completion_item(kw, static_cast<int>(CK_Keyword)));
         }
-        json item;
-        item["label"] = kw;
-        item["kind"] = static_cast<int>(CK_Keyword);
-        items.push_back(std::move(item));
     }
 
     // built-ins: prefer parsed declarations; fall back to static table
     if (builtins_ready_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(builtins_mutex_);
         for (const auto &[name, sym] : builtin_syms_) {
-            if (!prefix_matches(name)) {
-                continue;
+            if (prefix_matches(name)) {
+                items.push_back(make_completion_item(name, sym.detail, sym.kind));
             }
-            json item;
-            item["label"] = name;
-            item["detail"] = sym.detail;
-            item["kind"] = sym.kind;
-            items.push_back(std::move(item));
         }
     } else {
         for (int i = 0; NariBuiltins[i].name; ++i) {
             std::string name = NariBuiltins[i].name;
-            if (!prefix_matches(name)) {
-                continue;
+            if (prefix_matches(name)) {
+                items.push_back(make_completion_item(name, NariBuiltins[i].detail, static_cast<int>(CK_Function)));
             }
-            json item;
-            item["label"] = name;
-            item["detail"] = NariBuiltins[i].detail;
-            item["kind"] = static_cast<int>(CK_Function);
-            items.push_back(std::move(item));
         }
     }
 
     // Document symbols
     if (docs.count(uri)) {
         for (const auto &sym : docs[uri].symbols) {
-            if (!prefix_matches(sym.name)) {
-                continue;
+            if (prefix_matches(sym.name)) {
+                items.push_back(make_completion_item(sym.name, sym.detail, sym.kind));
             }
-            json item;
-            item["label"] = sym.name;
-            item["detail"] = sym.detail;
-            item["kind"] = sym.kind;
-            items.push_back(std::move(item));
         }
         for (const auto &ci : docs[uri].classes) {
-            if (!prefix_matches(ci.name)) {
-                continue;
+            if (prefix_matches(ci.name)) {
+                items.push_back(make_completion_item(ci.name, int64_t(CK_Class)));
             }
-            json item;
-            item["label"] = ci.name;
-            item["kind"] = int64_t(CK_Class);
-            items.push_back(std::move(item));
         }
     }
 
@@ -928,28 +851,19 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
             if (skip) {
                 continue;
             }
-            json item;
-            item["label"] = ename;
-            item["detail"] = info.detail;
-            item["kind"] = info.kind;
+            json item = make_completion_item(ename, info.detail, info.kind);
             item["additionalTextEdits"] = json::array({ make_import_edit(ename, info.module_spec) });
             items.push_back(std::move(item));
         }
     }
 
-    json result;
-    result["isIncomplete"] = false;
-    add_call_parens(items);
-    result["items"] = std::move(items);
-    send_response(id, std::move(result));
+    send_items();
 }
 
 void NariLspServer::handle_hover(const json &id, const json &params) {
-    const auto &_td3 = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &_pos3 = params.contains("position") ? params["position"] : json{};
-    std::string uri = _td3.value("uri", std::string{});
-    int line = _pos3.value("line", 0);
-    int col = _pos3.value("character", 0);
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
     // Hold a shared lock while reading docs (parse thread may be committing).
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
 
@@ -963,32 +877,18 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
         int str_start = 0, str_end = 0;
         std::string spec = import_string_at(docs[uri].content, line, col, str_start, str_end);
         if (!spec.empty()) {
-            // Derive filesystem basefile from URI
-            std::string basefile = uri_to_path(uri);
-#ifndef DISABLE_PARSER
-            std::string resolved = Parser::resolve_import_path(spec, basefile);
-#else
-            std::string resolved;
-#endif
+            std::string resolved = resolve_import_path_safe(spec, uri);
             std::string hover_text = resolved.empty() ? "Cannot resolve \"" + spec + "\"" : resolved;
             if (starts_with(resolved, "<std>/")) {
                 hover_text = "Bundled standard library module: std/" + resolved.substr(6);
             }
 
-            json sp, ep;
-            sp["line"] = int64_t(line);
-            sp["character"] = int64_t(str_start);
-            ep["line"] = int64_t(line);
-            ep["character"] = int64_t(str_end + 1);
-            json rng;
-            rng["start"] = std::move(sp);
-            rng["end"] = std::move(ep);
             json contents;
             contents["kind"] = "markdown";
             contents["value"] = "`" + hover_text + "`";
             json result;
             result["contents"] = std::move(contents);
-            result["range"] = std::move(rng);
+            result["range"] = make_range(line, str_start, line, str_end + 1);
             send_response(id, std::move(result));
             return;
         }
@@ -1007,13 +907,13 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
 
     // search in document symbols, keep a pointer so we can pull doc_comment
     const SymInfo *found_sym = nullptr;
+    const std::string doc_fs_path_h = uri_to_path(uri);
+    const int cursor_line_1h = line + 1;
 
     // Dot-access receiver: check for "receiver.word" pattern (e.g. Math.pow)
     {
         std::string receiver = receiver_at(docs[uri].content, line, word_start);
         if (!receiver.empty()) {
-            std::string doc_fs_path_h = uri_to_path(uri);
-            int cursor_line_1h = line + 1;
             std::string module_source;
             for (const auto &sym : docs[uri].symbols) {
                 if (sym.name == receiver && sym.kind == CK_Module) {
@@ -1072,8 +972,6 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
                 }
             }
             if (!found_sym && detail.empty()) {
-                std::string doc_fs_path_h = uri_to_path(uri);
-                int cursor_line_1h = line + 1;
                 if (const SymInfo *rsym = find_symbol_in_scope(docs[uri].symbols, receiver, doc_fs_path_h, cursor_line_1h)) {
                     detail = type_member_detail(rsym->inferred_type, word);
                 }
@@ -1083,16 +981,13 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
 
     // direct search in document symbols, scope-aware for locals/params
     if (!found_sym && detail.empty()) {
-        std::string doc_fs_path_h = uri_to_path(uri);
-        int cursor_line_1h = line + 1;
         found_sym = find_symbol_in_scope(docs[uri].symbols, word, doc_fs_path_h, cursor_line_1h);
     }
     if (found_sym) {
         detail = found_sym->detail;
         comment = found_sym->doc_comment;
         // If no pre-stored comment, scan backward in the document text
-        std::string current_file = uri_to_path(uri);
-        if (comment.empty() && found_sym->line > 0 && found_sym->source_file == current_file) {
+        if (comment.empty() && found_sym->line > 0 && found_sym->source_file == doc_fs_path_h) {
             comment = extract_doc_comment(docs[uri].content, found_sym->line);
         }
     }
@@ -1141,16 +1036,6 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
         return;
     }
 
-    // Build the range for the hovered word
-    json start_pos, end_pos;
-    start_pos["line"] = int64_t(line);
-    start_pos["character"] = int64_t(word_start);
-    end_pos["line"] = int64_t(line);
-    end_pos["character"] = int64_t(word_start + static_cast<int>(word.size()));
-    json range;
-    range["start"] = std::move(start_pos);
-    range["end"] = std::move(end_pos);
-
     // Markdown: doc comment (if any) above the code block
     std::string hover_md;
     if (!comment.empty()) {
@@ -1164,16 +1049,14 @@ void NariLspServer::handle_hover(const json &id, const json &params) {
 
     json result;
     result["contents"] = std::move(contents);
-    result["range"] = std::move(range);
+    result["range"] = make_range(line, word_start, line, word_start + static_cast<int>(word.size()));
     send_response(id, std::move(result));
 }
 
 void NariLspServer::handle_signature_help(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &pos = params.contains("position") ? params["position"] : json{};
-    std::string uri = td.value("uri", std::string{});
-    int line = pos.value("line", 0);
-    int col = pos.value("character", 0);
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
     auto doc_it = docs.find(uri);
     if (doc_it == docs.end()) {
@@ -1265,11 +1148,9 @@ void NariLspServer::handle_signature_help(const json &id, const json &params) {
 }
 
 void NariLspServer::handle_definition(const json &id, const json &params) {
-    const auto &_td3 = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &_pos3 = params.contains("position") ? params["position"] : json{};
-    std::string uri = _td3.value("uri", std::string{});
-    int line = _pos3.value("line", 0);
-    int col = _pos3.value("character", 0);
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
     // Hold a shared lock while reading docs_ (parse thread may be committing).
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
 
@@ -1283,34 +1164,17 @@ void NariLspServer::handle_definition(const json &id, const json &params) {
         int str_start = 0, str_end = 0;
         std::string spec = import_string_at(docs[uri].content, line, col, str_start, str_end);
         if (!spec.empty()) {
-            std::string basefile = uri_to_path(uri);
-#ifndef DISABLE_PARSER
-            std::string resolved = Parser::resolve_import_path(spec, basefile);
-#else
-            std::string resolved;
-#endif
+            std::string resolved = resolve_import_path_safe(spec, uri);
             if (resolved.empty()) {
                 send_response(id, nullptr);
                 return;
             }
-
-            json sp, ep;
-            sp["line"] = int64_t(0);
-            sp["character"] = int64_t(0);
-            ep["line"] = int64_t(0);
-            ep["character"] = int64_t(0);
-            json rng;
-            rng["start"] = std::move(sp);
-            rng["end"] = std::move(ep);
-            json location;
             const std::string target_uri = path_to_uri(std::filesystem::path(resolved));
             if (target_uri.empty()) {
                 send_response(id, nullptr);
                 return;
             }
-            location["uri"] = target_uri;
-            location["range"] = std::move(rng);
-            send_response(id, std::move(location));
+            send_response(id, make_location(target_uri, 0, 0, 0));
             return;
         }
     }
@@ -1330,28 +1194,14 @@ void NariLspServer::handle_definition(const json &id, const json &params) {
         word = resolved.sym.name;
     }
 
-    json start_pos, end_pos;
-    start_pos["line"] = int64_t(lsp_line);
-    start_pos["character"] = int64_t(lsp_col);
-    end_pos["line"] = int64_t(lsp_line);
-    end_pos["character"] = int64_t(lsp_col + static_cast<int>(word.size()));
-    json def_range;
-    def_range["start"] = std::move(start_pos);
-    def_range["end"] = std::move(end_pos);
-
-    json location;
-    location["uri"] = resolved.def_uri;
-    location["range"] = std::move(def_range);
-    send_response(id, std::move(location));
+    send_response(id, make_location(resolved.def_uri, lsp_line, lsp_col, static_cast<int>(word.size())));
 }
 
 void NariLspServer::handle_references(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &pos = params.contains("position") ? params["position"] : json{};
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
     const auto &ctx = params.contains("context") ? params["context"] : json{};
-    std::string uri = td.value("uri", std::string{});
-    int line = pos.value("line", 0);
-    int col = pos.value("character", 0);
     const bool include_decl = ctx.value("includeDeclaration", true);
 
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
@@ -1394,16 +1244,7 @@ void NariLspServer::handle_references(const json &id, const json &params) {
                 return;
             }
 
-            json sp, ep, rng, loc;
-            sp["line"] = int64_t(occ_line);
-            sp["character"] = int64_t(occ_col);
-            ep["line"] = int64_t(occ_line);
-            ep["character"] = int64_t(occ_col + static_cast<int>(ident.size()));
-            rng["start"] = std::move(sp);
-            rng["end"] = std::move(ep);
-            loc["uri"] = doc_uri;
-            loc["range"] = std::move(rng);
-            locations.push_back(std::move(loc));
+            locations.push_back(make_location(doc_uri, occ_line, occ_col, static_cast<int>(ident.size())));
         });
     }
 
@@ -1411,10 +1252,8 @@ void NariLspServer::handle_references(const json &id, const json &params) {
 }
 
 void NariLspServer::handle_code_action(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &range = params.contains("range") ? params["range"] : json{};
     const auto &context = params.contains("context") ? params["context"] : json{};
-    std::string uri = td.value("uri", std::string{});
+    std::string uri = extract_doc_uri(params);
 
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
     if (!docs.count(uri)) {
@@ -1453,61 +1292,39 @@ void NariLspServer::handle_code_action(const json &id, const json &params) {
             }
 
             const std::string &src_line = lines[diag_line];
-            std::string trimmed = src_line;
-            const size_t trim_off = trimmed.find_first_not_of(" \t");
-            if (trim_off != std::string::npos) {
-                trimmed = trimmed.substr(trim_off);
-            } else {
-                trimmed.clear();
-            }
+            std::string trimmed = trim_ws(src_line);
 
             // Is this a standalone let/global declaration (safe to delete the whole line)?
             const bool is_let_line = starts_with(trimmed, "let ") || starts_with(trimmed, "global ");
             const bool has_no_comma = trimmed.find(',') == std::string::npos;
             const bool is_standalone = is_let_line && has_no_comma;
 
+            auto make_quickfix = [&](const std::string &title, json edit, bool preferred) {
+                json changes;
+                changes[uri] = json::array({ std::move(edit) });
+                json action;
+                action["title"] = title;
+                action["kind"] = "quickfix";
+                action["diagnostics"] = json::array({ diag });
+                action["edit"]["changes"] = std::move(changes);
+                if (preferred) {
+                    action["isPreferred"] = true;
+                }
+                actions.push_back(std::move(action));
+            };
+
             if (is_standalone) {
                 // Delete the whole line (range from {line,0} to {line+1,0})
                 const int next_line = (diag_line + 1 < static_cast<int>(lines.size()) ? diag_line + 1 : diag_line);
                 const int end_char = (next_line == diag_line) ? static_cast<int>(src_line.size()) : 0;
-                json del_s, del_e, del_rng, del_edit, changes;
-                del_s["line"] = int64_t(diag_line);
-                del_s["character"] = int64_t(0);
-                del_e["line"] = int64_t(next_line);
-                del_e["character"] = int64_t(end_char);
-                del_rng["start"] = std::move(del_s);
-                del_rng["end"] = std::move(del_e);
-                del_edit["range"] = std::move(del_rng);
-                del_edit["newText"] = "";
-                changes[uri] = json::array({ std::move(del_edit) });
-                json action;
-                action["title"] = "Remove unused variable '" + var_name + "'";
-                action["kind"] = "quickfix";
-                action["diagnostics"] = json::array({ diag });
-                action["edit"]["changes"] = std::move(changes);
-                action["isPreferred"] = true;
-                actions.push_back(std::move(action));
+                make_quickfix("Remove unused variable '" + var_name + "'", make_text_edit(diag_line, 0, next_line, end_char, ""), true);
             }
 
             // always offer: rename to _name (suppress warning without removing code)
-            {
-                json es, ee, rename_rng, rename_edit, changes;
-                es["line"] = int64_t(diag_line);
-                es["character"] = int64_t(diag_col);
-                ee["line"] = int64_t(diag_line);
-                ee["character"] = int64_t(diag_col + static_cast<int>(var_name.size()));
-                rename_rng["start"] = std::move(es);
-                rename_rng["end"] = std::move(ee);
-                rename_edit["range"] = std::move(rename_rng);
-                rename_edit["newText"] = "_" + var_name;
-                changes[uri] = json::array({ std::move(rename_edit) });
-                json action;
-                action["title"] = "Suppress: rename '" + var_name + "' to '_" + var_name + "'";
-                action["kind"] = "quickfix";
-                action["diagnostics"] = json::array({ diag });
-                action["edit"]["changes"] = std::move(changes);
-                actions.push_back(std::move(action));
-            }
+            make_quickfix(
+                "Suppress: rename '" + var_name + "' to '_" + var_name + "'",
+                make_text_edit(diag_line, diag_col, diag_line, diag_col + static_cast<int>(var_name.size()), "_" + var_name), false
+            );
         }
     }
 
@@ -1515,9 +1332,8 @@ void NariLspServer::handle_code_action(const json &id, const json &params) {
 }
 
 void NariLspServer::handle_inlay_hints(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
     const auto &rng = params.contains("range") ? params["range"] : json{};
-    std::string uri = td.value("uri", std::string{});
+    std::string uri = extract_doc_uri(params);
 
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
     if (!docs.count(uri)) {
@@ -1563,8 +1379,7 @@ void NariLspServer::handle_inlay_hints(const json &id, const json &params) {
         // Hint position: right after the variable name
         const int hint_col = (found_col1 - 1) + static_cast<int>(sym.name.size()); // 0-based
         json hint;
-        hint["position"]["line"] = int64_t(lsp_line);
-        hint["position"]["character"] = int64_t(hint_col);
+        hint["position"] = make_pos(lsp_line, hint_col);
         hint["label"] = ": " + sym.inferred_type;
         hint["kind"] = int64_t(1); // InlayHintKind.Type = 1
         hint["paddingLeft"] = true;
@@ -1575,8 +1390,7 @@ void NariLspServer::handle_inlay_hints(const json &id, const json &params) {
 }
 
 void NariLspServer::handle_semantic_tokens_full(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
-    std::string uri = td.value("uri", std::string{});
+    std::string uri = extract_doc_uri(params);
 
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
     if (!docs.count(uri)) {
@@ -1759,11 +1573,9 @@ void NariLspServer::handle_semantic_tokens_full(const json &id, const json &para
 }
 
 void NariLspServer::handle_type_definition(const json &id, const json &params) {
-    const auto &td = params.contains("textDocument") ? params["textDocument"] : json{};
-    const auto &pos = params.contains("position") ? params["position"] : json{};
-    std::string uri = td.value("uri", std::string{});
-    const int line = pos.value("line", 0);
-    const int col = pos.value("character", 0);
+    std::string uri;
+    int line, col;
+    extract_doc_pos(params, uri, line, col);
 
     std::shared_lock<std::shared_timed_mutex> docs_lock(docs_mutex);
     if (!docs.count(uri)) {
@@ -1818,6 +1630,10 @@ void NariLspServer::handle_type_definition(const json &id, const json &params) {
     }
 
     // locate the class definition
+    auto send_type_loc = [&](int decl_line, int decl_col, const std::string &src_file, const std::string &fallback_uri) {
+        const std::string target_uri = src_file.empty() ? fallback_uri : path_to_uri(std::filesystem::path(src_file));
+        send_response(id, make_location(target_uri, std::max(0, decl_line - 1), std::max(0, decl_col - 1), static_cast<int>(class_name.size())));
+    };
 
     // first try doc.classes (parsed class declarations)
     for (const auto &ci : doc.classes) {
@@ -1832,43 +1648,16 @@ void NariLspServer::handle_type_definition(const json &id, const json &params) {
                 break;
             }
         }
-
-        const int lsp_ln = std::max(0, ci.line - 1);
-        const int lsp_ch = std::max(0, ci.col - 1);
-        json sp, ep, rng, loc;
-        sp["line"] = int64_t(lsp_ln);
-        sp["character"] = int64_t(lsp_ch);
-        ep["line"] = int64_t(lsp_ln);
-        ep["character"] = int64_t(lsp_ch + static_cast<int>(class_name.size()));
-        rng["start"] = std::move(sp);
-        rng["end"] = std::move(ep);
-        loc["range"] = std::move(rng);
-        loc["uri"] = src_file.empty() ? uri : path_to_uri(std::filesystem::path(src_file));
-        send_response(id, std::move(loc));
+        send_type_loc(ci.line, ci.col, src_file, uri);
         return;
     }
 
     // fall back to the symbol table (enum / type aliases defined in stdlib or builtins)
     for (const auto &sym : doc.symbols) {
-        if (sym.name != class_name) {
-            continue;
+        if (sym.name == class_name && (sym.kind == CK_Enum || sym.kind == CK_Struct || sym.kind == CK_Class)) {
+            send_type_loc(sym.line, sym.col, sym.source_file, uri);
+            return;
         }
-        if (sym.kind != CK_Enum && sym.kind != CK_Struct && sym.kind != CK_Class) {
-            continue;
-        }
-        const int lsp_ln = std::max(0, sym.line - 1);
-        const int lsp_ch = std::max(0, sym.col - 1);
-        json sp, ep, rng, loc;
-        sp["line"] = int64_t(lsp_ln);
-        sp["character"] = int64_t(lsp_ch);
-        ep["line"] = int64_t(lsp_ln);
-        ep["character"] = int64_t(lsp_ch + static_cast<int>(class_name.size()));
-        rng["start"] = std::move(sp);
-        rng["end"] = std::move(ep);
-        loc["range"] = std::move(rng);
-        loc["uri"] = sym.source_file.empty() ? uri : path_to_uri(std::filesystem::path(sym.source_file));
-        send_response(id, std::move(loc));
-        return;
     }
 
     // check builtins
@@ -1876,18 +1665,7 @@ void NariLspServer::handle_type_definition(const json &id, const json &params) {
         std::lock_guard<std::mutex> lock(builtins_mutex_);
         auto bit = builtin_syms_.find(class_name);
         if (bit != builtin_syms_.end() && !builtin_decls_uri_.empty()) {
-            const int lsp_ln = std::max(0, bit->second.line - 1);
-            const int lsp_ch = std::max(0, bit->second.col - 1);
-            json sp, ep, rng, loc;
-            sp["line"] = int64_t(lsp_ln);
-            sp["character"] = int64_t(lsp_ch);
-            ep["line"] = int64_t(lsp_ln);
-            ep["character"] = int64_t(lsp_ch + static_cast<int>(class_name.size()));
-            rng["start"] = std::move(sp);
-            rng["end"] = std::move(ep);
-            loc["range"] = std::move(rng);
-            loc["uri"] = bit->second.source_file.empty() ? builtin_decls_uri_ : path_to_uri(std::filesystem::path(bit->second.source_file));
-            send_response(id, std::move(loc));
+            send_type_loc(bit->second.line, bit->second.col, bit->second.source_file, builtin_decls_uri_);
             return;
         }
     }

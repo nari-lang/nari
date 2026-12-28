@@ -177,43 +177,16 @@ struct JsonDirectParser {
 
     unsigned hex4() {
         unsigned v = 0;
-        for (int i = 0; i < 4; i++) {
-            if (p >= end) {
-                fail("invalid \\u escape");
-                return 0;
-            }
-            char c = *p++;
-            v <<= 4;
-            if (c >= '0' && c <= '9') {
-                v |= static_cast<unsigned>((c - '0'));
-            } else if (c >= 'a' && c <= 'f') {
-                v |= static_cast<unsigned>((c - 'a' + 10));
-            } else if (c >= 'A' && c <= 'F') {
-                v |= static_cast<unsigned>((c - 'A' + 10));
-            } else {
-                fail("invalid hex digit in \\u escape");
-                return 0;
-            }
+        int rc = json_parse_hex4(p, end, v);
+        if (rc == -1) {
+            fail("invalid \\u escape");
+            return 0;
+        }
+        if (rc == -2) {
+            fail("invalid hex digit in \\u escape");
+            return 0;
         }
         return v;
-    }
-
-    static void append_utf8(std::string &out, unsigned cp) {
-        if (cp <= 0x7F) {
-            out += static_cast<char>(cp);
-        } else if (cp <= 0x7FF) {
-            out += static_cast<char>((0xC0 | (cp >> 6)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out += static_cast<char>((0xE0 | (cp >> 12)));
-            out += static_cast<char>((0x80 | ((cp >> 6) & 0x3F)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        } else {
-            out += static_cast<char>((0xF0 | (cp >> 18)));
-            out += static_cast<char>((0x80 | ((cp >> 12) & 0x3F)));
-            out += static_cast<char>((0x80 | ((cp >> 6) & 0x3F)));
-            out += static_cast<char>((0x80 | (cp & 0x3F)));
-        }
     }
 
     std::string parse_string() {
@@ -246,58 +219,33 @@ struct JsonDirectParser {
                     break;
                 }
                 char e = *p++;
-                switch (e) {
-                    case '"':
-                        out += '"';
-                        break;
-                    case '\\':
-                        out += '\\';
-                        break;
-                    case '/':
-                        out += '/';
-                        break;
-                    case 'b':
-                        out += '\b';
-                        break;
-                    case 'f':
-                        out += '\f';
-                        break;
-                    case 'n':
-                        out += '\n';
-                        break;
-                    case 'r':
-                        out += '\r';
-                        break;
-                    case 't':
-                        out += '\t';
-                        break;
-                    case 'u': {
-                        unsigned cp = hex4();
-                        if (!ok) {
-                            break;
-                        }
-                        if (cp >= 0xD800 && cp <= 0xDBFF) {
-                            // high surrogate: expect a following \uXXXX low surrogate
-                            if (p + 1 < end && p[0] == '\\' && p[1] == 'u') {
-                                p += 2;
-                                unsigned lo = hex4();
-                                if (!ok) {
-                                    break;
-                                }
-                                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                                } else {
-                                    append_utf8(out, cp);
-                                    cp = lo;
-                                }
-                            }
-                        }
-                        append_utf8(out, cp);
+                if (char decoded = json_decode_simple_escape(e)) {
+                    out += decoded;
+                } else if (e == 'u') {
+                    unsigned cp = hex4();
+                    if (!ok) {
                         break;
                     }
-                    default:
-                        fail("invalid escape character");
-                        break;
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        // high surrogate: expect a following \uXXXX low surrogate
+                        if (p + 1 < end && p[0] == '\\' && p[1] == 'u') {
+                            p += 2;
+                            unsigned lo = hex4();
+                            if (!ok) {
+                                break;
+                            }
+                            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            } else {
+                                json_append_utf8(out, cp);
+                                cp = lo;
+                            }
+                        }
+                    }
+                    json_append_utf8(out, cp);
+                } else {
+                    fail("invalid escape character");
+                    break;
                 }
             } else {
                 out += c;
@@ -721,7 +669,6 @@ Value ScriptRuntime::builtin_json_parse(Value *argvals, size_t argc, const CallE
 
 // append JSON-escaped string contents (no surrounding quotes) to `out`, matching nlohmann's compact dump()
 static void json_escape_into(const std::string &s, std::string &out) {
-    static const char *hex = "0123456789abcdef";
     // most strings (field names, "user-123", etc.) contain nothing that needs escaping.
     size_t clean = 0;
     while (clean < s.size()) {
@@ -736,40 +683,19 @@ static void json_escape_into(const std::string &s, std::string &out) {
         return;
     }
     out.append(s, 0, clean);
-    for (size_t i = clean; i < s.size(); i++) {
-        unsigned char c = static_cast<unsigned char>(s[i]);
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\b':
-                out += "\\b";
-                break;
-            case '\f':
-                out += "\\f";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '\t':
-                out += "\\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += hex[(c >> 4) & 0xF];
-                    out += hex[c & 0xF];
-                } else {
-                    out += static_cast<char>(c);
-                }
-        }
-    }
+    json_escape_chars(
+        s.data(), clean, s.size(),
+        [&](char e) {
+            out += '\\';
+            out += e;
+        },
+        [&](char hi, char lo) {
+            out += "\\u00";
+            out += hi;
+            out += lo;
+        },
+        [&](char raw) { out += raw; }
+    );
 }
 
 // Fast flat char buffer for compact JSON serialization, eliminating per-token
@@ -880,7 +806,6 @@ struct JsonOutBuf {
     }
 
     void put_escaped_string_quoted(const std::string &s) {
-        static const char *hex = "0123456789abcdef";
         const char *data = s.data();
         const size_t sz = s.size();
         size_t clean = 0;
@@ -903,59 +828,29 @@ struct JsonOutBuf {
         *cur++ = '"';
         std::memcpy(cur, data, clean);
         cur += clean;
-        for (size_t i = clean; i < sz; i++) {
-            unsigned char c = static_cast<unsigned char>(data[i]);
-            ensure(6);
-            switch (c) {
-                case '"':
-                    cur[0] = '\\';
-                    cur[1] = '"';
-                    cur += 2;
-                    break;
-                case '\\':
-                    cur[0] = '\\';
-                    cur[1] = '\\';
-                    cur += 2;
-                    break;
-                case '\b':
-                    cur[0] = '\\';
-                    cur[1] = 'b';
-                    cur += 2;
-                    break;
-                case '\f':
-                    cur[0] = '\\';
-                    cur[1] = 'f';
-                    cur += 2;
-                    break;
-                case '\n':
-                    cur[0] = '\\';
-                    cur[1] = 'n';
-                    cur += 2;
-                    break;
-                case '\r':
-                    cur[0] = '\\';
-                    cur[1] = 'r';
-                    cur += 2;
-                    break;
-                case '\t':
-                    cur[0] = '\\';
-                    cur[1] = 't';
-                    cur += 2;
-                    break;
-                default:
-                    if (c < 0x20) {
-                        cur[0] = '\\';
-                        cur[1] = 'u';
-                        cur[2] = '0';
-                        cur[3] = '0';
-                        cur[4] = hex[(c >> 4) & 0xF];
-                        cur[5] = hex[c & 0xF];
-                        cur += 6;
-                    } else {
-                        *cur++ = static_cast<char>(c);
-                    }
+        json_escape_chars(
+            data, clean, sz,
+            [&](char e) {
+                ensure(2);
+                cur[0] = '\\';
+                cur[1] = e;
+                cur += 2;
+            },
+            [&](char hi, char lo) {
+                ensure(6);
+                cur[0] = '\\';
+                cur[1] = 'u';
+                cur[2] = '0';
+                cur[3] = '0';
+                cur[4] = hi;
+                cur[5] = lo;
+                cur += 6;
+            },
+            [&](char raw) {
+                ensure(1);
+                *cur++ = raw;
             }
-        }
+        );
         put('"');
     }
 

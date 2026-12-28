@@ -1249,6 +1249,82 @@ inline SignedDivMagic64 compute_signed_div_magic64(int64_t d) {
     return { static_cast<int64_t>(m), s, (m >= (uint64_t{ 1 } << 63)) };
 }
 
+#if !NARI_JIT_ARM64
+// Mersenne divisor fast path for d = 2^31 - 1 (0x7FFFFFFF):
+// For any 0 <= a < 2^61, a = q * 2^31 + lo => a === (lo + q) (mod d) with
+// 0 <= lo + q < 2*d, so a single conditional subtract computes the exact
+// remainder without 64-bit multiplies or rax:rdx pinning.
+inline void emit_smod_mersenne(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
+    asmjit::Label neg = cc.new_label();
+    asmjit::Label done = cc.new_label();
+    test_zero(cc, a);
+    jcc(cc, CC::kLT, neg);
+    Gp q = cc.new_gp64("modm_q_");
+    mov_reg(cc, q, a);
+    shr(cc, q, 31);
+    and_imm(cc, rem, a, 0x7FFFFFFFLL);
+    add2(cc, rem, q);
+    Gp tmp = cc.new_gp64("modm_t_");
+    lea(cc, tmp, rem, -0x7FFFFFFFLL);
+    cc.cmp(rem, asmjit::Imm(0x7FFFFFFFLL));
+    cc.cmovge(rem, tmp);
+    jmp(cc, done);
+    cc.bind(neg);
+    {
+        const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+        Gp q2 = cc.new_gp64("modc_q_");
+        Gp lo = cc.new_gp64("modc_lo_");
+        cc.mov(lo, asmjit::Imm(mg.multiplier));
+        cc.imul(q2, lo, a);
+        if (mg.multiplier < 0) {
+            add2(cc, q2, a);
+        }
+        if (mg.shift > 0) {
+            sar(cc, q2, mg.shift);
+        }
+        Gp sgn = cc.new_gp64("modc_s_");
+        mov_reg(cc, sgn, a);
+        shr(cc, sgn, 63);
+        add2(cc, q2, sgn);
+        Gp prod = cc.new_gp64("modc_p_");
+        imul_imm(cc, prod, q2, d);
+        sub3(cc, rem, a, prod);
+    }
+    cc.bind(done);
+}
+#endif
+
+template <bool NonNeg>
+inline void emit_smod_magic(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
+    const SignedDivMagic64 mg = compute_signed_div_magic64(d);
+    Gp q = cc.new_gp64(NonNeg ? "modcn_q_" : "modc_q_");
+#if NARI_JIT_ARM64
+    Gp mreg = cc.new_gp64(NonNeg ? "modcn_m_" : "modc_m_");
+    cc.mov(mreg, asmjit::Imm(mg.multiplier));
+    cc.smulh(q, a, mreg);
+#else
+    Gp lo = cc.new_gp64(NonNeg ? "modcn_lo_" : "modc_lo_");
+    cc.mov(lo, asmjit::Imm(mg.multiplier));
+    cc.imul(q, lo, a);
+#endif
+    if (mg.add_lhs) {
+        add2(cc, q, a);
+    }
+    if (mg.shift > 0) {
+        sar(cc, q, mg.shift);
+    }
+    if (!NonNeg) {
+        Gp sign = cc.new_gp64("modc_sgn_");
+        mov_reg(cc, sign, q);
+        shr(cc, sign, 63);
+        add2(cc, q, sign);
+    }
+    Gp prod = cc.new_gp64(NonNeg ? "modcn_p_" : "modc_p_");
+    imul_imm(cc, prod, q, d);
+    mov_reg(cc, rem, a);
+    sub2(cc, rem, prod);
+}
+
 inline void smod_const(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
     if (d == 1) {
         cc.mov(rem, asmjit::Imm(0));
@@ -1274,76 +1350,13 @@ inline void smod_const(Compiler &cc, const Gp &rem, const Gp &a, int64_t d) {
         return;
     }
 #if !NARI_JIT_ARM64
-    // Mersenne divisor fast path for d = 2^31 - 1 (0x7FFFFFFF):
-    // For any 0 <= a < 2^61, a = q * 2^31 + lo => a === (lo + q) (mod d) with
-    // 0 <= lo + q < 2*d, so a single conditional subtract computes the exact
-    // remainder without 64-bit multiplies or rax:rdx pinning.
     if (d == 0x7FFFFFFFLL) {
-        asmjit::Label neg = cc.new_label();
-        asmjit::Label done = cc.new_label();
-        test_zero(cc, a);
-        jcc(cc, CC::kLT, neg);
-        Gp q = cc.new_gp64("modm_q_");
-        mov_reg(cc, q, a);
-        shr(cc, q, 31);
-        and_imm(cc, rem, a, 0x7FFFFFFFLL);
-        add2(cc, rem, q);
-        Gp tmp = cc.new_gp64("modm_t_");
-        lea(cc, tmp, rem, -0x7FFFFFFFLL);
-        cc.cmp(rem, asmjit::Imm(0x7FFFFFFFLL));
-        cc.cmovge(rem, tmp);
-        jmp(cc, done);
-        cc.bind(neg);
-        {
-            const SignedDivMagic64 mg = compute_signed_div_magic64(d);
-            Gp q2 = cc.new_gp64("modc_q_");
-            Gp lo = cc.new_gp64("modc_lo_");
-            cc.mov(lo, asmjit::Imm(mg.multiplier));
-            cc.imul(q2, lo, a);
-            if (mg.multiplier < 0) {
-                add2(cc, q2, a);
-            }
-            if (mg.shift > 0) {
-                sar(cc, q2, mg.shift);
-            }
-            Gp sgn = cc.new_gp64("modc_s_");
-            mov_reg(cc, sgn, a);
-            shr(cc, sgn, 63);
-            add2(cc, q2, sgn);
-            Gp prod = cc.new_gp64("modc_p_");
-            imul_imm(cc, prod, q2, d);
-            sub3(cc, rem, a, prod);
-        }
-        cc.bind(done);
+        emit_smod_mersenne(cc, rem, a, d);
         return;
     }
 #endif
     if (d >= 3 && d <= INT32_MAX) {
-        const SignedDivMagic64 mg = compute_signed_div_magic64(d);
-        Gp q = cc.new_gp64("modc_q_");
-#if NARI_JIT_ARM64
-        Gp mreg = cc.new_gp64("modc_m_");
-        cc.mov(mreg, asmjit::Imm(mg.multiplier));
-        cc.smulh(q, a, mreg);
-#else
-        Gp lo = cc.new_gp64("modc_lo_");
-        cc.mov(lo, asmjit::Imm(mg.multiplier));
-        cc.imul(q, lo, a);
-#endif
-        if (mg.add_lhs) {
-            add2(cc, q, a);
-        }
-        if (mg.shift > 0) {
-            sar(cc, q, mg.shift);
-        }
-        Gp sign = cc.new_gp64("modc_sgn_");
-        mov_reg(cc, sign, q);
-        shr(cc, sign, 63);
-        add2(cc, q, sign);
-        Gp prod = cc.new_gp64("modc_p_");
-        imul_imm(cc, prod, q, d);
-        mov_reg(cc, rem, a);
-        sub2(cc, rem, prod);
+        emit_smod_magic<false>(cc, rem, a, d);
         return;
     }
     Gp rhs = cc.new_gp64("modc_d_");
@@ -1391,72 +1404,13 @@ inline void smod_const_nonneg(Compiler &cc, const Gp &rem, const Gp &a, int64_t 
         }
     }
 #if !NARI_JIT_ARM64
-    // Mersenne divisor fast path for d = 2^31 - 1 (0x7FFFFFFF):
-    // For any 0 <= a < 2^61, a = q * 2^31 + lo => a === (lo + q) (mod d) with
-    // 0 <= lo + q < 2*d, so a single conditional subtract computes the exact
-    // remainder without 64-bit multiplies or rax:rdx pinning.
     if (d == 0x7FFFFFFFLL) {
-        asmjit::Label neg = cc.new_label();
-        asmjit::Label done = cc.new_label();
-        test_zero(cc, a);
-        jcc(cc, CC::kLT, neg);
-        Gp q = cc.new_gp64("modm_q_");
-        mov_reg(cc, q, a);
-        shr(cc, q, 31);
-        and_imm(cc, rem, a, 0x7FFFFFFFLL);
-        add2(cc, rem, q);
-        Gp tmp = cc.new_gp64("modm_t_");
-        lea(cc, tmp, rem, -0x7FFFFFFFLL);
-        cc.cmp(rem, asmjit::Imm(0x7FFFFFFFLL));
-        cc.cmovge(rem, tmp);
-        jmp(cc, done);
-        cc.bind(neg);
-        {
-            const SignedDivMagic64 mg = compute_signed_div_magic64(d);
-            Gp q2 = cc.new_gp64("modc_q_");
-            Gp lo = cc.new_gp64("modc_lo_");
-            cc.mov(lo, asmjit::Imm(mg.multiplier));
-            cc.imul(q2, lo, a);
-            if (mg.multiplier < 0) {
-                add2(cc, q2, a);
-            }
-            if (mg.shift > 0) {
-                sar(cc, q2, mg.shift);
-            }
-            Gp sgn = cc.new_gp64("modc_s_");
-            mov_reg(cc, sgn, a);
-            shr(cc, sgn, 63);
-            add2(cc, q2, sgn);
-            Gp prod = cc.new_gp64("modc_p_");
-            imul_imm(cc, prod, q2, d);
-            sub3(cc, rem, a, prod);
-        }
-        cc.bind(done);
+        emit_smod_mersenne(cc, rem, a, d);
         return;
     }
 #endif
     if (d >= 3 && d <= INT32_MAX) {
-        const SignedDivMagic64 mg = compute_signed_div_magic64(d);
-        Gp q = cc.new_gp64("modcn_q_");
-#if NARI_JIT_ARM64
-        Gp mreg = cc.new_gp64("modcn_m_");
-        cc.mov(mreg, asmjit::Imm(mg.multiplier));
-        cc.smulh(q, a, mreg);
-#else
-        Gp lo = cc.new_gp64("modcn_lo_");
-        cc.mov(lo, asmjit::Imm(mg.multiplier));
-        cc.imul(q, lo, a);
-#endif
-        if (mg.add_lhs) {
-            add2(cc, q, a);
-        }
-        if (mg.shift > 0) {
-            sar(cc, q, mg.shift);
-        }
-        Gp prod = cc.new_gp64("modcn_p_");
-        imul_imm(cc, prod, q, d);
-        mov_reg(cc, rem, a);
-        sub2(cc, rem, prod);
+        emit_smod_magic<true>(cc, rem, a, d);
         return;
     }
     smod_const(cc, rem, a, d);

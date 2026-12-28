@@ -1,5 +1,4 @@
 #ifndef DISABLE_JIT
-#include "asmjit_dump.h"
 #include "asmjit_jit.h"
 #include "asmjit_jit_async.h"
 #include "core_types.h"
@@ -87,14 +86,8 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
     auto &fc = ctx.fc;
     auto &irFuncs = ctx.irFuncs;
     auto &ok = ctx.ok;
-    auto &unhandled_op = ctx.unhandled_op;
     auto &vm_arg_scratch = ctx.vm_arg_scratch;
     auto &vm_reg = ctx.vm_reg;
-    if (jit_dump_asm_enabled()) {
-        char obuf[64];
-        snprintf(obuf, sizeof(obuf), "OP:%s", ir::op_name(in.op));
-        cc.comment(obuf);
-    }
     switch (in.op) {
         case ir::Op::IConst:
             emit_ir_iconst(ctx, in.imm_int);
@@ -443,7 +436,6 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             break;
         default:
             ok = false; // op not handled by IR lowering; VM interprets it
-            unhandled_op = in.op;
             break;
     }
 }
@@ -456,14 +448,8 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
     auto &irFuncs = ctx.irFuncs;
     auto &lowering_block = ctx.lowering_block;
     auto &ok = ctx.ok;
-    auto &unhandled_op = ctx.unhandled_op;
     auto &vm_arg_scratch = ctx.vm_arg_scratch;
     auto &vm_reg = ctx.vm_reg;
-    if (jit_dump_asm_enabled()) {
-        char obuf[64];
-        snprintf(obuf, sizeof(obuf), "OP:%s", ir::op_name(t.op));
-        cc.comment(obuf);
-    }
     // any deferred finish-store must hit memory before control leaves the block
     fc.invalidate();
     switch (t.op) {
@@ -559,7 +545,6 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
             break;
         default:
             ok = false;
-            unhandled_op = t.op;
             break;
     }
 }
@@ -724,33 +709,7 @@ void AsmJITMethodCompiler::lower_fused_int_cmp_branch(IrEmitContext &ctx, const 
         cc.cmp(lhs, rhs);
     }
 
-    arch::CC::Cond cond = arch::CC::kEQ;
-    switch (cmp.op) {
-        case ir::Op::DynCmpLt:
-        case ir::Op::ICmpLt:
-            cond = arch::CC::kLT;
-            break;
-        case ir::Op::DynCmpLe:
-        case ir::Op::ICmpLe:
-            cond = arch::CC::kLE;
-            break;
-        case ir::Op::DynCmpGt:
-        case ir::Op::ICmpGt:
-            cond = arch::CC::kGT;
-            break;
-        case ir::Op::DynCmpGe:
-        case ir::Op::ICmpGe:
-            cond = arch::CC::kGE;
-            break;
-        case ir::Op::DynCmpEq:
-        case ir::Op::DynStrictCmpEq:
-        case ir::Op::ICmpEq:
-            cond = arch::CC::kEQ;
-            break;
-        default:
-            cond = arch::CC::kNE;
-            break;
-    }
+    arch::CC::Cond cond = ir_cmp_to_cc(cmp.op);
     arch::jcc(cc, cond, blabels[term.target0]);
     arch::jmp(cc, blabels[term.target1]);
 

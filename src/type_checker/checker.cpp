@@ -95,34 +95,30 @@ void TypeCheckerImpl::bind_var(const std::string &name, TypeAnnotationPtr ty, bo
     scopes_.back()[name] = std::move(b);
 }
 
-VarBinding *TypeCheckerImpl::lookup_binding_mut(const std::string &name) {
-    for (int i = static_cast<int>(scopes_.size()) - 1; i >= 0; --i) {
-        auto it = scopes_[i].find(name);
-        if (it != scopes_[i].end()) {
+template <typename Scopes>
+static auto find_binding_in_scopes(Scopes &scopes, const std::string &name)
+    -> decltype(&scopes.back().find(name)->second) {
+    for (int i = static_cast<int>(scopes.size()) - 1; i >= 0; --i) {
+        auto it = scopes[i].find(name);
+        if (it != scopes[i].end()) {
             return &it->second;
         }
     }
     return nullptr;
 }
 
+VarBinding *TypeCheckerImpl::lookup_binding_mut(const std::string &name) {
+    return find_binding_in_scopes(scopes_, name);
+}
+
 const TypeAnnotation *TypeCheckerImpl::lookup_var(const std::string &name) const {
-    for (int i = static_cast<int>(scopes_.size()) - 1; i >= 0; --i) {
-        auto it = scopes_[i].find(name);
-        if (it != scopes_[i].end()) {
-            return it->second.type.get();
-        }
-    }
-    return nullptr;
+    const VarBinding *b = find_binding_in_scopes(scopes_, name);
+    return b ? b->type.get() : nullptr;
 }
 
 bool TypeCheckerImpl::lookup_var_explicit(const std::string &name) const {
-    for (int i = static_cast<int>(scopes_.size()) - 1; i >= 0; --i) {
-        auto it = scopes_[i].find(name);
-        if (it != scopes_[i].end()) {
-            return it->second.explicit_type;
-        }
-    }
-    return false;
+    const VarBinding *b = find_binding_in_scopes(scopes_, name);
+    return b ? b->explicit_type : false;
 }
 
 FuncSig TypeCheckerImpl::build_sig_from_params(const std::vector<Param> &params, const TypeAnnotation *ret) const {

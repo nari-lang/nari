@@ -308,3 +308,113 @@ inline bool operator!=(const JsonValue &val, const std::string &str) {
 }
 
 void append_json_float(std::string &out, double d);
+
+// Shared JSON UTF-8 / escape helpers used by both JsonValue and direct Value parser/serializer.
+// Returns 0 on success, -1 on unexpected end of input, -2 on invalid hex digit.
+inline int json_parse_hex4(const char *&p, const char *end, unsigned &out) {
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        if (p >= end) {
+            return -1;
+        }
+        char c = *p++;
+        v <<= 4;
+        if (c >= '0' && c <= '9') {
+            v |= static_cast<unsigned>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            v |= static_cast<unsigned>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            v |= static_cast<unsigned>(c - 'A' + 10);
+        } else {
+            return -2;
+        }
+    }
+    out = v;
+    return 0;
+}
+
+inline void json_append_utf8(std::string &out, unsigned cp) {
+    if (cp <= 0x7F) {
+        out += static_cast<char>(cp);
+    } else if (cp <= 0x7FF) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+// Decodes single-character JSON escapes (" \ / b f n r t). Returns 0 for any other char.
+inline char json_decode_simple_escape(char e) {
+    switch (e) {
+        case '"':
+            return '"';
+        case '\\':
+            return '\\';
+        case '/':
+            return '/';
+        case 'b':
+            return '\b';
+        case 'f':
+            return '\f';
+        case 'n':
+            return '\n';
+        case 'r':
+            return '\r';
+        case 't':
+            return '\t';
+        default:
+            return 0;
+    }
+}
+
+// Emits a single byte with JSON escaping through caller-supplied lambdas so flat-buffer
+// writers (JsonOutBuf) keep direct pointer increments with zero abstraction overhead.
+template <typename EmitTwo, typename EmitCtrl, typename EmitRaw>
+inline void json_escape_one(unsigned char c, EmitTwo &&emit_two, EmitCtrl &&emit_ctrl, EmitRaw &&emit_raw) {
+    static constexpr char hex[] = "0123456789abcdef";
+    switch (c) {
+        case '"':
+            emit_two('"');
+            break;
+        case '\\':
+            emit_two('\\');
+            break;
+        case '\b':
+            emit_two('b');
+            break;
+        case '\f':
+            emit_two('f');
+            break;
+        case '\n':
+            emit_two('n');
+            break;
+        case '\r':
+            emit_two('r');
+            break;
+        case '\t':
+            emit_two('t');
+            break;
+        default:
+            if (c < 0x20) {
+                emit_ctrl(hex[(c >> 4) & 0xF], hex[c & 0xF]);
+            } else {
+                emit_raw(static_cast<char>(c));
+            }
+            break;
+    }
+}
+
+template <typename EmitTwo, typename EmitCtrl, typename EmitRaw>
+inline void json_escape_chars(const char *data, size_t start, size_t sz, EmitTwo &&emit_two, EmitCtrl &&emit_ctrl, EmitRaw &&emit_raw) {
+    for (size_t i = start; i < sz; i++) {
+        json_escape_one(static_cast<unsigned char>(data[i]), emit_two, emit_ctrl, emit_raw);
+    }
+}

@@ -56,6 +56,27 @@ static std::filesystem::path nari_data_dir() {
 #endif
 }
 
+static bool write_if_changed(const std::filesystem::path &file, const std::string &content, bool *wrote = nullptr) {
+    std::ifstream existing(file, std::ios::binary);
+    if (existing) {
+        const std::string current((std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
+        if (current == content) {
+            if (wrote) {
+                *wrote = false;
+            }
+            return true;
+        }
+    }
+    existing.close();
+    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    output.write(content.data(), static_cast<std::streamsize>(content.size()));
+    const bool ok = static_cast<bool>(output);
+    if (wrote) {
+        *wrote = ok;
+    }
+    return ok;
+}
+
 std::filesystem::path lsp_std_module_file(const std::string &name) {
 #ifndef DISABLE_PARSER
     const std::string &source = nari_std_module_source(name);
@@ -77,17 +98,7 @@ std::filesystem::path lsp_std_module_file(const std::string &name) {
     }
 
     const std::filesystem::path file = dir / (name + ".nari");
-    std::ifstream existing(file, std::ios::binary);
-    if (existing) {
-        const std::string content((std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
-        if (content == source) {
-            return file;
-        }
-    }
-    existing.close();
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    output.write(source.data(), static_cast<std::streamsize>(source.size()));
-    return output ? file : std::filesystem::path{};
+    return write_if_changed(file, source) ? file : std::filesystem::path{};
 #else
     (void)name;
     return {};
@@ -115,17 +126,9 @@ void NariLspServer::init_builtins() {
     lsp_log("init_builtins: embedded content size = " + std::to_string(content.size()));
 
     // Only rewrite if changed (avoids pointless churn).
-    bool needs_write = true;
-    std::error_code exists_ec;
-    const bool file_exists = std::filesystem::exists(file, exists_ec);
-    if (!exists_ec && file_exists) {
-        std::ifstream ifs(file);
-        std::string existing((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        needs_write = (existing != content);
-    }
-    if (needs_write) {
-        std::ofstream ofs(file, std::ios::binary | std::ios::trunc);
-        ofs << content;
+    bool wrote_builtins = false;
+    write_if_changed(file, content, &wrote_builtins);
+    if (wrote_builtins) {
         lsp_log("init_builtins: wrote builtins.d.nari");
     } else {
         lsp_log("init_builtins: builtins.d.nari unchanged, skipping write");
@@ -293,33 +296,7 @@ void NariLspServer::init_builtins() {
 
         // Write stdlib.nari to disk so goto-def can navigate into it.
         std::filesystem::path stdlib_file = dir / "stdlib.nari";
-        {
-            bool needs = true;
-
-            FILE *f = fopen(stdlib_file.string().c_str(), "rb");
-            if (f) {
-                fseek(f, 0, SEEK_END);
-                long size = ftell(f);
-                rewind(f);
-
-                if (size >= 0 && static_cast<size_t>(size) == stdlib_text.size()) {
-                    std::string ex(static_cast<size_t>(size), '\0');
-                    if (fread(ex.data(), 1, ex.size(), f) == ex.size()) {
-                        needs = (ex != stdlib_text);
-                    }
-                }
-
-                fclose(f);
-            }
-
-            if (needs) {
-                FILE *f = fopen(stdlib_file.string().c_str(), "wb");
-                if (f) {
-                    fwrite(stdlib_text.data(), 1, stdlib_text.size(), f);
-                    fclose(f);
-                }
-            }
-        }
+        write_if_changed(stdlib_file, stdlib_text);
         std::string stdlib_fs_path = stdlib_file.string();
 
         auto is_ident_c = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
@@ -467,14 +444,6 @@ void NariLspServer::init_builtins() {
         {
             static const char *std_names[] = { "archive", "collections", "date",          "encoding", "hash", "http", "logger",   "net",     "path",
                                                "random",  "regex",       "serialization", "url",      "uuid", "fs",   "platform", "process", "ffi" };
-            auto trim_line = [](std::string s) {
-                size_t b = s.find_first_not_of(" \t\r");
-                if (b == std::string::npos) {
-                    return std::string();
-                }
-                size_t e = s.find_last_not_of(" \t\r");
-                return s.substr(b, e - b + 1);
-            };
             Parser::reset_parse_session();
             for (const char *mod_name_c : std_names) {
                 std::string mod_name = mod_name_c;
@@ -499,21 +468,11 @@ void NariLspServer::init_builtins() {
                     info.module_spec = "std/" + mod_name;
                     info.kind = binding.is_function ? CK_Function : Parser::get_registered_class(binding.export_name) ? CK_Class : CK_Module;
                     for (const auto &raw : src_lines) {
-                        std::string line = trim_line(raw);
-                        if (line.rfind("export", 0) != 0 || line.find(binding.export_name) == std::string::npos) {
+                        std::string det = lsp_trim_export_detail(raw);
+                        if (det.empty() || det.find(binding.export_name) == std::string::npos) {
                             continue;
                         }
-                        std::string det = trim_line(line.substr(6));
-                        if (det.size() >= 2 && det.compare(det.size() - 2, 2, "{}") == 0) {
-                            det = trim_line(det.substr(0, det.size() - 2));
-                        }
-                        if (!det.empty() && det.back() == '{') {
-                            det = trim_line(det.substr(0, det.size() - 1));
-                        }
-                        if (!det.empty() && det.back() == '=') {
-                            det = trim_line(det.substr(0, det.size() - 1));
-                        }
-                        info.detail = det;
+                        info.detail = std::move(det);
                         break;
                     }
                     if (info.detail.empty()) {

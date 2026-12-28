@@ -579,63 +579,54 @@ Value ScriptRuntime::builtin_base64_decode(Value *argvals, size_t argc, const na
     return Value::make_string(out);
 }
 
-Value ScriptRuntime::builtin_pad_start(Value *argvals, size_t argc, const nari::CallExpr *call) {
-    if (argc >= 2) {
-        std::string str = argvals[0].to_string();
-        int target_len = 0;
-        if (!coerce_numeric_index(argvals[1], target_len)) {
-            return Value::make_string(str);
-        }
-        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
-        if (pad_str.empty() || target_len <= 0 || str.size() >= static_cast<size_t>(target_len)) {
-            return Value::make_string(str);
-        }
-        const size_t target_sz = static_cast<size_t>(target_len);
-        if (target_sz > (1ULL << 26)) {
-            return runtime_fatal("RangeError: pad_start target length exceeds maximum allowed string size", call);
-        }
+static bool build_padding(std::string &out, size_t needed, const std::string &pad_str) {
+    if (needed == 0 || pad_str.empty()) {
+        return false;
+    }
+    out.reserve(out.size() + needed);
+    while (needed > 0) {
+        const size_t chunk = std::min(needed, pad_str.size());
+        out.append(pad_str.data(), chunk);
+        needed -= chunk;
+    }
+    return true;
+}
+
+static Value pad_string_impl(ScriptRuntime *rt, Value *argvals, size_t argc, const nari::CallExpr *call, bool pad_start) {
+    if (argc < 2) {
+        return Value::make_string(argc > 0 ? argvals[0].to_string() : "");
+    }
+    std::string str = argvals[0].to_string();
+    int target_len = 0;
+    if (!coerce_numeric_index(argvals[1], target_len)) {
+        return Value::make_string(str);
+    }
+    std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
+    if (pad_str.empty() || target_len <= 0 || str.size() >= static_cast<size_t>(target_len)) {
+        return Value::make_string(str);
+    }
+    const size_t target_sz = static_cast<size_t>(target_len);
+    if (target_sz > (1ULL << 26)) {
+        return runtime_fatal(
+            std::string("RangeError: ") + (pad_start ? "pad_start" : "pad_end") + " target length exceeds maximum allowed string size", call
+        );
+    }
+    const size_t needed = target_sz - str.size();
+    if (pad_start) {
         std::string padding;
-        padding.reserve(target_sz - str.size());
-        while (padding.size() + str.size() < target_sz) {
-            for (size_t ci = 0; ci < pad_str.size(); ci++) {
-                if (padding.size() + str.size() >= target_sz) {
-                    break;
-                }
-                padding += pad_str[ci];
-            }
-        }
+        build_padding(padding, needed, pad_str);
         return Value::make_string(padding + str);
     }
-    return Value::make_string(argc > 0 ? argvals[0].to_string() : "");
+    build_padding(str, needed, pad_str);
+    return Value::make_string(str);
+}
+
+Value ScriptRuntime::builtin_pad_start(Value *argvals, size_t argc, const nari::CallExpr *call) {
+    return pad_string_impl(this, argvals, argc, call, true);
 }
 
 Value ScriptRuntime::builtin_pad_end(Value *argvals, size_t argc, const nari::CallExpr *callExpr) {
-    if (argc >= 2) {
-        std::string str = argvals[0].to_string();
-        int target_len = 0;
-        if (!coerce_numeric_index(argvals[1], target_len)) {
-            return Value::make_string(str);
-        }
-        std::string pad_str = (argc >= 3) ? argvals[2].to_string() : " ";
-        if (pad_str.empty() || target_len <= 0 || str.size() >= static_cast<size_t>(target_len)) {
-            return Value::make_string(str);
-        }
-        const size_t target_sz = static_cast<size_t>(target_len);
-        if (target_sz > (1ULL << 26)) {
-            return runtime_fatal("RangeError: pad_end target length exceeds maximum allowed string size", callExpr);
-        }
-        str.reserve(target_sz);
-        while (str.size() < target_sz) {
-            for (size_t ci = 0; ci < pad_str.size(); ci++) {
-                if (str.size() >= target_sz) {
-                    break;
-                }
-                str += pad_str[ci];
-            }
-        }
-        return Value::make_string(str);
-    }
-    return Value::make_string(argc > 0 ? argvals[0].to_string() : "");
+    return pad_string_impl(this, argvals, argc, callExpr, false);
 }
 
 Value ScriptRuntime::builtin_repeat(Value *argvals, size_t argc, const nari::CallExpr *callExpr) {

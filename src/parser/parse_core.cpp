@@ -108,28 +108,15 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         }
     };
 
-    auto append_named_import_binding =
-        [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name, const Token &src_tok) {
-            auto member_expr = std::make_unique<nari::MemberExpr>(std::make_unique<nari::IdentExpr>(namespace_global_name), export_name);
-            member_expr->line = src_tok.line;
-            member_expr->col = src_tok.col;
-            member_expr->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
-            auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(member_expr), VarDeclCtrl::LOCAL);
-            var_decl->line = src_tok.line;
-            var_decl->col = src_tok.col;
-            var_decl->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
-            top_block->stmts.push_back(std::move(var_decl));
-        };
-
-    auto append_namespace_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const Token &src_tok) {
-        auto ident_expr = std::make_unique<nari::IdentExpr>(namespace_global_name);
-        ident_expr->line = src_tok.line;
-        ident_expr->col = src_tok.col;
-        ident_expr->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
-        auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(ident_expr), VarDeclCtrl::LOCAL);
-        var_decl->line = src_tok.line;
-        var_decl->col = src_tok.col;
-        var_decl->filename = src_tok.filename.empty() ? current_filename : src_tok.filename;
+    auto append_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name,
+                                     const Token &src_tok) {
+        ExprPtr init = std::make_unique<nari::IdentExpr>(namespace_global_name);
+        if (!export_name.empty()) {
+            init = std::make_unique<nari::MemberExpr>(std::move(init), export_name);
+        }
+        set_loc(init.get(), src_tok);
+        auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(init), VarDeclCtrl::LOCAL);
+        set_loc(var_decl.get(), src_tok);
         top_block->stmts.push_back(std::move(var_decl));
     };
 
@@ -491,7 +478,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                 }
 
                 for (const auto &[export_name, local_name] : named_imports) {
-                    append_named_import_binding(local_name, namespace_global, export_name, path_tok);
+                    append_import_binding(local_name, namespace_global, export_name, path_tok);
                 }
 
                 if (peek().kind == TokenKind::TK_SEMICOLON) {
@@ -524,7 +511,7 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
                         error_and_exit("Module '" + lib_path + "' does not define explicit exports");
                         return false;
                     }
-                    append_namespace_import_binding(var_name, namespace_global, path_tok);
+                    append_import_binding(var_name, namespace_global, "", path_tok);
 
                     if (peek().kind == TokenKind::TK_SEMICOLON) {
                         next();
@@ -793,19 +780,7 @@ void Parser::error_and_exit(const std::string &msg) {
         return;
     }
 
-    fprintf(stderr, "Exception at %s:%d:%d\n", use_fname.c_str(), line, col);
-    fprintf(stderr, "  %s %s:%d:%d\n", msg.c_str(), use_fname.c_str(), line, col);
-
-    nari::print_source_context(use_fname, line, col);
-
-    // print chain if we have more than one error context
-    if (!error_contexts.empty()) {
-        for (int i = error_contexts.size() - 1; i >= 0; --i) {
-            fprintf(stderr, "  included from %s:%d:%d\n", error_contexts[i].c_str(), line, col);
-        }
-    }
-
-    std::exit(1);
+    report_fatal_at(msg, use_fname, line, col, true);
 }
 
 bool Parser::expect(TokenKind k, const char *msg) {

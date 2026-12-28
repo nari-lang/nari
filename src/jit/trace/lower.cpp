@@ -26,12 +26,13 @@ static const double kTwoOverPi = 0.6366197723675814;  // 2 / pi
 static const double kPio2_hi = 1.5707963267948966;    // pi / 2 (high)
 static const double kPio2_lo = 6.123233995736766e-17; // pi / 2 remainder
 
-ASMJIT_NOINLINE double nari_fast_sin(double x) noexcept {
+template <bool IsSin>
+ASMJIT_NOINLINE static double nari_fast_trig(double x) noexcept {
     double xabs = x < 0.0 ? -x : x;
     // fall back for very large arguments where range reduction loses too much
     // precision (>= 2^20 ~= 1e6 should cover anything reasonable).
     if (xabs >= 1048576.0) {
-        return std::sin(x);
+        return IsSin ? std::sin(x) : std::cos(x);
     }
     // Cody-Waite range reduction to [-pi/2, pi/2]
     double k = std::floor(x * kTwoOverPi + 0.5);
@@ -44,82 +45,24 @@ ASMJIT_NOINLINE double nari_fast_sin(double x) noexcept {
     double s = x * (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
     // cos Horner: 1 + x^2 * (b2 + x^2 * (b4 + x^2 * (b6 + x^2 * b8)))
     double c = 1.0 + x2 * (-5.0e-1 + x2 * (4.1666666666666664e-2 + x2 * (-1.3888888888888889e-3 + x2 * 2.4801587301587302e-5)));
-    if (q == 0) {
-        return s;
+    if (IsSin) {
+        return (q == 0) ? s : (q == 1) ? c : (q == 2) ? -s : -c;
     }
-    if (q == 1) {
-        return c;
-    }
-    if (q == 2) {
-        return -s;
-    }
-    return -c;
+    return (q == 0) ? c : (q == 1) ? -s : (q == 2) ? -c : s;
+}
+
+ASMJIT_NOINLINE double nari_fast_sin(double x) noexcept {
+    return nari_fast_trig<true>(x);
 }
 
 ASMJIT_NOINLINE double nari_fast_cos(double x) noexcept {
-    double xabs = x < 0.0 ? -x : x;
-    if (xabs >= 1048576.0) {
-        return std::cos(x);
-    }
-    double k = std::floor(x * kTwoOverPi + 0.5);
-    x -= k * kPio2_hi;
-    x -= k * kPio2_lo;
-    int64_t ki = static_cast<int64_t>(k);
-    int q = static_cast<int>((ki & 3));
-    double x2 = x * x;
-    double s = x * (1.0 + x2 * (-1.6666666666666666e-1 + x2 * (8.3333333333333332e-3 + x2 * (-1.9841269841269841e-4 + x2 * 2.7557319223985888e-6))));
-    double c = 1.0 + x2 * (-5.0e-1 + x2 * (4.1666666666666664e-2 + x2 * (-1.3888888888888889e-3 + x2 * 2.4801587301587302e-5)));
-    if (q == 0) {
-        return c;
-    }
-    if (q == 1) {
-        return -s;
-    }
-    if (q == 2) {
-        return -c;
-    }
-    return s;
+    return nari_fast_trig<false>(x);
 }
 
 namespace nari {
 namespace jit {
 
 using namespace abi;
-
-// signed division by constant: magic multiply
-struct SignedDivMagic {
-    int64_t magic;
-    int shift;
-};
-
-static SignedDivMagic sdiv_magic(int64_t d) {
-    uint64_t ad = static_cast<uint64_t>(d);
-    uint64_t two63 = 1ULL << 63;
-    uint64_t anc = two63 - 1 - (two63 % ad);
-    uint64_t q1 = two63 / anc, r1 = two63 - q1 * anc;
-    uint64_t q2 = two63 / ad, r2 = two63 - q2 * ad;
-    int p = 63;
-    for (;;) {
-        p++;
-        q1 *= 2;
-        r1 *= 2;
-        if (r1 >= anc) {
-            q1++;
-            r1 -= anc;
-        }
-        q2 *= 2;
-        r2 *= 2;
-        if (r2 >= ad) {
-            q2++;
-            r2 -= ad;
-        }
-        if (q1 < ad - r2 || (q1 == ad - r2 && r1 == 0)) {
-            continue;
-        }
-        break;
-    }
-    return {static_cast<int64_t>((q2 + 1)), p - 64};
-}
 
 // layout constants
 
@@ -348,11 +291,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
 #endif
 
     // addr0 = stack_start + base_offset
-#if NARI_JIT_ARM64
-    cc.add(addr0, stack_start, base_offset);
-#else
-    cc.lea(addr0, x86::ptr(stack_start, base_offset));
-#endif
+    arch::add3(cc, addr0, stack_start, base_offset);
 
     // Compute per-slot addresses
     for (const auto &lv : live_vars) {
@@ -362,17 +301,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             return result;
         }
         arch::Gp ar = ar_it->second;
-        if (lv.slot == 0) {
-            cc.mov(ar, addr0);
-        } else {
-#if NARI_JIT_ARM64
-            arch::Gp off = cc.new_gp64();
-            cc.mov(off, static_cast<int64_t>(lv.slot * ValSize));
-            cc.add(ar, addr0, off);
-#else
-            cc.lea(ar, x86::ptr(addr0, static_cast<int32_t>((static_cast<int64_t>(lv.slot * ValSize)))));
-#endif
-        }
+        arch::lea(cc, ar, addr0, static_cast<int64_t>(lv.slot) * ValSize);
     }
 
     // NaN-boxing rules:
@@ -407,6 +336,19 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         }
     }
 
+    auto mask_heap_ptr = [&](arch::Gp ptr) {
+        arch::Gp mask48 = cc.new_gp64();
+        cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
+        arch::and_reg(cc, ptr, mask48);
+    };
+
+    auto guard_heap_type = [&](arch::Gp raw_ptr, ValueTag expected_tag, const Label &fail_lbl) {
+        mask_heap_ptr(raw_ptr);
+        arch::Gp heap_type = cc.new_gp64();
+        arch::load8_zx(cc, heap_type, arch::ptr(raw_ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))));
+        arch::cmp_imm_jcc(cc, heap_type, static_cast<int32_t>(expected_tag), arch::CC::kNE, fail_lbl);
+    };
+
     for (const auto &lv : live_vars) {
         auto ar_it = addr_reg.find(lv.slot);
         if (ar_it == addr_reg.end()) {
@@ -425,16 +367,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             // extract raw pointer (lower 48 bits) and verify object type + shape
             arch::Gp raw_ptr = cc.new_gp64();
             arch::load(cc, raw_ptr, arch::ptr(ar, 0));
-            arch::Gp mask48 = cc.new_gp64();
-            cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-            cc.and_(raw_ptr, raw_ptr, mask48);
-#else
-            cc.and_(raw_ptr, mask48);
-#endif
-            arch::Gp heap_type = cc.new_gp64();
-            arch::load8_zx(cc, heap_type, arch::ptr(raw_ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))));
-            arch::cmp_imm_jcc(cc, heap_type, static_cast<int32_t>(ValueTag::Object), arch::CC::kNE, lbl_guardfail);
+            guard_heap_type(raw_ptr, ValueTag::Object, lbl_guardfail);
 
             auto git = obj_guards.find(lv.slot);
             if (git != obj_guards.end()) {
@@ -444,14 +377,8 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 cc.mov(expected_shape, static_cast<int64_t>(reinterpret_cast<intptr_t>(git->second.expected_shape)));
                 arch::cmp_jcc(cc, shape_ptr, expected_shape, arch::CC::kNE, lbl_guardfail);
 
-#if NARI_JIT_ARM64
-                arch::Gp ver_val = cc.new_gp64();
-                arch::load32_zx(cc, ver_val, raw_ptr, static_cast<int32_t>(ObjShapeVersionOff));
-                arch::cmp_imm_jcc(cc, ver_val, static_cast<int32_t>(git->second.expected_ver), arch::CC::kNE, lbl_guardfail);
-#else
-                cc.cmp(x86::dword_ptr(raw_ptr, static_cast<int>(ObjShapeVersionOff)), static_cast<int32_t>(git->second.expected_ver));
-                cc.jne(lbl_guardfail);
-#endif
+                arch::cmp_mem32_imm(cc, arch::ptr32(raw_ptr, static_cast<int32_t>(ObjShapeVersionOff)), asmjit::Imm(static_cast<int32_t>(git->second.expected_ver)));
+                arch::jcc(cc, arch::CC::kNE, lbl_guardfail);
 
                 arch::Gp frozen = cc.new_gp64();
                 arch::load8_zx(cc, frozen, arch::ptr(raw_ptr, static_cast<int>(ObjFrozenOff)));
@@ -465,16 +392,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             arch::cmp_imm_jcc(cc, tmp_i, static_cast<int32_t>(kTagHeapTrace), arch::CC::kNE, lbl_guardfail);
             arch::Gp raw_ptr = cc.new_gp64();
             arch::load(cc, raw_ptr, arch::ptr(ar, 0));
-            arch::Gp mask48 = cc.new_gp64();
-            cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-            cc.and_(raw_ptr, raw_ptr, mask48);
-#else
-            cc.and_(raw_ptr, mask48);
-#endif
-            arch::Gp heap_type = cc.new_gp64();
-            arch::load8_zx(cc, heap_type, arch::ptr(raw_ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))));
-            arch::cmp_imm_jcc(cc, heap_type, static_cast<int32_t>(ValueTag::Function), arch::CC::kNE, lbl_guardfail);
+            guard_heap_type(raw_ptr, ValueTag::Function, lbl_guardfail);
         } else if (lv.type == TraceType::Array) {
             // Heap-tag guard (upper16 == 0xFFFB).
             arch::cmp_imm_jcc(cc, tmp_i, static_cast<int32_t>(kTagHeapTrace), arch::CC::kNE, lbl_guardfail);
@@ -482,16 +400,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             // ValueTag::Array (5), then guard on (finish - start) size.
             arch::Gp raw_ptr = cc.new_gp64();
             arch::load(cc, raw_ptr, arch::ptr(ar, 0));
-            arch::Gp mask48 = cc.new_gp64();
-            cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-            cc.and_(raw_ptr, raw_ptr, mask48);
-#else
-            cc.and_(raw_ptr, mask48);
-#endif
-            arch::Gp heap_type = cc.new_gp64();
-            arch::load8_zx(cc, heap_type, arch::ptr(raw_ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))));
-            arch::cmp_imm_jcc(cc, heap_type, static_cast<int32_t>(ValueTag::Array), arch::CC::kNE, lbl_guardfail);
+            guard_heap_type(raw_ptr, ValueTag::Array, lbl_guardfail);
 
             auto ait = arr_guards.find(lv.slot);
             if (ait != arr_guards.end()) {
@@ -541,13 +450,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             }
             arch::Gp vr = vr_it->second;
             arch::load(cc, vr, arch::ptr(ar, 0));
-            arch::Gp mask48 = cc.new_gp64();
-            cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-            cc.and_(vr, vr, mask48);
-#else
-            cc.and_(vr, mask48); // now holds raw ObjectObj*
-#endif
+            mask_heap_ptr(vr); // now holds raw ObjectObj*
             auto of_it = obj_fields_start_reg.find(lv.slot);
             if (of_it == obj_fields_start_reg.end()) {
                 return result;
@@ -564,13 +467,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
             }
             arch::Gp vr = vr_it->second;
             arch::load(cc, vr, arch::ptr(ar, 0));
-            arch::Gp mask48 = cc.new_gp64();
-            cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-            cc.and_(vr, vr, mask48);
-#else
-            cc.and_(vr, mask48); // now holds raw ArrayObj*
-#endif
+            mask_heap_ptr(vr); // now holds raw ArrayObj*
             auto ds_it = arr_data_start_reg.find(lv.slot);
             auto sb_it = arr_size_bytes_reg.find(lv.slot);
             if (ds_it == arr_data_start_reg.end() || sb_it == arr_size_bytes_reg.end()) {
@@ -640,16 +537,18 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
     auto load_slot_as_int = [&](arch::Gp slot_addr, const Label *on_non_int = nullptr) -> arch::Gp {
         arch::Gp r = cc.new_gp64();
         arch::load(cc, r, arch::ptr(slot_addr, 0));
-        Label lbl_is_int = cc.new_label();
-        Label lbl_done_load = cc.new_label();
         arch::Gp tag16 = cc.new_gp64();
         cc.mov(tag16, r);
         arch::shr(cc, tag16, 48);
         arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(tagInt)));
-        arch::jcc(cc, arch::CC::kEQ, lbl_is_int);
         if (on_non_int) {
-            arch::jmp(cc, *on_non_int);
+            arch::jcc(cc, arch::CC::kNE, *on_non_int);
+            arch::sign_extend_48(cc, r);
+            return r;
         }
+        Label lbl_is_int = cc.new_label();
+        Label lbl_done_load = cc.new_label();
+        arch::jcc(cc, arch::CC::kEQ, lbl_is_int);
         {
             arch::Vec fv = arch::new_vec_f64(cc);
             arch::load_f64(cc, fv, arch::ptr(slot_addr, 0));
@@ -676,11 +575,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         arch::jcc(cc, arch::CC::kEQ, lbl_no_ovf);
         {
             arch::Vec fv = arch::new_vec_f64(cc);
-#if NARI_JIT_ARM64
-            cc.scvtf(fv, val);
-#else
-            cc.cvtsi2sd(fv, val);
-#endif
+            arch::int_to_f64(cc, fv, val);
             arch::store_f64(cc, slot_addr, 0, fv);
         }
         arch::jmp(cc, lbl_stored);
@@ -706,11 +601,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         return e;
     };
 
-    // materialize a lazy comparison into a concrete Bool gp register.
-    auto materialize_lazy = [&](AsmVEntry &v) {
-        if (!v.is_lazy_cmp) {
-            return;
-        }
+    auto emit_lazy_cmp = [&](const AsmVEntry &v) {
         if (!v.is_float_cmp) {
             if (v.has_imm_rhs) {
                 arch::int_cmp_imm(cc, v.lhs_gp, v.imm_rhs_val);
@@ -720,6 +611,14 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         } else {
             arch::float_cmp(cc, v.lhs_xmm, v.rhs_xmm);
         }
+    };
+
+    // materialize a lazy comparison into a concrete Bool gp register.
+    auto materialize_lazy = [&](AsmVEntry &v) {
+        if (!v.is_lazy_cmp) {
+            return;
+        }
+        emit_lazy_cmp(v);
         arch::Gp r = cc.new_gp64();
         arch::cset(cc, r, v.set_cond);
         v.gp = r;
@@ -827,6 +726,70 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
         return true;
     };
 
+    auto begin_side_exit = [&](SideExit &se, uint32_t resume_pc) -> bool {
+        se.label = cc.new_label();
+        se.ip_val = code_base + resume_pc;
+        for (const AsmVEntry &entry : vstack) {
+            if (!append_deopt_arg(se, entry)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto emit_array_idx_side_exit =
+        [&](const AsmVEntry &arr_entry, const AsmVEntry &idx_entry, const AsmVEntry *val_entry, uint32_t resume_pc, Label &lbl_side, arch::Gp &slot_addr) -> bool {
+        // byte_off = idx * 8 (ValSize)
+        arch::Gp byte_off = cc.new_gp64();
+        arch::shl(cc, byte_off, idx_entry.gp, 3);
+        // Unsigned OOB compare: side-exit if byte_off >= size_bytes.
+        // Also catches negative idx (byte_off wraps to a huge unsigned value >= size_bytes).
+        lbl_side = cc.new_label();
+        cc.cmp(byte_off, arr_entry.aux_gp);
+        arch::jcc(cc, arch::CC::kUGE, lbl_side);
+        if (!arr_entry.has_array_slot) {
+            return false;
+        }
+        auto arr_raw_it = addr_reg.find(arr_entry.array_slot);
+        if (arr_raw_it == addr_reg.end()) {
+            return false;
+        }
+        arch::Gp arr_raw = cc.new_gp64();
+        arch::load(cc, arr_raw, arch::ptr(arr_raw_it->second, 0));
+        SideExit se;
+        if (!begin_side_exit(se, resume_pc)) {
+            return false;
+        }
+        se.label = lbl_side;
+        se.push_args.push_back({arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true});
+        se.push_args.push_back({idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
+        if (val_entry) {
+            se.push_args.push_back({val_entry->gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
+        }
+        side_exits.push_back(std::move(se));
+        // slot_addr = data_start + byte_off
+        slot_addr = cc.new_gp64();
+        arch::add3(cc, slot_addr, arr_entry.gp, byte_off);
+        return true;
+    };
+
+    auto emit_obj_inplace_side_exit = [&](uint32_t slot, uint32_t resume_pc, Label &lbl_side) -> bool {
+        auto raw_it = addr_reg.find(slot);
+        if (raw_it == addr_reg.end()) {
+            return false;
+        }
+        SideExit se;
+        if (!begin_side_exit(se, resume_pc)) {
+            return false;
+        }
+        se.label = lbl_side;
+        arch::Gp obj_raw = cc.new_gp64();
+        arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
+        se.push_args.push_back({obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true});
+        side_exits.push_back(std::move(se));
+        return true;
+    };
+
     for (step_idx = 0; step_idx < opt_steps.size(); step_idx++) {
         const auto &step = opt_steps[step_idx];
         using Kind = TraceStep::Kind;
@@ -850,40 +813,21 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                         const auto &s4 = opt_steps[step_idx + 4];
                         if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
                             s4.kind == Kind::Pop) {
-#if NARI_JIT_ARM64
-                            cc.add(it->second, it->second, asmjit::Imm(1));
-#else
-                            cc.inc(it->second);
-#endif
+                            arch::inc(cc, it->second);
                             step_idx += 4;
                             break;
                         }
                         // LoadIntVar(s), LoadIntConst(N), IntAdd, StoreIntVar(s), Pop -> add imm
                         if (s1.kind == Kind::LoadIntConst && s2.kind == Kind::IntAdd && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
                             s4.kind == Kind::Pop) {
-                            int32_t imm = static_cast<int32_t>(s1.int_val);
-#if NARI_JIT_ARM64
-                            if (imm >= 0 && imm <= 4095) {
-                                cc.add(it->second, it->second, asmjit::Imm(imm));
-                            } else {
-                                arch::Gp tmp = cc.new_gp64();
-                                cc.mov(tmp, asmjit::Imm(imm));
-                                cc.add(it->second, it->second, tmp);
-                            }
-#else
-                            cc.add(it->second, imm);
-#endif
+                            arch::add_imm(cc, it->second, static_cast<int32_t>(s1.int_val));
                             step_idx += 4;
                             break;
                         }
                         // LoadIntVar(s), LoadOneConst, IntSub, StoreIntVar(s), Pop -> decrement
                         if (s1.kind == Kind::LoadOneConst && s2.kind == Kind::IntSub && s3.kind == Kind::StoreIntVar && s3.slot == step.slot &&
                             s4.kind == Kind::Pop) {
-#if NARI_JIT_ARM64
-                            cc.sub(it->second, it->second, asmjit::Imm(1));
-#else
-                            cc.dec(it->second);
-#endif
+                            arch::dec(cc, it->second);
                             step_idx += 4;
                             break;
                         }
@@ -972,11 +916,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     compilation_ok = false;
                     goto done;
                 }
-#if NARI_JIT_ARM64
-                cc.fmov(it->second, v.xmm);
-#else
-                cc.movsd(it->second, v.xmm);
-#endif
+                arch::vec_copy(cc, it->second, v.xmm);
                 break;
             }
 
@@ -999,15 +939,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                         goto done;
                     }
                     SideExit se;
-                    se.label = cc.new_label();
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (const AsmVEntry &entry : vstack) {
-                        if (!append_deopt_arg(se, entry)) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    if (!append_deopt_arg(se, a) || !append_deopt_arg(se, b)) {
+                    if (!begin_side_exit(se, step.resume_pc.value()) || !append_deopt_arg(se, a) || !append_deopt_arg(se, b)) {
                         compilation_ok = false;
                         goto done;
                     }
@@ -1016,32 +948,11 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 }
                 arch::Gp r = cc.new_gp64();
                 if (step.kind == Kind::IntAdd) {
-#if NARI_JIT_ARM64
-                    cc.add(r, a.gp, b.gp);
-#else
-                    cc.lea(r, x86::ptr(a.gp, b.gp));
-#endif
+                    arch::add3(cc, r, a.gp, b.gp);
                 } else if (step.kind == Kind::IntSub) {
-#if NARI_JIT_ARM64
-                    cc.sub(r, a.gp, b.gp);
-#else
-                    cc.mov(r, a.gp);
-                    cc.sub(r, b.gp);
-#endif
+                    arch::sub3(cc, r, a.gp, b.gp);
                 } else if (step.kind == Kind::IntMul) {
-#if NARI_JIT_ARM64
-                    arch::Gp high = cc.new_gp64();
-                    cc.smulh(high, a.gp, b.gp);
-                    cc.mul(r, a.gp, b.gp);
-                    arch::Gp sign = cc.new_gp64();
-                    cc.asr(sign, r, asmjit::Imm(63));
-                    cc.cmp(high, sign);
-                    arch::jcc(cc, arch::CC::kNE, overflow);
-#else
-                    cc.mov(r, a.gp);
-                    cc.imul(r, b.gp);
-                    cc.jo(overflow);
-#endif
+                    arch::imul_checked(cc, r, a.gp, b.gp, overflow);
                 } else if (step.kind == Kind::IntDiv) {
                     arch::Gp rem = cc.new_gp64();
                     arch::signed_div(cc, r, rem, a.gp, b.gp);
@@ -1057,59 +968,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                         }
                     }
                     if (const_div > 0) {
-                        // Magic multiply: ~5 cycles vs ~20 for idiv/sdiv
-                        auto dm = sdiv_magic(const_div);
-                        arch::Gp mul_lo = cc.new_gp64();
-                        arch::Gp mul_hi = cc.new_gp64();
-                        cc.mov(mul_lo, a.gp);
-                        arch::Gp magic = cc.new_gp64();
-                        cc.mov(magic, static_cast<int64_t>(dm.magic));
-                        arch::imul_wide_hi(cc, mul_hi, mul_lo, magic);
-                        arch::Gp q = cc.new_gp64();
-                        cc.mov(q, mul_hi);
-                        // Hacker's Delight 10-3: when the magic constant wraps
-                        // negative as int64 (most divisors), the quotient
-                        // estimate needs +n before the shift, else q is one
-                        // whole step low (n % d would return n + d).
-                        if (dm.magic < 0) {
-#if NARI_JIT_ARM64
-                            cc.add(q, q, a.gp);
-#else
-                            cc.add(q, a.gp);
-#endif
-                        }
-                        if (dm.shift > 0) {
-#if NARI_JIT_ARM64
-                            cc.asr(q, q, asmjit::Imm(dm.shift));
-#else
-                            cc.sar(q, dm.shift);
-#endif
-                        }
-                        arch::Gp sign = cc.new_gp64();
-                        cc.mov(sign, a.gp);
-#if NARI_JIT_ARM64
-                        cc.lsr(sign, sign, asmjit::Imm(63));
-                        cc.add(q, q, sign);
-#else
-                        cc.shr(sign, 63);
-                        cc.add(q, sign);
-#endif
-#if NARI_JIT_ARM64
-                        {
-                            arch::Gp div_c = cc.new_gp64();
-                            cc.mov(div_c, static_cast<int64_t>(const_div));
-                            cc.mul(q, q, div_c);
-                        }
-#else
-                        cc.imul(q, q, static_cast<int32_t>(const_div));
-#endif
-                        r = cc.new_gp64();
-#if NARI_JIT_ARM64
-                        cc.sub(r, a.gp, q);
-#else
-                        cc.mov(r, a.gp);
-                        cc.sub(r, q);
-#endif
+                        arch::smod_const(cc, r, a.gp, const_div);
                     } else {
                         arch::Gp quo = cc.new_gp64();
                         arch::signed_div(cc, quo, r, a.gp, b.gp);
@@ -1143,28 +1002,15 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     }
                 }
                 arch::Vec r = arch::new_vec_f64(cc);
-#if NARI_JIT_ARM64
                 if (step.kind == Kind::FloatAdd) {
-                    cc.fadd(r, a.xmm, b.xmm);
+                    arch::fadd(cc, r, a.xmm, b.xmm);
                 } else if (step.kind == Kind::FloatSub) {
-                    cc.fsub(r, a.xmm, b.xmm);
+                    arch::fsub(cc, r, a.xmm, b.xmm);
                 } else if (step.kind == Kind::FloatMul) {
-                    cc.fmul(r, a.xmm, b.xmm);
+                    arch::fmul(cc, r, a.xmm, b.xmm);
                 } else {
-                    cc.fdiv(r, a.xmm, b.xmm);
+                    arch::fdiv(cc, r, a.xmm, b.xmm);
                 }
-#else
-                cc.movsd(r, a.xmm);
-                if (step.kind == Kind::FloatAdd) {
-                    cc.addsd(r, b.xmm);
-                } else if (step.kind == Kind::FloatSub) {
-                    cc.subsd(r, b.xmm);
-                } else if (step.kind == Kind::FloatMul) {
-                    cc.mulsd(r, b.xmm);
-                } else {
-                    cc.divsd(r, b.xmm);
-                }
-#endif
                 vpush_xmm(r, TraceType::Float);
                 break;
             }
@@ -1174,11 +1020,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     // convert TOS from int to float
                     AsmVEntry v = vpop();
                     arch::Vec reg = arch::new_vec_f64(cc);
-#if NARI_JIT_ARM64
-                    cc.scvtf(reg, v.gp);
-#else
-                    cc.cvtsi2sd(reg, v.gp);
-#endif
+                    arch::int_to_f64(cc, reg, v.gp);
                     vpush_xmm(reg, TraceType::Float);
                 } else {
                     // convert TOS - 1 from int to float
@@ -1189,65 +1031,36 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     AsmVEntry tos = vpop();
                     AsmVEntry tos1 = vpop();
                     arch::Vec r = arch::new_vec_f64(cc);
-#if NARI_JIT_ARM64
-                    cc.scvtf(r, tos1.gp);
-#else
-                    cc.cvtsi2sd(r, tos1.gp);
-#endif
+                    arch::int_to_f64(cc, r, tos1.gp);
                     vpush_xmm(r, TraceType::Float); // converted TOS - 1
                     vstack.push_back(tos);          // re-push TOS
                 }
                 break;
             }
 
-            case Kind::MathSqrt: {
-                AsmVEntry arg = vpop();
-                vpop(); // consume math object sentinel
-                arch::Vec d_in = arch::new_vec_f64(cc);
-                arch::Vec d_out = arch::new_vec_f64(cc);
-                if (arg.type == TraceType::Int) {
-#if NARI_JIT_ARM64
-                    cc.scvtf(d_in, arg.gp);
-#else
-                    cc.cvtsi2sd(d_in, arg.gp);
-#endif
-                } else {
-#if NARI_JIT_ARM64
-                    cc.fmov(d_in, arg.xmm);
-#else
-                    cc.movsd(d_in, arg.xmm);
-#endif
-                }
-#if NARI_JIT_ARM64
-                cc.fsqrt(d_out, d_in);
-#else
-                cc.sqrtsd(d_out, d_in);
-#endif
-                vpush_xmm(d_out, TraceType::Float);
-                break;
-            }
-
+            case Kind::MathSqrt:
             case Kind::MathSin:
             case Kind::MathCos:
             case Kind::MathTan:
             case Kind::MathFloor:
             case Kind::MathCeil: {
                 AsmVEntry arg = vpop();
-                vpop(); // math sentinel
+                vpop(); // consume math object sentinel
                 arch::Vec d_in = arch::new_vec_f64(cc);
                 arch::Vec d_out = arch::new_vec_f64(cc);
                 if (arg.type == TraceType::Int) {
-#if NARI_JIT_ARM64
-                    cc.scvtf(d_in, arg.gp);
-#else
-                    cc.cvtsi2sd(d_in, arg.gp);
-#endif
+                    arch::int_to_f64(cc, d_in, arg.gp);
                 } else {
+                    arch::vec_copy(cc, d_in, arg.xmm);
+                }
+                if (step.kind == Kind::MathSqrt) {
 #if NARI_JIT_ARM64
-                    cc.fmov(d_in, arg.xmm);
+                    cc.fsqrt(d_out, d_in);
 #else
-                    cc.movsd(d_in, arg.xmm);
+                    cc.sqrtsd(d_out, d_in);
 #endif
+                    vpush_xmm(d_out, TraceType::Float);
+                    break;
                 }
 
 #if NARI_JIT_X86
@@ -1407,15 +1220,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 AsmVEntry cond = vpop();
                 if (cond.is_lazy_cmp) {
                     // fused compare-and-branch
-                    if (!cond.is_float_cmp) {
-                        if (cond.has_imm_rhs) {
-                            arch::int_cmp_imm(cc, cond.lhs_gp, cond.imm_rhs_val);
-                        } else {
-                            arch::int_cmp(cc, cond.lhs_gp, cond.rhs_gp);
-                        }
-                    } else {
-                        arch::float_cmp(cc, cond.lhs_xmm, cond.rhs_xmm);
-                    }
+                    emit_lazy_cmp(cond);
                     arch::jcc(cc, cond.exit_cond, lbl_done);
                 } else {
                     arch::test_zero(cc, cond.gp);
@@ -1433,27 +1238,11 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 side_exits.push_back({lbl_side, code_base + step.resume_pc.value()});
 
                 if (cond.is_lazy_cmp) {
-                    if (!cond.is_float_cmp) {
-                        if (cond.has_imm_rhs) {
-                            arch::int_cmp_imm(cc, cond.lhs_gp, cond.imm_rhs_val);
-                        } else {
-                            arch::int_cmp(cc, cond.lhs_gp, cond.rhs_gp);
-                        }
-                    } else {
-                        arch::float_cmp(cc, cond.lhs_xmm, cond.rhs_xmm);
-                    }
-                    if (step.kind == Kind::SideExitIfFalse) {
-                        arch::jcc(cc, cond.exit_cond, lbl_side);
-                    } else {
-                        arch::jcc(cc, cond.set_cond, lbl_side);
-                    }
+                    emit_lazy_cmp(cond);
+                    arch::jcc(cc, step.kind == Kind::SideExitIfFalse ? cond.exit_cond : cond.set_cond, lbl_side);
                 } else {
                     arch::test_zero(cc, cond.gp);
-                    if (step.kind == Kind::SideExitIfFalse) {
-                        arch::jcc(cc, arch::CC::kEQ, lbl_side); // exit if cond == 0 (false)
-                    } else {
-                        arch::jcc(cc, arch::CC::kNE, lbl_side); // exit if cond != 0 (true)
-                    }
+                    arch::jcc(cc, step.kind == Kind::SideExitIfFalse ? arch::CC::kEQ : arch::CC::kNE, lbl_side);
                 }
                 break;
             }
@@ -1527,56 +1316,12 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     goto done;
                 }
 
-                // byte_off = idx * 8 (ValSize)
-                arch::Gp byte_off = cc.new_gp64();
-                cc.mov(byte_off, idx_entry.gp);
-#if NARI_JIT_ARM64
-                cc.lsl(byte_off, byte_off, asmjit::Imm(3));
-#else
-                cc.shl(byte_off, Imm(3));
-#endif
-
-                // Unsigned OOB compare: side-exit if byte_off >= size_bytes.
-                // Also catches negative idx (byte_off wraps to a huge unsigned value >= size_bytes).
-                Label lbl_side = cc.new_label();
-                arch::Gp size_r = arr_entry.aux_gp;
-                cc.cmp(byte_off, size_r);
-                arch::jcc(cc, arch::CC::kUGE, lbl_side);
-
-                // Prepare OOB side-exit metadata:
-                //  interpreter re-executes OP_GET_INDEX with [array, index] on vm->stack.
-                if (!arr_entry.has_array_slot) {
+                Label lbl_side;
+                arch::Gp slot_addr;
+                if (!emit_array_idx_side_exit(arr_entry, idx_entry, nullptr, step.resume_pc.value(), lbl_side, slot_addr)) {
                     compilation_ok = false;
                     goto done;
                 }
-                {
-                    // Load the raw NaN-boxed array Value from its stack slot;
-                    // arrays are never written by trace code, so this is the original heap Value.
-                    auto arr_raw_it = addr_reg.find(arr_entry.array_slot);
-                    if (arr_raw_it == addr_reg.end()) {
-                        compilation_ok = false;
-                        goto done;
-                    }
-                    arch::Gp arr_raw = cc.new_gp64();
-                    arch::load(cc, arr_raw, arch::ptr(arr_raw_it->second, 0));
-                    SideExit se;
-                    se.label = lbl_side;
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (const AsmVEntry &entry : vstack) {
-                        if (!append_deopt_arg(se, entry)) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    se.push_args.push_back({arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true});
-                    se.push_args.push_back({idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
-                    side_exits.push_back(std::move(se));
-                }
-
-                // slot_addr = data_start + byte_off
-                arch::Gp slot_addr = cc.new_gp64();
-                cc.mov(slot_addr, arr_entry.gp);
-                arch::add2(cc, slot_addr, byte_off);
 
                 arch::Gp r = load_slot_as_int(slot_addr, &lbl_side);
                 vpush_gp(r, TraceType::Int);
@@ -1603,49 +1348,12 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     goto done;
                 }
 
-                arch::Gp byte_off = cc.new_gp64();
-                cc.mov(byte_off, idx_entry.gp);
-#if NARI_JIT_ARM64
-                cc.lsl(byte_off, byte_off, asmjit::Imm(3));
-#else
-                cc.shl(byte_off, Imm(3));
-#endif
-
-                Label lbl_side = cc.new_label();
-                arch::Gp size_r = arr_entry.aux_gp;
-                cc.cmp(byte_off, size_r);
-                arch::jcc(cc, arch::CC::kUGE, lbl_side);
-
-                if (!arr_entry.has_array_slot) {
+                Label lbl_side;
+                arch::Gp slot_addr;
+                if (!emit_array_idx_side_exit(arr_entry, idx_entry, &val_entry, step.resume_pc.value(), lbl_side, slot_addr)) {
                     compilation_ok = false;
                     goto done;
                 }
-                {
-                    auto arr_raw_it = addr_reg.find(arr_entry.array_slot);
-                    if (arr_raw_it == addr_reg.end()) {
-                        compilation_ok = false;
-                        goto done;
-                    }
-                    arch::Gp arr_raw = cc.new_gp64();
-                    arch::load(cc, arr_raw, arch::ptr(arr_raw_it->second, 0));
-                    SideExit se;
-                    se.label = lbl_side;
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (const AsmVEntry &entry : vstack) {
-                        if (!append_deopt_arg(se, entry)) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    se.push_args.push_back({arr_raw, TraceType::Array, /*has_raw_ptr_tag=*/true});
-                    se.push_args.push_back({idx_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
-                    se.push_args.push_back({val_entry.gp, TraceType::Int, /*has_raw_ptr_tag=*/false});
-                    side_exits.push_back(std::move(se));
-                }
-
-                arch::Gp slot_addr = cc.new_gp64();
-                cc.mov(slot_addr, arr_entry.gp);
-                arch::add2(cc, slot_addr, byte_off);
 
                 store_int_or_float_on_overflow(slot_addr, val_entry.gp);
 
@@ -1669,21 +1377,14 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 // as changing a field's value type does not change its shape.
                 // On mismatch, side-exit and let the interpreter re-execute
                 // OP_GET_PROPERTY with the object on its stack.
-                Label lbl_side = cc.new_label();
+                Label lbl_side;
                 {
                     SideExit se;
-                    se.label = lbl_side;
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (size_t vi = 0; vi + 1 < vstack.size(); ++vi) {
-                        if (!append_deopt_arg(se, vstack[vi])) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    if (!append_deopt_arg(se, vstack.back())) {
+                    if (!begin_side_exit(se, step.resume_pc.value())) {
                         compilation_ok = false;
                         goto done;
                     }
+                    lbl_side = se.label;
                     side_exits.push_back(std::move(se));
                 }
                 AsmVEntry obj_entry = vpop(); // obj; gp holds the guarded ObjectObj*
@@ -1691,15 +1392,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 const uint16_t obj_slot = obj_entry.has_array_slot ? obj_entry.array_slot : step.slot;
                 arch::Gp slot_addr = get_obj_slot_addr(obj_entry, obj_slot, step.prop_slot_index);
                 if (step.prop_val_type == TraceType::Int) {
-                    arch::Gp r = cc.new_gp64();
-                    arch::load(cc, r, arch::ptr(slot_addr, 0));
-                    arch::Gp tag16 = cc.new_gp64();
-                    cc.mov(tag16, r);
-                    arch::shr(cc, tag16, 48);
-                    arch::cmp_imm(cc, tag16.r32(), Imm(static_cast<int>(tagInt)));
-                    arch::jcc(cc, arch::CC::kNE, lbl_side);
-                    arch::sign_extend_48(cc, r);
-                    vpush_gp(r, TraceType::Int);
+                    vpush_gp(load_slot_as_int(slot_addr, &lbl_side), TraceType::Int);
                 } else if (step.prop_val_type == TraceType::Float) {
                     arch::Gp raw = cc.new_gp64();
                     arch::load(cc, raw, arch::ptr(slot_addr, 0));
@@ -1731,37 +1424,7 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 const uint16_t obj_slot = obj_entry.has_array_slot ? obj_entry.array_slot : step.slot;
                 arch::Gp slot_addr = get_obj_slot_addr(obj_entry, obj_slot, step.prop_slot_index);
                 if (step.prop_val_type == TraceType::Int) {
-                    // Check int48 overflow before NaN-boxing
-                    Label lbl_no_ovf = cc.new_label();
-                    Label lbl_ovf = cc.new_label();
-                    {
-                        arch::Gp ovf_chk = cc.new_gp64();
-                        cc.mov(ovf_chk, val_entry.gp);
-                        arch::sign_extend_48(cc, ovf_chk);
-                        cc.cmp(ovf_chk, val_entry.gp);
-                        arch::jcc(cc, arch::CC::kNE, lbl_ovf);
-                    }
-                    // no overflow: write as NaN-boxed int
-                    {
-                        arch::Gp boxed = cc.new_gp64();
-                        cc.mov(boxed, val_entry.gp);
-                        arch::Gp tag = cc.new_gp64();
-                        arch::nanbox_encode_int(cc, boxed, tag);
-                        arch::store(cc, arch::ptr(slot_addr, 0), boxed);
-                    }
-                    arch::jmp(cc, lbl_no_ovf);
-                    cc.bind(lbl_ovf);
-                    // overflow: convert int64 to double and write as raw float bits
-                    {
-                        arch::Vec fv = arch::new_vec_f64(cc);
-#if NARI_JIT_ARM64
-                        cc.scvtf(fv, val_entry.gp);
-#else
-                        cc.cvtsi2sd(fv, val_entry.gp);
-#endif
-                        arch::store_f64(cc, slot_addr, 0, fv);
-                    }
-                    cc.bind(lbl_no_ovf);
+                    store_int_or_float_on_overflow(slot_addr, val_entry.gp);
                 } else if (step.prop_val_type == TraceType::Float) {
                     arch::store_f64(cc, slot_addr, 0, val_entry.xmm);
                 } else {
@@ -1795,25 +1458,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 // Exact tag guard before any store: resume at OP_GET_PROPERTY
                 // with the object (and any values below it) on the stack.
                 Label lbl_side = cc.new_label();
-                {
-                    auto raw_it = addr_reg.find(step.slot);
-                    if (raw_it == addr_reg.end()) {
-                        compilation_ok = false;
-                        goto done;
-                    }
-                    SideExit se;
-                    se.label = lbl_side;
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (const AsmVEntry &entry : vstack) {
-                        if (!append_deopt_arg(se, entry)) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    arch::Gp obj_raw = cc.new_gp64();
-                    arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
-                    se.push_args.push_back({obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true});
-                    side_exits.push_back(std::move(se));
+                if (!emit_obj_inplace_side_exit(step.slot, step.resume_pc.value(), lbl_side)) {
+                    compilation_ok = false;
+                    goto done;
                 }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
                 arch::Gp slot_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
@@ -1837,25 +1484,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                     goto done;
                 }
                 Label lbl_side = cc.new_label();
-                {
-                    auto raw_it = addr_reg.find(step.slot);
-                    if (raw_it == addr_reg.end()) {
-                        compilation_ok = false;
-                        goto done;
-                    }
-                    SideExit se;
-                    se.label = lbl_side;
-                    se.ip_val = code_base + step.resume_pc.value();
-                    for (const AsmVEntry &entry : vstack) {
-                        if (!append_deopt_arg(se, entry)) {
-                            compilation_ok = false;
-                            goto done;
-                        }
-                    }
-                    arch::Gp obj_raw = cc.new_gp64();
-                    arch::load(cc, obj_raw, arch::ptr(raw_it->second, 0));
-                    se.push_args.push_back({obj_raw, TraceType::Obj, /*has_raw_ptr_tag=*/true});
-                    side_exits.push_back(std::move(se));
+                if (!emit_obj_inplace_side_exit(step.slot, step.resume_pc.value(), lbl_side)) {
+                    compilation_ok = false;
+                    goto done;
                 }
                 AsmVEntry obj_entry(it->second, fit->second, TraceType::Obj);
                 arch::Gp lhs_addr = get_obj_slot_addr(obj_entry, step.slot, step.prop_slot_index);
@@ -1879,40 +1510,21 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
                 arch::Gp fn_raw = cc.new_gp64("cic_fn_raw");
                 arch::load(cc, fn_raw, arch::ptr(ar_it->second, 0));
                 SideExit se;
-                se.label = cc.new_label();
-                se.ip_val = code_base + step.resume_pc.value();
-                for (const AsmVEntry &entry : vstack) {
-                    if (!append_deopt_arg(se, entry)) {
-                        compilation_ok = false;
-                        goto done;
-                    }
+                if (!begin_side_exit(se, step.resume_pc.value())) {
+                    compilation_ok = false;
+                    goto done;
                 }
                 se.push_args.push_back({fn_raw, TraceType::Function, true});
                 Label fallback = se.label;
                 side_exits.push_back(std::move(se));
                 arch::Gp fn_tag = cc.new_gp64("cic_fn_tag");
                 cc.mov(fn_tag, fn_raw);
-#if NARI_JIT_ARM64
-                cc.lsr(fn_tag, fn_tag, asmjit::Imm(48));
+                arch::shr(cc, fn_tag, 48);
                 arch::cmp_imm_jcc(cc, fn_tag, static_cast<int32_t>(kTagHeapTrace), arch::CC::kNE, fallback);
-#else
-                cc.shr(fn_tag, 48);
-                arch::cmp_imm_jcc(cc, fn_tag, static_cast<int32_t>(kTagHeapTrace), arch::CC::kNE, fallback);
-#endif
 
                 arch::Gp fn_ptr = cc.new_gp64("cic_fn_ptr");
                 cc.mov(fn_ptr, fn_raw);
-                arch::Gp mask48 = cc.new_gp64("cic_mask");
-                cc.mov(mask48, static_cast<int64_t>(0x0000FFFFFFFFFFFFLL));
-#if NARI_JIT_ARM64
-                cc.and_(fn_ptr, fn_ptr, mask48);
-#else
-                cc.and_(fn_ptr, mask48);
-#endif
-
-                arch::Gp heap_type = cc.new_gp64("cic_ht");
-                arch::load8_zx(cc, heap_type, arch::ptr(fn_ptr, static_cast<int>(NARI_JIT_OFF(HeapHeader, type_tag))));
-                arch::cmp_imm_jcc(cc, heap_type, static_cast<int32_t>(ValueTag::Function), arch::CC::kNE, fallback);
+                guard_heap_type(fn_ptr, ValueTag::Function, fallback);
 
                 arch::Gp inline_kind = cc.new_gp64("cic_ik");
                 arch::load32_zx_mem(cc, inline_kind, arch::ptr(fn_ptr, static_cast<int>(FDInlineKindOff)));
@@ -1946,24 +1558,9 @@ CompiledTrace TraceJITCompilerAsmJit::compile(const TraceRecording &rec, const n
 
                 // increment or add constant
                 if (step.kind == Kind::ClosureInc) {
-#if NARI_JIT_ARM64
-                    cc.add(val, val, asmjit::Imm(1));
-#else
-                    cc.inc(val);
-#endif
+                    arch::inc(cc, val);
                 } else {
-                    int32_t cimm = static_cast<int32_t>(step.int_val);
-#if NARI_JIT_ARM64
-                    if (cimm >= 0 && cimm <= 4095) {
-                        cc.add(val, val, asmjit::Imm(cimm));
-                    } else {
-                        arch::Gp tmp = cc.new_gp64();
-                        cc.mov(tmp, asmjit::Imm(cimm));
-                        cc.add(val, val, tmp);
-                    }
-#else
-                    cc.add(val, Imm(cimm));
-#endif
+                    arch::add_imm(cc, val, static_cast<int32_t>(step.int_val));
                 }
 
                 arch::Gp narrowed = cc.new_gp64("cic_ovf");

@@ -585,83 +585,28 @@ bool Parser::get_loop_cond(nari::Expr *cond, const std::string &var, int64_t &en
     return true;
 }
 
-bool Parser::get_loop_step(nari::Stmt *post, const std::string &var, int64_t &step) {
-    if (!post) {
+static bool parse_inc_stmt(nari::Stmt *stmt, const std::string *expected_var, std::string &target, int64_t &inc) {
+    if (!stmt) {
         return false;
     }
-    if ((post) != nullptr && (post)->stmt_kind == nari::StmtKind::Assign) {
-        auto *as = static_cast<nari::AssignStmt *>(post);
-        if (as->target != var || !as->value) {
+    if (stmt->stmt_kind == nari::StmtKind::Assign) {
+        auto *as = static_cast<nari::AssignStmt *>(stmt);
+        if ((expected_var && as->target != *expected_var) || !as->value) {
             return false;
         }
-        auto *be =
-            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary ? static_cast<nari::BinaryExpr *>(as->value.get()) : nullptr);
+        auto *be = (as->value->kind == nari::ExprKind::Binary) ? static_cast<nari::BinaryExpr *>(as->value.get()) : nullptr;
         if (!be || !be->left || !be->right) {
             return false;
         }
-        auto *id = ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr);
-        if (!id || id->name != var) {
-            return false;
-        }
-        int64_t v = 0;
-        if (!literal_int(be->right.get(), v)) {
-            return false;
-        }
-        if (be->op == "+") {
-            step = v;
-            return true;
-        }
-        if (be->op == "-") {
-            step = -v;
-            return true;
-        }
-        return false;
-    }
-    if ((post) != nullptr && (post)->stmt_kind == nari::StmtKind::Expr) {
-        auto *es = static_cast<nari::ExprStmt *>(post);
-        auto *ue = ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get()) : nullptr);
-        if (!ue) {
-            return false;
-        }
-        auto *id =
-            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(ue->operand.get()) : nullptr
-            );
-        if (!id || id->name != var) {
-            return false;
-        }
-        if (ue->op == "post++") {
-            step = 1;
-            return true;
-        }
-        if (ue->op == "post--") {
-            step = -1;
-            return true;
-        }
-    }
-    return false;
-}
-
-bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &inc) {
-    auto *blk = ((body) != nullptr && (body)->stmt_kind == nari::StmtKind::Block ? static_cast<nari::BlockStmt *>(body) : nullptr);
-    if (!blk || blk->stmts.size() != 1) {
-        return false;
-    }
-
-    if ((blk->stmts[0].get()) != nullptr && (blk->stmts[0].get())->stmt_kind == nari::StmtKind::Assign) {
-        auto *as = static_cast<nari::AssignStmt *>(blk->stmts[0].get());
-        auto *be =
-            ((as->value.get()) != nullptr && (as->value.get())->kind == nari::ExprKind::Binary ? static_cast<nari::BinaryExpr *>(as->value.get()) : nullptr);
-        if (!be || !be->left || !be->right) {
-            return false;
-        }
-        auto *id = ((be->left.get()) != nullptr && (be->left.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr);
+        auto *id = (be->left->kind == nari::ExprKind::Ident) ? static_cast<nari::IdentExpr *>(be->left.get()) : nullptr;
         if (!id || id->name != as->target) {
             return false;
         }
         int64_t v = 0;
-        if (!literal_int(be->right.get(), v)) {
+        if (be->right->kind != nari::ExprKind::Number || static_cast<const nari::NumberExpr *>(be->right.get())->is_float) {
             return false;
         }
+        v = static_cast<const nari::NumberExpr *>(be->right.get())->i;
         if (be->op == "+") {
             target = as->target;
             inc = v;
@@ -674,17 +619,14 @@ bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &
         }
         return false;
     }
-
-    if ((blk->stmts[0].get()) != nullptr && (blk->stmts[0].get())->stmt_kind == nari::StmtKind::Expr) {
-        auto *es = static_cast<nari::ExprStmt *>(blk->stmts[0].get());
-        auto *ue = ((es->expr.get()) != nullptr && (es->expr.get())->kind == nari::ExprKind::Unary ? static_cast<nari::UnaryExpr *>(es->expr.get()) : nullptr);
-        if (!ue) {
+    if (stmt->stmt_kind == nari::StmtKind::Expr) {
+        auto *es = static_cast<nari::ExprStmt *>(stmt);
+        auto *ue = (es->expr && es->expr->kind == nari::ExprKind::Unary) ? static_cast<nari::UnaryExpr *>(es->expr.get()) : nullptr;
+        if (!ue || !ue->operand) {
             return false;
         }
-        auto *id =
-            ((ue->operand.get()) != nullptr && (ue->operand.get())->kind == nari::ExprKind::Ident ? static_cast<nari::IdentExpr *>(ue->operand.get()) : nullptr
-            );
-        if (!id) {
+        auto *id = (ue->operand->kind == nari::ExprKind::Ident) ? static_cast<nari::IdentExpr *>(ue->operand.get()) : nullptr;
+        if (!id || (expected_var && id->name != *expected_var)) {
             return false;
         }
         if (ue->op == "post++") {
@@ -698,8 +640,20 @@ bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &
             return true;
         }
     }
-
     return false;
+}
+
+bool Parser::get_loop_step(nari::Stmt *post, const std::string &var, int64_t &step) {
+    std::string target;
+    return parse_inc_stmt(post, &var, target, step);
+}
+
+bool Parser::get_body_increment(nari::Stmt *body, std::string &target, int64_t &inc) {
+    auto *blk = (body != nullptr && body->stmt_kind == nari::StmtKind::Block) ? static_cast<nari::BlockStmt *>(body) : nullptr;
+    if (!blk || blk->stmts.size() != 1) {
+        return false;
+    }
+    return parse_inc_stmt(blk->stmts[0].get(), nullptr, target, inc);
 }
 
 std::unique_ptr<nari::Stmt> Parser::try_optimize_for(nari::ForStmt *fs, nari::Stmt *prev) {
@@ -937,6 +891,20 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
         return expr;
     }
 
+    auto make_num = [](auto val, const nari::Expr *loc) -> ExprPtr {
+        auto result = std::make_unique<nari::NumberExpr>(val);
+        copy_loc(result.get(), loc);
+        return result;
+    };
+    auto make_bool = [](bool val, const nari::Expr *loc) -> ExprPtr {
+        auto result = std::make_unique<nari::BoolExpr>(val);
+        copy_loc(result.get(), loc);
+        return result;
+    };
+    auto as_double = [](const nari::Expr *e, bool is_f, double f, bool is_i, int64_t i) -> double {
+        return is_f ? f : (is_i ? static_cast<double>(i) : number_to_double(static_cast<const nari::NumberExpr *>(e)));
+    };
+
     if (expr->kind == nari::ExprKind::Unary) {
         auto *ue = static_cast<nari::UnaryExpr *>(expr.get());
         ue->operand = fold_expr(std::move(ue->operand));
@@ -950,9 +918,7 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
             if (ni == std::numeric_limits<int64_t>::min()) {
                 return expr; // -INT64_MIN is signed-overflow UB; leave for runtime
             }
-            auto result = std::make_unique<nari::NumberExpr>(-ni);
-            copy_loc(result.get(), ue);
-            return result;
+            return make_num(-ni, ue);
         }
         // int48 min is only writable as -(2^47), and 2^47 on its own is out of int48
         // range so the literal was promoted to float. Negate the retained exact
@@ -964,25 +930,17 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
                 if (ne->i == std::numeric_limits<int64_t>::min()) {
                     return expr; // see -INT64_MIN note above
                 }
-                auto result = std::make_unique<nari::NumberExpr>(-ne->i);
-                copy_loc(result.get(), ue);
-                return result;
+                return make_num(-ne->i, ue);
             }
         }
         if (ue->op == "+" && literal_int(ue->operand.get(), ni)) {
-            auto result = std::make_unique<nari::NumberExpr>(ni);
-            copy_loc(result.get(), ue);
-            return result;
+            return make_num(ni, ue);
         }
         if (ue->op == "+" && literal_float(ue->operand.get(), nf)) {
-            auto result = std::make_unique<nari::NumberExpr>(nf);
-            copy_loc(result.get(), ue);
-            return result;
+            return make_num(nf, ue);
         }
         if (ue->op == "!" && literal_bool(ue->operand.get(), b)) {
-            auto result = std::make_unique<nari::BoolExpr>(!b);
-            copy_loc(result.get(), ue);
-            return result;
+            return make_bool(!b, ue);
         }
         return expr;
     }
@@ -1016,55 +974,39 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
                 if (add_overflow_i64(li, ri, &v)) {
                     return expr;
                 }
-                auto ne = std::make_unique<nari::NumberExpr>(v);
-                copy_loc(ne.get(), binaryExpr);
-                return ne;
+                return make_num(v, binaryExpr);
             }
             if (op == "-") {
                 int64_t v;
                 if (sub_overflow_i64(li, ri, &v)) {
                     return expr;
                 }
-                auto ne = std::make_unique<nari::NumberExpr>(v);
-                copy_loc(ne.get(), binaryExpr);
-                return ne;
+                return make_num(v, binaryExpr);
             }
             if (op == "*") {
                 int64_t v;
                 if (mul_overflow_i64(li, ri, &v)) {
                     return expr;
                 }
-                auto ne = std::make_unique<nari::NumberExpr>(v);
-                copy_loc(ne.get(), binaryExpr);
-                return ne;
+                return make_num(v, binaryExpr);
             }
             if (op == "/") {
                 double val = (ri == 0) ? std::numeric_limits<double>::quiet_NaN() : (static_cast<double>(li) / static_cast<double>(ri));
-                auto numExpr = std::make_unique<nari::NumberExpr>(val);
-                copy_loc(numExpr.get(), binaryExpr);
-                return numExpr;
+                return make_num(val, binaryExpr);
             }
             if (op == "%") {
                 if (ri == 0) {
-                    auto result = std::make_unique<nari::NumberExpr>(std::numeric_limits<double>::quiet_NaN());
-                    copy_loc(result.get(), binaryExpr);
-                    return result;
+                    return make_num(std::numeric_limits<double>::quiet_NaN(), binaryExpr);
                 }
                 // INT_MIN % -1 is UB and SIGFPEs on x86 idiv. Match runtime semantics.
                 if (li == std::numeric_limits<int64_t>::min() && ri == -1) {
-                    auto result = std::make_unique<nari::NumberExpr>(static_cast<int64_t>(0));
-                    copy_loc(result.get(), binaryExpr);
-                    return result;
+                    return make_num(static_cast<int64_t>(0), binaryExpr);
                 }
-                auto result = std::make_unique<nari::NumberExpr>(li % ri);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(li % ri, binaryExpr);
             }
             if (op == "**") {
                 if (ri < 0) {
-                    auto result = std::make_unique<nari::NumberExpr>(std::pow(static_cast<double>(li), static_cast<double>(ri)));
-                    copy_loc(result.get(), binaryExpr);
-                    return result;
+                    return make_num(std::pow(static_cast<double>(li), static_cast<double>(ri)), binaryExpr);
                 }
                 uint64_t exp = static_cast<uint64_t>(ri);
                 int64_t base = li;
@@ -1082,46 +1024,30 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
                     }
                     exp >>= 1ULL;
                 }
-                auto result = std::make_unique<nari::NumberExpr>(static_cast<int64_t>(total));
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(total, binaryExpr);
             }
         }
 
         if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-            double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-            double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+            double l = as_double(binaryExpr->left.get(), lfloat, lf, lint, li);
+            double r = as_double(binaryExpr->right.get(), rfloat, rf, rint, ri);
             if (op == "+") {
-                auto result = std::make_unique<nari::NumberExpr>(l + r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(l + r, binaryExpr);
             }
             if (op == "-") {
-                auto result = std::make_unique<nari::NumberExpr>(l - r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(l - r, binaryExpr);
             }
             if (op == "*") {
-                auto result = std::make_unique<nari::NumberExpr>(l * r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(l * r, binaryExpr);
             }
             if (op == "/") {
-                double v = (r == 0.0) ? std::numeric_limits<double>::quiet_NaN() : (l / r);
-                auto result = std::make_unique<nari::NumberExpr>(v);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num((r == 0.0) ? std::numeric_limits<double>::quiet_NaN() : (l / r), binaryExpr);
             }
             if (op == "%") {
-                double v = (r == 0.0) ? std::numeric_limits<double>::quiet_NaN() : std::fmod(l, r);
-                auto result = std::make_unique<nari::NumberExpr>(v);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num((r == 0.0) ? std::numeric_limits<double>::quiet_NaN() : std::fmod(l, r), binaryExpr);
             }
             if (op == "**") {
-                auto result = std::make_unique<nari::NumberExpr>(std::pow(l, r));
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_num(std::pow(l, r), binaryExpr);
             }
         }
 
@@ -1133,8 +1059,8 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
             if (lint && rint) {
                 eq = (li == ri);
             } else if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-                double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-                double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+                double l = as_double(binaryExpr->left.get(), lfloat, lf, lint, li);
+                double r = as_double(binaryExpr->right.get(), rfloat, rf, rint, ri);
                 eq = std::fabs(l - r) < 1e-12;
             } else if (lbool && rbool) {
                 eq = (lb == rb);
@@ -1143,72 +1069,50 @@ ExprPtr Parser::fold_expr(ExprPtr expr) {
             } else {
                 return expr;
             }
-            auto result = std::make_unique<nari::BoolExpr>(op == "==" ? eq : !eq);
-            copy_loc(result.get(), binaryExpr);
-            return result;
+            return make_bool(op == "==" ? eq : !eq, binaryExpr);
         }
 
         if (lint && rint) {
             if (op == "<") {
-                auto result = std::make_unique<nari::BoolExpr>(li < ri);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(li < ri, binaryExpr);
             }
             if (op == ">") {
-                auto result = std::make_unique<nari::BoolExpr>(li > ri);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(li > ri, binaryExpr);
             }
             if (op == "<=") {
-                auto result = std::make_unique<nari::BoolExpr>(li <= ri);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(li <= ri, binaryExpr);
             }
             if (op == ">=") {
-                auto result = std::make_unique<nari::BoolExpr>(li >= ri);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(li >= ri, binaryExpr);
             }
         }
 
         if ((lfloat || rfloat) && (lint || lfloat) && (rint || rfloat)) {
-            double l = lfloat ? lf : (lint ? static_cast<double>(li) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->left.get())));
-            double r = rfloat ? rf : (rint ? static_cast<double>(ri) : number_to_double(static_cast<const nari::NumberExpr *>(binaryExpr->right.get())));
+            double l = as_double(binaryExpr->left.get(), lfloat, lf, lint, li);
+            double r = as_double(binaryExpr->right.get(), rfloat, rf, rint, ri);
             // Same 1e-12 tolerance as Value::compare_ordered(), so a folded
             // float comparison agrees with the same comparison at run time.
             const bool feq = std::fabs(l - r) < 1e-12;
             if (op == "<") {
-                auto result = std::make_unique<nari::BoolExpr>(!feq && l < r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(!feq && l < r, binaryExpr);
             }
             if (op == ">") {
-                auto result = std::make_unique<nari::BoolExpr>(!feq && l > r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(!feq && l > r, binaryExpr);
             }
             if (op == "<=") {
-                auto result = std::make_unique<nari::BoolExpr>(feq || l < r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(feq || l < r, binaryExpr);
             }
             if (op == ">=") {
-                auto result = std::make_unique<nari::BoolExpr>(feq || l > r);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(feq || l > r, binaryExpr);
             }
         }
 
         if (lbool && rbool) {
             if (op == "&&") {
-                auto result = std::make_unique<nari::BoolExpr>(lb && rb);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(lb && rb, binaryExpr);
             }
             if (op == "||") {
-                auto result = std::make_unique<nari::BoolExpr>(lb || rb);
-                copy_loc(result.get(), binaryExpr);
-                return result;
+                return make_bool(lb || rb, binaryExpr);
             }
         }
 

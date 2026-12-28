@@ -372,21 +372,155 @@ class Compiler {
     uint16_t declare_hidden_local();
     void emit_pattern_match_local(const Pattern *pat, uint16_t value_slot, std::vector<size_t> &fail_jumps);
     void emit_return();
+    void emit_load_const_str(const std::string &s) {
+        uint32_t str_idx = chunk->add_string(s);
+        ctx->emit_op_short(OpCode::OP_LOAD_CONST, ctx->add_constant(Constant::make_string(str_idx)));
+    }
+    void emit_load_const_int(int64_t val) {
+        ctx->emit_op_short(OpCode::OP_LOAD_CONST, ctx->add_constant(Constant::make_int(val)));
+    }
+    void emit_op_str(OpCode op, const std::string &s) {
+        ctx->emit_op_short(op, static_cast<uint16_t>(chunk->add_string(s)));
+    }
+    void emit_op_str_byte(OpCode op, const std::string &s, uint8_t operand) {
+        ctx->emit_op(op);
+        ctx->emit_short(static_cast<uint16_t>(chunk->add_string(s)));
+        ctx->emit_byte(operand);
+    }
+    void emit_store_var_pop(uint16_t idx) {
+        ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
+        ctx->emit_op(OpCode::OP_POP);
+    }
+    void emit_pop_try(int count) {
+        for (int i = 0; i < count; ++i) {
+            ctx->emit_op(OpCode::OP_POP_TRY);
+        }
+    }
+    void emit_jump_back(size_t target) {
+        int32_t offset = static_cast<int32_t>(target) - static_cast<int32_t>(ctx->function->code.size()) - 3;
+        ctx->emit_op(OpCode::OP_JUMP);
+        ctx->emit_short(static_cast<uint16_t>(offset));
+    }
+    void emit_lambda_with_hint(const std::string &name, const Expr *expr) {
+        if (expr && expr->kind == ExprKind::Function) {
+            lambda_name_hint = name;
+        }
+        compile_expr(expr);
+        lambda_name_hint.clear();
+    }
+    void emit_local_global_sync(const std::string &name, uint16_t idx) {
+        if (is_main_scope) {
+            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
+            emit_op_str(OpCode::OP_STORE_GLOBAL, name);
+            ctx->emit_op(OpCode::OP_POP);
+        }
+    }
+    void emit_variant_eq(OpCode op, const std::string &expected, bool dup_first) {
+        if (dup_first) {
+            ctx->emit_op(OpCode::OP_DUP);
+        }
+        ctx->emit_op(op);
+        emit_load_const_str(expected);
+        ctx->emit_op(OpCode::OP_EQ);
+    }
+    void emit_variant_check_jump(OpCode op, const std::string &expected, std::vector<size_t> &fail_jumps) {
+        emit_variant_eq(op, expected, false);
+        fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
+    }
+    template <typename Fn>
+    void emit_optional_chain(bool is_optional, Fn &&emit_access) {
+        if (!is_optional) {
+            emit_access();
+            return;
+        }
+        ctx->emit_op(OpCode::OP_DUP);
+        size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
+        emit_access();
+        size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
+        ctx->patch_jump(none_jump);
+        ctx->patch_jump(end_jump);
+    }
+    void emit_spread_array_elements(const std::vector<ExprPtr> &elements) {
+        ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, 0);
+        for (const auto &elem : elements) {
+            if (elem && elem->kind == ExprKind::Spread) {
+                compile_expr(static_cast<const SpreadExpr *>(elem.get())->operand.get());
+                ctx->emit_op(OpCode::OP_ARRAY_SPREAD);
+            } else {
+                compile_expr(elem.get());
+                ctx->emit_op(OpCode::OP_ARRAY_PUSH);
+            }
+        }
+    }
+    void emit_default_param_init(const std::vector<Param> &params, bool check_type) {
+        for (const auto &param : params) {
+            if (!param.default_value) {
+                continue;
+            }
+            uint16_t idx = ctx->resolve_local(param.name);
+            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
+            size_t skip = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
+            size_t end = ctx->emit_jump(OpCode::OP_JUMP);
+            ctx->patch_jump(skip);
+            compile_expr(param.default_value.get());
+            if (check_type) {
+                emit_runtime_check(param.type.get(), 0);
+            }
+            emit_store_var_pop(idx);
+            ctx->patch_jump(end);
+        }
+    }
+    static void collect_var_decl_names(const VarDeclStmt *decl, std::set<std::string> &out) {
+        if (decl->destructure_kind == DestructureKind::Array) {
+            out.insert(decl->array_names.begin(), decl->array_names.end());
+        } else if (decl->destructure_kind == DestructureKind::Object) {
+            for (const auto &[_, name] : decl->object_bindings) {
+                out.insert(name);
+            }
+        } else {
+            out.insert(decl->name);
+        }
+    }
+    void emit_runtime_check_str(const std::string &tstr, uint8_t ctx_byte, bool skip_never = true) {
+        if (tstr.empty() || is_one_of(tstr, {"any", "unknown", "void"}) || (skip_never && tstr == "never")) {
+            return;
+        }
+        emit_op_str_byte(OpCode::OP_CHECK_TYPE, tstr, ctx_byte);
+    }
     // Emit OP_CHECK_TYPE for a value on top of the stack when a concrete type
     // was declared (annotated variable, class field, parameter/return).
-    void emit_runtime_check(const TypeAnnotation *type, uint8_t ctx_byte) {
+    void emit_runtime_check(const TypeAnnotation *type, uint8_t ctx_byte, bool skip_never = true) {
         if (!type) {
             return;
         }
-        std::string tstr = runtime_type_string(type);
-        if (tstr.empty() || is_one_of(tstr, {"any", "unknown", "void", "never"})) {
-            return;
-        }
-        uint32_t type_idx = chunk->add_string(tstr);
-        ctx->emit_op(OpCode::OP_CHECK_TYPE);
-        ctx->emit_short(static_cast<uint16_t>(type_idx));
-        ctx->emit_byte(ctx_byte);
+        emit_runtime_check_str(runtime_type_string(type), ctx_byte, skip_never);
     }
+    void finish_loop(size_t loop_start, uint16_t loop_slot_watermark, bool has_cond, size_t exit_jump, const Stmt *post_stmt = nullptr, bool pop_iterator = false) {
+        for (size_t cp : loop_stack.back().continue_patches) {
+            ctx->patch_jump(cp);
+        }
+        emit_close_upvalues_for_loop(loop_slot_watermark);
+        if (post_stmt) {
+            compile_stmt(post_stmt);
+        }
+        emit_jump_back(loop_start);
+        if (has_cond) {
+            ctx->patch_jump(exit_jump);
+        }
+        for (size_t bp : loop_stack.back().break_patches) {
+            ctx->patch_jump(bp);
+        }
+        emit_close_upvalues_for_loop(loop_slot_watermark);
+        if (pop_iterator) {
+            ctx->emit_op(OpCode::OP_POP);
+            ctx->emit_op(OpCode::OP_POP);
+        }
+        loop_stack.pop_back();
+    }
+    void compile_closure(
+        const char *base_name, const char *name_prefix, const std::string &trace_name, ModuleOrigin origin_module, const std::string &source_file,
+        const std::vector<Param> *params, const Stmt *body, const std::string &return_type, const char *too_many_caps_msg
+    );
     // Ends a loop iteration by dropping the upvalue cells for locals the loop declared
     void emit_close_upvalues_for_loop(uint16_t first_slot) {
         if (!ctx->any_captured_local_at_or_above(first_slot)) {
@@ -443,22 +577,13 @@ bool Compiler::is_const_binding(const std::string &name) const {
 }
 
 void Compiler::emit_return() {
-    if (!current_return_type_.empty() && current_return_type_ != "any" && current_return_type_ != "unknown" && current_return_type_ != "void") {
-        uint32_t type_idx = chunk->add_string(current_return_type_);
-        ctx->emit_op(OpCode::OP_CHECK_TYPE);
-        ctx->emit_short(static_cast<uint16_t>(type_idx));
-        ctx->emit_byte(1); // return-value check
-    }
-    for (int i = 0; i < try_depth; ++i) {
-        ctx->emit_op(OpCode::OP_POP_TRY);
-    }
+    emit_runtime_check_str(current_return_type_, 1, false);
+    emit_pop_try(try_depth);
     ctx->emit_op(OpCode::OP_RETURN);
 }
 
 void Compiler::emit_const_assignment_error(const std::string &name) {
-    uint32_t str_idx = chunk->add_string("TypeError: Assignment to constant variable '" + name + "'");
-    uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-    ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
+    emit_load_const_str("TypeError: Assignment to constant variable '" + name + "'");
     ctx->emit_op(OpCode::OP_THROW);
 }
 
@@ -638,19 +763,9 @@ void Compiler::collect_bindings(const Stmt *stmt, std::set<std::string> &binding
         return;
     }
     switch (stmt->stmt_kind) {
-        case StmtKind::VarDecl: {
-            const auto *decl = static_cast<const VarDeclStmt *>(stmt);
-            if (decl->destructure_kind == DestructureKind::Array) {
-                bindings.insert(decl->array_names.begin(), decl->array_names.end());
-            } else if (decl->destructure_kind == DestructureKind::Object) {
-                for (const auto &[_, name] : decl->object_bindings) {
-                    bindings.insert(name);
-                }
-            } else {
-                bindings.insert(decl->name);
-            }
+        case StmtKind::VarDecl:
+            collect_var_decl_names(static_cast<const VarDeclStmt *>(stmt), bindings);
             return;
-        }
         case StmtKind::Block:
             for (const auto &child : static_cast<const BlockStmt *>(stmt)->stmts) {
                 collect_bindings(child.get(), bindings);
@@ -719,18 +834,12 @@ void Compiler::emit_pattern_match_local(const Pattern *pat, uint16_t value_slot,
             const auto *bp = static_cast<const BindingPattern *>(pat);
             if (Parser::is_registered_unit_variant(bp->name)) {
                 load_value();
-                ctx->emit_op(OpCode::OP_VARIANT_TAG);
-                uint32_t name_str = chunk->add_string(bp->name);
-                uint16_t name_const = ctx->add_constant(Constant::make_string(name_str));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, name_const);
-                ctx->emit_op(OpCode::OP_EQ);
-                fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
+                emit_variant_check_jump(OpCode::OP_VARIANT_TAG, bp->name, fail_jumps);
                 return;
             }
             uint16_t var_idx = ctx->declare_local(bp->name);
             load_value();
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-            ctx->emit_op(OpCode::OP_POP);
+            emit_store_var_pop(var_idx);
             return;
         }
         case PatternKind::Literal: {
@@ -744,31 +853,18 @@ void Compiler::emit_pattern_match_local(const Pattern *pat, uint16_t value_slot,
         case PatternKind::Variant: {
             const auto *vp = static_cast<const VariantPattern *>(pat);
             load_value();
-            ctx->emit_op(OpCode::OP_VARIANT_TAG);
-            uint32_t name_str = chunk->add_string(vp->variant_name);
-            uint16_t name_const = ctx->add_constant(Constant::make_string(name_str));
-            ctx->emit_op_short(OpCode::OP_LOAD_CONST, name_const);
-            ctx->emit_op(OpCode::OP_EQ);
-            fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
+            emit_variant_check_jump(OpCode::OP_VARIANT_TAG, vp->variant_name, fail_jumps);
             if (!vp->enum_name.empty()) {
                 load_value();
-                ctx->emit_op(OpCode::OP_VARIANT_ENUM);
-                uint32_t enum_str = chunk->add_string(vp->enum_name);
-                uint16_t enum_const = ctx->add_constant(Constant::make_string(enum_str));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, enum_const);
-                ctx->emit_op(OpCode::OP_EQ);
-                fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
+                emit_variant_check_jump(OpCode::OP_VARIANT_ENUM, vp->enum_name, fail_jumps);
             }
 
             if (vp->is_struct_pattern) {
                 for (const auto &field_name : vp->named_bindings) {
                     load_value();
                     ctx->emit_op(OpCode::OP_VARIANT_DATA);
-                    uint32_t field_str = chunk->add_string(field_name);
-                    ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(field_str));
-                    uint16_t var_idx = ctx->declare_local(field_name);
-                    ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-                    ctx->emit_op(OpCode::OP_POP);
+                    emit_op_str(OpCode::OP_GET_PROPERTY, field_name);
+                    emit_store_var_pop(ctx->declare_local(field_name));
                 }
                 return;
             }
@@ -781,8 +877,7 @@ void Compiler::emit_pattern_match_local(const Pattern *pat, uint16_t value_slot,
                 load_value();
                 ctx->emit_op(OpCode::OP_VARIANT_DATA);
                 if (vp->fields.size() > 1) {
-                    uint16_t idx_const = ctx->add_constant(Constant::make_int(static_cast<int64_t>(i)));
-                    ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx_const);
+                    emit_load_const_int(static_cast<int64_t>(i));
                     ctx->emit_op(OpCode::OP_GET_INDEX);
                 }
                 // One field value is now on top of the stack.
@@ -790,28 +885,18 @@ void Compiler::emit_pattern_match_local(const Pattern *pat, uint16_t value_slot,
                     const auto *bp = static_cast<const BindingPattern *>(sub);
                     if (Parser::is_registered_unit_variant(bp->name)) {
                         // Nested unit variant pattern (e.g. Some(None)).
-                        ctx->emit_op(OpCode::OP_VARIANT_TAG);
-                        uint32_t name_str = chunk->add_string(bp->name);
-                        uint16_t name_const = ctx->add_constant(Constant::make_string(name_str));
-                        ctx->emit_op_short(OpCode::OP_LOAD_CONST, name_const);
-                        ctx->emit_op(OpCode::OP_EQ);
-                        fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
+                        emit_variant_check_jump(OpCode::OP_VARIANT_TAG, bp->name, fail_jumps);
                     } else {
-                        uint16_t var_idx = ctx->declare_local(bp->name);
-                        ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-                        ctx->emit_op(OpCode::OP_POP);
+                        emit_store_var_pop(ctx->declare_local(bp->name));
                     }
                 } else if (sub->pattern_kind == PatternKind::Literal) {
                     const auto *lp = static_cast<const LiteralPattern *>(sub);
                     compile_expr(lp->value.get());
                     ctx->emit_op(OpCode::OP_EQ);
                     fail_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE));
-                } else if (sub->pattern_kind == PatternKind::Wildcard) {
-                    ctx->emit_op(OpCode::OP_POP);
                 } else if (sub->pattern_kind == PatternKind::Variant) {
                     uint16_t hidden = declare_hidden_local();
-                    ctx->emit_op_short(OpCode::OP_STORE_VAR, hidden);
-                    ctx->emit_op(OpCode::OP_POP);
+                    emit_store_var_pop(hidden);
                     emit_pattern_match_local(sub, hidden, fail_jumps);
                 } else {
                     ctx->emit_op(OpCode::OP_POP);
@@ -829,544 +914,461 @@ void Compiler::compile_expr(const Expr *expr) {
         return;
     }
 
-    if (expr->kind == ExprKind::Number) {
-        const auto *num = static_cast<const NumberExpr *>(expr);
-        if (num->is_float) {
-            uint16_t idx = ctx->add_constant(Constant::make_float(num->f));
-            ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx);
-        } else {
-            int64_t val = num->i;
-            // use shortcuts for common values
-            if (val == 0) {
+    switch (expr->kind) {
+        case ExprKind::Number: {
+            const auto *num = static_cast<const NumberExpr *>(expr);
+            if (num->is_float) {
+                ctx->emit_op_short(OpCode::OP_LOAD_CONST, ctx->add_constant(Constant::make_float(num->f)));
+            } else if (num->i == 0) {
                 ctx->emit_op(OpCode::OP_LOAD_ZERO);
-            } else if (val == 1) {
+            } else if (num->i == 1) {
                 ctx->emit_op(OpCode::OP_LOAD_ONE);
             } else {
-                uint16_t idx = ctx->add_constant(Constant::make_int(val));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx);
+                emit_load_const_int(num->i);
             }
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::String) {
-        const auto *str = static_cast<const StringExpr *>(expr);
-        uint32_t str_idx = chunk->add_string(str->value);
-        uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-        ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Bool) {
-        const auto *b = static_cast<const BoolExpr *>(expr);
-        ctx->emit_op(b->value ? OpCode::OP_LOAD_TRUE : OpCode::OP_LOAD_FALSE);
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Null) {
-        const auto *n = static_cast<const NullExpr *>(expr);
-        (void)n; // unused
-        ctx->emit_op(OpCode::OP_LOAD_NONE);
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Regex) {
-        const auto *re = static_cast<const RegexLiteralExpr *>(expr);
-        uint32_t pattern_idx = chunk->add_string(re->pattern);
-        uint32_t flags_idx = chunk->add_string(re->flags);
-        ctx->emit_op(OpCode::OP_MAKE_REGEX);
-        ctx->emit_short(static_cast<uint16_t>(pattern_idx));
-        ctx->emit_short(static_cast<uint16_t>(flags_idx));
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Ident) {
-        const auto *var = static_cast<const IdentExpr *>(expr);
-        // Parser-made ref to an internal builtin (FFI library load). Load by id.
-        if (var->internal_builtin_id != 0) {
-            ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, var->internal_builtin_id);
             return;
         }
-        uint16_t idx = ctx->resolve_local(var->name);
-        if (idx != 0xFFFF) {
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
+        case ExprKind::String:
+            emit_load_const_str(static_cast<const StringExpr *>(expr)->value);
+            return;
+        case ExprKind::Bool:
+            ctx->emit_op(static_cast<const BoolExpr *>(expr)->value ? OpCode::OP_LOAD_TRUE : OpCode::OP_LOAD_FALSE);
+            return;
+        case ExprKind::Null:
+            ctx->emit_op(OpCode::OP_LOAD_NONE);
+            return;
+        case ExprKind::Regex: {
+            const auto *re = static_cast<const RegexLiteralExpr *>(expr);
+            ctx->emit_op(OpCode::OP_MAKE_REGEX);
+            ctx->emit_short(static_cast<uint16_t>(chunk->add_string(re->pattern)));
+            ctx->emit_short(static_cast<uint16_t>(chunk->add_string(re->flags)));
             return;
         }
-        // check if it's a captured variable
-        auto cap_it = ctx->capture_map.find(var->name);
-        if (cap_it != ctx->capture_map.end()) {
-            ctx->emit_op_short(OpCode::OP_LOAD_CAPTURE, cap_it->second);
-            return;
-        }
-        // Module-scoped internal builtin, only resolvable while compiling the embedded stdlib module that owns it
-        if (ctx->origin_module != ModuleOrigin::None) {
-            uint16_t builtin_id = ScriptRuntime::lookup_internal_builtin_id(ctx->origin_module, var->name);
-            if (builtin_id != 0) {
-                ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, builtin_id);
+        case ExprKind::Ident: {
+            const auto *var = static_cast<const IdentExpr *>(expr);
+            // Parser-made ref to an internal builtin (FFI library load). Load by id.
+            if (var->internal_builtin_id != 0) {
+                ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, var->internal_builtin_id);
                 return;
             }
-        }
-        if (var->name.find("::") != std::string::npos && Parser::is_registered_unit_variant(var->name)) {
-            // Scoped unit variants are values: OS::Windows compiles to a
-            // zero-argument construction of that variant.
-            uint32_t str_idx = chunk->add_string(var->name);
-            ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
-            uint32_t label_idx = chunk->add_string(var->name);
-            ctx->emit_op_byte(OpCode::OP_CALL, 0);
-            ctx->emit_short(static_cast<uint16_t>(label_idx));
+            uint16_t idx = ctx->resolve_local(var->name);
+            if (idx != 0xFFFF) {
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
+                return;
+            }
+            auto cap_it = ctx->capture_map.find(var->name);
+            if (cap_it != ctx->capture_map.end()) {
+                ctx->emit_op_short(OpCode::OP_LOAD_CAPTURE, cap_it->second);
+                return;
+            }
+            // Module-scoped internal builtin, only resolvable while compiling the embedded stdlib module that owns it
+            if (ctx->origin_module != ModuleOrigin::None) {
+                uint16_t builtin_id = ScriptRuntime::lookup_internal_builtin_id(ctx->origin_module, var->name);
+                if (builtin_id != 0) {
+                    ctx->emit_op_short(OpCode::OP_LOAD_BUILTIN, builtin_id);
+                    return;
+                }
+            }
+            if (var->name.find("::") != std::string::npos && Parser::is_registered_unit_variant(var->name)) {
+                // Scoped unit variants are values: OS::Windows compiles to a
+                // zero-argument construction of that variant.
+                emit_op_str(OpCode::OP_LOAD_GLOBAL, var->name);
+                ctx->emit_op_byte(OpCode::OP_CALL, 0);
+                ctx->emit_short(static_cast<uint16_t>(chunk->add_string(var->name)));
+                return;
+            }
+            if (Parser::get_registered_type(var->name) || Parser::is_registered_class(var->name)) {
+                // registered type names resolve at compile time to a string constant
+                // so precompiled .naric files work without needing the parser's type registry at runtime.
+                emit_load_const_str(var->name);
+            } else {
+                emit_op_str(OpCode::OP_LOAD_GLOBAL, var->name);
+            }
             return;
         }
-        if (Parser::get_registered_type(var->name) || Parser::is_registered_class(var->name)) {
-            // registered type names resolve at compile time to a string constant
-            // so precompiled .naric files work without needing the parser's type registry at runtime.
-            uint32_t str_idx = chunk->add_string(var->name);
-            uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-            ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-        } else {
-            // global variable / builtin lookup
-            uint32_t str_idx = chunk->add_string(var->name);
-            ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Binary) {
-        const auto *bin = static_cast<const BinaryExpr *>(expr);
-        // short-circuit operators need special codegen
-        if (bin->op == "&&") {
-            compile_expr(bin->left.get());
-            size_t false_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-            // left was truthy (consumed by jump), evaluate right
-            compile_expr(bin->right.get());
-            // convert to bool: NOT NOT
-            ctx->emit_op(OpCode::OP_NOT);
-            ctx->emit_op(OpCode::OP_NOT);
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(false_jump);
-            // left was falsy (consumed by jump), push false
-            ctx->emit_op(OpCode::OP_LOAD_FALSE);
-            ctx->patch_jump(end_jump);
-            return;
-        }
-        if (bin->op == "||") {
-            compile_expr(bin->left.get());
-            size_t true_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_TRUE);
-            // left was falsy (consumed by jump), evaluate right
-            compile_expr(bin->right.get());
-            ctx->emit_op(OpCode::OP_NOT);
-            ctx->emit_op(OpCode::OP_NOT);
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(true_jump);
-            // left was truthy (consumed by jump), push true
-            ctx->emit_op(OpCode::OP_LOAD_TRUE);
-            ctx->patch_jump(end_jump);
-            return;
-        }
-        if (bin->op == "??") {
-            compile_expr(bin->left.get());
-            ctx->emit_op(OpCode::OP_DUP);
-            size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(none_jump);
-            // left was none (dup consumed), pop the original left value
-            ctx->emit_op(OpCode::OP_POP);
-            compile_expr(bin->right.get());
-            ctx->patch_jump(end_jump);
-            return;
-        }
-
-        // compile operands for non-short-circuit ops
-        compile_expr(bin->left.get());
-        compile_expr(bin->right.get());
-
-        // emit operation based on operator string
-        if (bin->op == "+") {
-            ctx->emit_op(OpCode::OP_ADD);
-        } else if (bin->op == "-") {
-            ctx->emit_op(OpCode::OP_SUB);
-        } else if (bin->op == "*") {
-            ctx->emit_op(OpCode::OP_MUL);
-        } else if (bin->op == "/") {
-            ctx->emit_op(OpCode::OP_DIV);
-        } else if (bin->op == "%") {
-            ctx->emit_op(OpCode::OP_MOD);
-        } else if (bin->op == "**") {
-            ctx->emit_op(OpCode::OP_POW);
-        } else if (bin->op == "&") {
-            ctx->emit_op(OpCode::OP_BIT_AND);
-        } else if (bin->op == "|") {
-            ctx->emit_op(OpCode::OP_BIT_OR);
-        } else if (bin->op == "^") {
-            ctx->emit_op(OpCode::OP_BIT_XOR);
-        } else if (bin->op == "<<") {
-            ctx->emit_op(OpCode::OP_LSHIFT);
-        } else if (bin->op == ">>") {
-            ctx->emit_op(OpCode::OP_RSHIFT);
-        } else if (bin->op == "==") {
-            ctx->emit_op(OpCode::OP_EQ);
-        } else if (bin->op == "!=") {
-            ctx->emit_op(OpCode::OP_NE);
-        } else if (bin->op == "===") {
-            ctx->emit_op(OpCode::OP_STRICT_EQ);
-        } else if (bin->op == "!==") {
-            ctx->emit_op(OpCode::OP_STRICT_NE);
-        } else if (bin->op == "<") {
-            ctx->emit_op(OpCode::OP_LT);
-        } else if (bin->op == "<=") {
-            ctx->emit_op(OpCode::OP_LE);
-        } else if (bin->op == ">") {
-            ctx->emit_op(OpCode::OP_GT);
-        } else if (bin->op == ">=") {
-            ctx->emit_op(OpCode::OP_GE);
-        } else {
-            fprintf(stderr, "unhandled binary op: %s\n", bin->op.c_str());
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Unary) {
-        const auto *unary = static_cast<const UnaryExpr *>(expr);
-        if (unary->op == "propagate") {
-            // Evaluate once. Keep the original Result for the early return,
-            // even when this is nested inside an expression with pending values.
-            compile_expr(unary->operand.get());
-            auto matches_property = [&](OpCode opcode, const char *expected) {
+        case ExprKind::Binary: {
+            const auto *bin = static_cast<const BinaryExpr *>(expr);
+            // short-circuit operators need special codegen
+            if (bin->op == "&&" || bin->op == "||") {
+                const bool is_and = (bin->op == "&&");
+                compile_expr(bin->left.get());
+                size_t short_jump = ctx->emit_jump(is_and ? OpCode::OP_JUMP_IF_FALSE : OpCode::OP_JUMP_IF_TRUE);
+                compile_expr(bin->right.get());
+                ctx->emit_op(OpCode::OP_NOT);
+                ctx->emit_op(OpCode::OP_NOT);
+                size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
+                ctx->patch_jump(short_jump);
+                ctx->emit_op(is_and ? OpCode::OP_LOAD_FALSE : OpCode::OP_LOAD_TRUE);
+                ctx->patch_jump(end_jump);
+                return;
+            }
+            if (bin->op == "??") {
+                compile_expr(bin->left.get());
                 ctx->emit_op(OpCode::OP_DUP);
-                ctx->emit_op(opcode);
-                uint16_t constant = ctx->add_constant(Constant::make_string(chunk->add_string(expected)));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, constant);
-                ctx->emit_op(OpCode::OP_EQ);
+                size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
+                size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
+                ctx->patch_jump(none_jump);
+                ctx->emit_op(OpCode::OP_POP);
+                compile_expr(bin->right.get());
+                ctx->patch_jump(end_jump);
+                return;
+            }
+            compile_expr(bin->left.get());
+            compile_expr(bin->right.get());
+            static constexpr std::pair<const char *, OpCode> kBinOps[] = {
+                {"+", OpCode::OP_ADD},          {"-", OpCode::OP_SUB},       {"*", OpCode::OP_MUL},         {"/", OpCode::OP_DIV},
+                {"%", OpCode::OP_MOD},          {"**", OpCode::OP_POW},      {"&", OpCode::OP_BIT_AND},     {"|", OpCode::OP_BIT_OR},
+                {"^", OpCode::OP_BIT_XOR},      {"<<", OpCode::OP_LSHIFT},   {">>", OpCode::OP_RSHIFT},     {"==", OpCode::OP_EQ},
+                {"!=", OpCode::OP_NE},          {"===", OpCode::OP_STRICT_EQ}, {"!==", OpCode::OP_STRICT_NE}, {"<", OpCode::OP_LT},
+                {"<=", OpCode::OP_LE},          {">", OpCode::OP_GT},        {">=", OpCode::OP_GE},
             };
-            matches_property(OpCode::OP_VARIANT_ENUM, "Result");
-            size_t invalid_enum = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-            matches_property(OpCode::OP_VARIANT_TAG, "Ok");
-            size_t success = ctx->emit_jump(OpCode::OP_JUMP_IF_TRUE);
-            matches_property(OpCode::OP_VARIANT_TAG, "Err");
-            size_t invalid_variant = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-            emit_return();
-
-            ctx->patch_jump(invalid_enum);
-            ctx->patch_jump(invalid_variant);
-            uint16_t message = ctx->add_constant(Constant::make_string(chunk->add_string("TypeError: postfix '?' requires a Result (Ok or Err)")));
-            ctx->emit_op_short(OpCode::OP_LOAD_CONST, message);
-            ctx->emit_op(OpCode::OP_THROW);
-
-            ctx->patch_jump(success);
-            ctx->emit_op(OpCode::OP_VARIANT_DATA);
+            for (const auto &[sym, op] : kBinOps) {
+                if (bin->op == sym) {
+                    ctx->emit_op(op);
+                    return;
+                }
+            }
+            fprintf(stderr, "unhandled binary op: %s\n", bin->op.c_str());
             return;
         }
-        // increment/decrement operators (++x, --x, x++, x--)
-        if (is_one_of(unary->op, {"++", "--", "post++", "post--"})) {
-            auto *ident =
-                ((unary->operand.get()) != nullptr && (unary->operand.get())->kind == ExprKind::Ident ? static_cast<const IdentExpr *>(unary->operand.get())
-                                                                                                      : nullptr);
-            if (!ident) {
-                fprintf(stderr, "increment/decrement requires a variable\n");
-                return;
-            }
-            if (is_const_binding(ident->name)) {
-                emit_const_assignment_error(ident->name);
-                return;
-            }
-            bool is_increment = is_one_of(unary->op, {"++", "post++"});
-            bool is_postfix = is_one_of(unary->op, {"post++", "post--"});
-            uint16_t local_idx = ctx->resolve_local(ident->name);
-            bool is_local = (local_idx != 0xFFFF);
-            auto cap_it = ctx->capture_map.find(ident->name);
-            bool is_capture = !is_local && cap_it != ctx->capture_map.end();
-            uint32_t global_str_idx = 0;
-            if (!is_local && !is_capture) {
-                global_str_idx = chunk->add_string(ident->name);
-            }
+        case ExprKind::Unary: {
+            const auto *unary = static_cast<const UnaryExpr *>(expr);
+            if (unary->op == "propagate") {
+                // Evaluate once. Keep the original Result for the early return,
+                // even when this is nested inside an expression with pending values.
+                compile_expr(unary->operand.get());
+                emit_variant_eq(OpCode::OP_VARIANT_ENUM, "Result", true);
+                size_t invalid_enum = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+                emit_variant_eq(OpCode::OP_VARIANT_TAG, "Ok", true);
+                size_t success = ctx->emit_jump(OpCode::OP_JUMP_IF_TRUE);
+                emit_variant_eq(OpCode::OP_VARIANT_TAG, "Err", true);
+                size_t invalid_variant = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+                emit_return();
 
-            auto emit_load = [&]() {
+                ctx->patch_jump(invalid_enum);
+                ctx->patch_jump(invalid_variant);
+                emit_load_const_str("TypeError: postfix '?' requires a Result (Ok or Err)");
+                ctx->emit_op(OpCode::OP_THROW);
+
+                ctx->patch_jump(success);
+                ctx->emit_op(OpCode::OP_VARIANT_DATA);
+                return;
+            }
+            if (is_one_of(unary->op, {"++", "--", "post++", "post--"})) {
+                auto *ident = (unary->operand && unary->operand->kind == ExprKind::Ident) ? static_cast<const IdentExpr *>(unary->operand.get()) : nullptr;
+                if (!ident) {
+                    fprintf(stderr, "increment/decrement requires a variable\n");
+                    return;
+                }
+                if (is_const_binding(ident->name)) {
+                    emit_const_assignment_error(ident->name);
+                    return;
+                }
+                bool is_increment = is_one_of(unary->op, {"++", "post++"});
+                bool is_postfix = is_one_of(unary->op, {"post++", "post--"});
+                uint16_t local_idx = ctx->resolve_local(ident->name);
+                bool is_local = (local_idx != 0xFFFF);
+                auto cap_it = ctx->capture_map.find(ident->name);
+                bool is_capture = !is_local && cap_it != ctx->capture_map.end();
+                uint16_t global_idx = (!is_local && !is_capture) ? static_cast<uint16_t>(chunk->add_string(ident->name)) : 0;
+
                 if (is_local) {
                     ctx->emit_op_short(OpCode::OP_LOAD_VAR, local_idx);
                 } else if (is_capture) {
                     ctx->emit_op_short(OpCode::OP_LOAD_CAPTURE, cap_it->second);
                 } else {
-                    ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(global_str_idx));
+                    ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, global_idx);
                 }
-            };
-            auto emit_store = [&]() {
+                if (is_postfix) {
+                    ctx->emit_op(OpCode::OP_DUP);
+                }
+                emit_load_const_int(1);
+                ctx->emit_op(is_increment ? OpCode::OP_ADD : OpCode::OP_SUB);
                 if (is_local) {
                     ctx->emit_op_short(OpCode::OP_STORE_VAR, local_idx);
                 } else if (is_capture) {
                     ctx->emit_op_short(OpCode::OP_STORE_CAPTURE, cap_it->second);
                 } else {
-                    ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, static_cast<uint16_t>(global_str_idx));
+                    ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, global_idx);
                 }
-            };
-
-            if (is_postfix) {
-                // postfix: result is the OLD value
-                emit_load();
-                // duplicate old value (keep one copy as result)
-                ctx->emit_op(OpCode::OP_DUP);
-                uint16_t one_idx = ctx->add_constant(Constant::make_int(1));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, one_idx);
-                ctx->emit_op(is_increment ? OpCode::OP_ADD : OpCode::OP_SUB);
-                // store new value (leaves new value on stack)
-                emit_store();
-                // pop the new value, leaving old value as result
-                ctx->emit_op(OpCode::OP_POP);
+                if (is_postfix) {
+                    ctx->emit_op(OpCode::OP_POP);
+                }
+                return;
+            }
+            compile_expr(unary->operand.get());
+            if (unary->op == "-" || unary->op == "neg") {
+                ctx->emit_op(OpCode::OP_NEG);
+            } else if (unary->op == "!") {
+                ctx->emit_op(OpCode::OP_NOT);
+            } else if (unary->op == "~") {
+                ctx->emit_op(OpCode::OP_BIT_NOT);
             } else {
-                // prefix: result is the NEW value
-                emit_load();
-                uint16_t one_idx = ctx->add_constant(Constant::make_int(1));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, one_idx);
-                ctx->emit_op(is_increment ? OpCode::OP_ADD : OpCode::OP_SUB);
-                // store new value (leaves new value on stack; this IS the result)
-                emit_store();
+                fprintf(stderr, "unhandled unary op: %s\n", unary->op.c_str());
             }
             return;
         }
-
-        compile_expr(unary->operand.get());
-
-        if (unary->op == "-" || unary->op == "neg") {
-            ctx->emit_op(OpCode::OP_NEG);
-        } else if (unary->op == "!") {
-            ctx->emit_op(OpCode::OP_NOT);
-        } else if (unary->op == "~") {
-            ctx->emit_op(OpCode::OP_BIT_NOT);
-        } else {
-            fprintf(stderr, "unhandled unary op: %s\n", unary->op.c_str());
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::ArrayLiteral) {
-        const auto *arr = static_cast<const ArrayLiteralExpr *>(expr);
-        if (arr->has_spread) {
-            // Build array incrementally: start with empty array, push/spread each element
-            ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, 0);
-            for (const auto &elem : arr->elements) {
-                if ((elem.get()) != nullptr && (elem.get())->kind == ExprKind::Spread) {
-                    const auto *spread = static_cast<const SpreadExpr *>(elem.get());
-                    compile_expr(spread->operand.get());
-                    ctx->emit_op(OpCode::OP_ARRAY_SPREAD);
-                } else {
+        case ExprKind::ArrayLiteral: {
+            const auto *arr = static_cast<const ArrayLiteralExpr *>(expr);
+            if (arr->has_spread) {
+                emit_spread_array_elements(arr->elements);
+            } else {
+                if (arr->elements.size() > 0xFFFF) {
+                    fprintf(stderr, "error: array literal too large (max 65535 elements)\n");
+                    return;
+                }
+                for (const auto &elem : arr->elements) {
                     compile_expr(elem.get());
-                    ctx->emit_op(OpCode::OP_ARRAY_PUSH);
                 }
+                ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, static_cast<uint16_t>(arr->elements.size()));
             }
-        } else {
-            if (arr->elements.size() > 0xFFFF) {
-                fprintf(stderr, "error: array literal too large (max 65535 elements)\n");
-                return;
-            }
-            for (const auto &elem : arr->elements) {
-                compile_expr(elem.get());
-            }
-            ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, static_cast<uint16_t>(arr->elements.size()));
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::ObjectLiteral) {
-        const auto *obj = static_cast<const ObjectLiteralExpr *>(expr);
-        if (obj->has_spread) {
-            // build object incrementally
-            ctx->emit_op_short(OpCode::OP_MAKE_OBJECT, 0);
-            for (const auto &[key, value] : obj->entries) {
-                if (key.empty()) {
-                    // spread entry: ...expr
-                    compile_expr(value.get());
-                    ctx->emit_op(OpCode::OP_OBJECT_SPREAD);
-                } else {
-                    // regular key: value
-                    if (value->kind == ExprKind::Function) {
-                        lambda_name_hint = key;
-                    }
-                    compile_expr(value.get());
-                    lambda_name_hint.clear();
-                    uint32_t str_idx = chunk->add_string(key);
-                    ctx->emit_op_short(OpCode::OP_OBJECT_SET, static_cast<uint16_t>(str_idx));
-                }
-            }
-        } else {
-            if (obj->entries.size() > 0xFFFF) {
-                fprintf(stderr, "error: object literal too large (max 65535 entries)\n");
-                return;
-            }
-            for (const auto &[key, value] : obj->entries) {
-                uint32_t str_idx = chunk->add_string(key);
-                uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-                if (value->kind == ExprKind::Function) {
-                    lambda_name_hint = key;
-                }
-                compile_expr(value.get());
-                lambda_name_hint.clear();
-            }
-            ctx->emit_op_short(OpCode::OP_MAKE_OBJECT, static_cast<uint16_t>(obj->entries.size()));
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Index) {
-        const auto *idx = static_cast<const IndexExpr *>(expr);
-        compile_expr(idx->object.get());
-        if (idx->optional) {
-            ctx->emit_op(OpCode::OP_DUP);
-            size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-            compile_expr(idx->index.get());
-            ctx->emit_op(OpCode::OP_GET_INDEX);
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(none_jump);
-            // obj was none, result is on stack
-            ctx->patch_jump(end_jump);
-        } else {
-            compile_expr(idx->index.get());
-            ctx->emit_op(OpCode::OP_GET_INDEX);
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Member) {
-        const auto *member = static_cast<const MemberExpr *>(expr);
-        compile_expr(member->object.get());
-        if (member->optional) {
-            ctx->emit_op(OpCode::OP_DUP);
-            size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-            uint32_t str_idx = chunk->add_string(member->member);
-            ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(str_idx));
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(none_jump);
-            ctx->patch_jump(end_jump);
-        } else {
-            uint32_t str_idx = chunk->add_string(member->member);
-            ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(str_idx));
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Call) {
-        const auto *call = static_cast<const CallExpr *>(expr);
-        auto *callee =
-            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Ident ? static_cast<const IdentExpr *>(call->callee.get()) : nullptr);
-        if (callee && callee->name.find("::") != std::string::npos && !call->has_spread && !call->optional && call->args.empty() &&
-            Parser::is_registered_unit_variant(callee->name)) {
-            // Accept OS::Windows() as well as the value form OS::Windows.
-            compile_expr(call->callee.get());
             return;
         }
-        if (call->has_spread) {
-            // spread call: evaluate callee, build args array, then use OP_CALL_SPREAD.
-            compile_expr(call->callee.get());
-            // A single spread operand is already the argument array expected
-            // by OP_CALL_SPREAD, so avoid copying it into a temporary array.
-            if (call->args.size() == 1) {
-                if ((call->args[0].get()) != nullptr && (call->args[0].get())->kind == ExprKind::Spread) {
-                    const auto *spread = static_cast<const SpreadExpr *>(call->args[0].get());
-                    compile_expr(spread->operand.get());
-                } else {
-                    ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, 0);
-                    compile_expr(call->args[0].get());
-                    ctx->emit_op(OpCode::OP_ARRAY_PUSH);
+        case ExprKind::ObjectLiteral: {
+            const auto *obj = static_cast<const ObjectLiteralExpr *>(expr);
+            if (obj->has_spread) {
+                ctx->emit_op_short(OpCode::OP_MAKE_OBJECT, 0);
+                for (const auto &[key, value] : obj->entries) {
+                    if (key.empty()) {
+                        compile_expr(value.get());
+                        ctx->emit_op(OpCode::OP_OBJECT_SPREAD);
+                    } else {
+                        emit_lambda_with_hint(key, value.get());
+                        emit_op_str(OpCode::OP_OBJECT_SET, key);
+                    }
                 }
             } else {
-                ctx->emit_op_short(OpCode::OP_MAKE_ARRAY, 0);
-                for (const auto &arg : call->args) {
-                    if ((arg.get()) != nullptr && (arg.get())->kind == ExprKind::Spread) {
-                        const auto *spread = static_cast<const SpreadExpr *>(arg.get());
-                        compile_expr(spread->operand.get());
-                        ctx->emit_op(OpCode::OP_ARRAY_SPREAD);
-                    } else {
-                        compile_expr(arg.get());
-                        ctx->emit_op(OpCode::OP_ARRAY_PUSH);
-                    }
+                if (obj->entries.size() > 0xFFFF) {
+                    fprintf(stderr, "error: object literal too large (max 65535 entries)\n");
+                    return;
                 }
+                for (const auto &[key, value] : obj->entries) {
+                    emit_load_const_str(key);
+                    emit_lambda_with_hint(key, value.get());
+                }
+                ctx->emit_op_short(OpCode::OP_MAKE_OBJECT, static_cast<uint16_t>(obj->entries.size()));
             }
-            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
-            ctx->emit_op_short(OpCode::OP_CALL_SPREAD, static_cast<uint16_t>(label_idx));
             return;
         }
-
-        // check for method call (obj.method(args))
-        auto *member =
-            ((call->callee.get()) != nullptr && (call->callee.get())->kind == ExprKind::Member ? static_cast<const MemberExpr *>(call->callee.get()) : nullptr);
-        if (member) {
-            const std::string &method = member->member;
-
+        case ExprKind::Index: {
+            const auto *idx = static_cast<const IndexExpr *>(expr);
+            compile_expr(idx->object.get());
+            emit_optional_chain(idx->optional, [&]() {
+                compile_expr(idx->index.get());
+                ctx->emit_op(OpCode::OP_GET_INDEX);
+            });
+            return;
+        }
+        case ExprKind::Member: {
+            const auto *member = static_cast<const MemberExpr *>(expr);
+            compile_expr(member->object.get());
+            emit_optional_chain(member->optional, [&]() { emit_op_str(OpCode::OP_GET_PROPERTY, member->member); });
+            return;
+        }
+        case ExprKind::Call: {
+            const auto *call = static_cast<const CallExpr *>(expr);
+            auto *callee = (call->callee && call->callee->kind == ExprKind::Ident) ? static_cast<const IdentExpr *>(call->callee.get()) : nullptr;
+            if (callee && callee->name.find("::") != std::string::npos && !call->has_spread && !call->optional && call->args.empty() &&
+                Parser::is_registered_unit_variant(callee->name)) {
+                // Accept OS::Windows() as well as the value form OS::Windows.
+                compile_expr(call->callee.get());
+                return;
+            }
+            if (call->has_spread) {
+                compile_expr(call->callee.get());
+                // A single spread operand is already the argument array expected
+                // by OP_CALL_SPREAD, so avoid copying it into a temporary array.
+                if (call->args.size() == 1 && call->args[0] && call->args[0]->kind == ExprKind::Spread) {
+                    compile_expr(static_cast<const SpreadExpr *>(call->args[0].get())->operand.get());
+                } else {
+                    emit_spread_array_elements(call->args);
+                }
+                emit_op_str(OpCode::OP_CALL_SPREAD, callee_label_for(call->callee.get()));
+                return;
+            }
             // All member calls go through OP_CALL_METHOD so that type checking
             // can happen at runtime before any builtin is invoked.
-            // non-builtin member call: use OP_CALL_METHOD for class instance support
-            compile_expr(member->object.get());
-            for (const auto &arg : call->args) {
-                compile_expr(arg.get());
+            if (call->callee && call->callee->kind == ExprKind::Member) {
+                const auto *member = static_cast<const MemberExpr *>(call->callee.get());
+                compile_expr(member->object.get());
+                for (const auto &arg : call->args) {
+                    compile_expr(arg.get());
+                }
+                emit_op_str_byte(OpCode::OP_CALL_METHOD, member->member, static_cast<uint8_t>(call->args.size()));
+                return;
             }
-            uint32_t prop_idx = chunk->add_string(method);
-            ctx->emit_op(OpCode::OP_CALL_METHOD);
-            ctx->emit_short(static_cast<uint16_t>(prop_idx));
-            ctx->emit_byte(static_cast<uint8_t>(call->args.size()));
+            compile_expr(call->callee.get());
+            emit_optional_chain(call->optional, [&]() {
+                for (const auto &arg : call->args) {
+                    compile_expr(arg.get());
+                }
+                ctx->emit_op_byte(OpCode::OP_CALL, static_cast<uint8_t>(call->args.size()));
+                ctx->emit_short(static_cast<uint16_t>(chunk->add_string(callee_label_for(call->callee.get()))));
+            });
             return;
         }
-
-        // regular function call
-        compile_expr(call->callee.get());
-        if (call->optional) {
-            ctx->emit_op(OpCode::OP_DUP);
-            size_t none_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-            for (const auto &arg : call->args) {
-                compile_expr(arg.get());
-            }
-            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
-            ctx->emit_op_byte(OpCode::OP_CALL, static_cast<uint8_t>(call->args.size()));
-            ctx->emit_short(static_cast<uint16_t>(label_idx));
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(none_jump);
-            ctx->patch_jump(end_jump);
-        } else {
-            for (const auto &arg : call->args) {
-                compile_expr(arg.get());
-            }
-            uint32_t label_idx = chunk->add_string(callee_label_for(call->callee.get()));
-            ctx->emit_op_byte(OpCode::OP_CALL, static_cast<uint8_t>(call->args.size()));
-            ctx->emit_short(static_cast<uint16_t>(label_idx));
+        case ExprKind::Function: {
+            const auto *func_expr = static_cast<const FunctionExpr *>(expr);
+            std::string name_hint = std::move(lambda_name_hint);
+            lambda_name_hint.clear();
+            std::string ret_type = func_expr->return_type ? runtime_type_string(func_expr->return_type.get()) : "";
+            compile_closure(
+                "<lambda>", "<lambda_", name_hint, func_expr->origin_module, func_expr->filename, &func_expr->params, func_expr->body.get(), ret_type,
+                "Error: closure captures too many variables (max 65535)\n"
+            );
+            return;
         }
-        return;
+        case ExprKind::Ternary: {
+            const auto *ternary = static_cast<const TernaryExpr *>(expr);
+            compile_expr(ternary->condition.get());
+            size_t else_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+            compile_expr(ternary->true_expr.get());
+            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
+            ctx->patch_jump(else_jump);
+            compile_expr(ternary->false_expr.get());
+            ctx->patch_jump(end_jump);
+            return;
+        }
+        case ExprKind::StringInterpolation: {
+            const auto *interp = static_cast<const StringInterpolationExpr *>(expr);
+            bool has_value = false;
+            for (size_t i = 0; i < interp->parts.size(); ++i) {
+                if (!interp->parts[i].empty() || !has_value) {
+                    emit_load_const_str(interp->parts[i]);
+                    if (has_value) {
+                        ctx->emit_op(OpCode::OP_STR_CONCAT);
+                    }
+                    has_value = true;
+                }
+                if (i < interp->expr_sources.size()) {
+                    const nari::Expr *frag_expr = nullptr;
+                    FuncList fallback_funcs;
+                    if (i < interp->exprs.size() && interp->exprs[i]) {
+                        frag_expr = interp->exprs[i].get();
+                    } else {
+                        fallback_funcs = Parser::parse_program_from_source(interp->expr_sources[i]);
+                        if (fallback_funcs.size() >= 2 && fallback_funcs[1] && fallback_funcs[1]->body && !fallback_funcs[1]->body->stmts.empty()) {
+                            auto *first_stmt = fallback_funcs[1]->body->stmts[0].get();
+                            if (first_stmt && first_stmt->stmt_kind == StmtKind::Expr) {
+                                frag_expr = static_cast<nari::ExprStmt *>(first_stmt)->expr.get();
+                            }
+                        }
+                    }
+                    if (frag_expr) {
+                        compile_expr(frag_expr);
+                        uint32_t spec_idx = (i < interp->format_specs.size() && !interp->format_specs[i].empty()) ? chunk->add_string(interp->format_specs[i]) : 0xFFFF;
+                        ctx->emit_op_short(OpCode::OP_FORMAT_VALUE, static_cast<uint16_t>(spec_idx));
+                        if (has_value) {
+                            ctx->emit_op(OpCode::OP_STR_CONCAT);
+                        } else {
+                            has_value = true;
+                        }
+                    }
+                }
+            }
+            if (!has_value) {
+                emit_load_const_str("");
+            }
+            return;
+        }
+        case ExprKind::Match: {
+            const auto *match = static_cast<const MatchExpr *>(expr);
+            compile_expr(match->scrutinee.get());
+            uint16_t scrutinee_slot = declare_hidden_local();
+            emit_store_var_pop(scrutinee_slot);
+
+            std::vector<size_t> end_jumps;
+            for (const auto &arm : match->arms) {
+                if (!arm.pattern) {
+                    continue;
+                }
+                ctx->push_scope();
+                std::vector<size_t> arm_fail_jumps;
+                emit_pattern_match_local(arm.pattern.get(), scrutinee_slot, arm_fail_jumps);
+                compile_expr(arm.body.get());
+                ctx->pop_scope();
+                end_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP));
+                for (size_t fj : arm_fail_jumps) {
+                    ctx->patch_jump(fj);
+                }
+            }
+            ctx->emit_op(OpCode::OP_LOAD_NONE);
+            for (size_t j : end_jumps) {
+                ctx->patch_jump(j);
+            }
+            return;
+        }
+        case ExprKind::New: {
+            const auto *new_expr = static_cast<const NewExpr *>(expr);
+            for (const auto &arg : new_expr->args) {
+                compile_expr(arg.get());
+            }
+            emit_op_str_byte(OpCode::OP_NEW_INSTANCE, new_expr->class_name, static_cast<uint8_t>(new_expr->args.size()));
+            return;
+        }
+        case ExprKind::This:
+            ctx->emit_op(OpCode::OP_LOAD_THIS);
+            return;
+        case ExprKind::Spawn: {
+            const auto *spawn_expr = static_cast<const SpawnExpr *>(expr);
+            if (!spawn_expr->body) {
+                ctx->emit_op(OpCode::OP_LOAD_NONE);
+                return;
+            }
+            ModuleOrigin origin = ctx ? ctx->origin_module : ModuleOrigin::None;
+            compile_closure(
+                "<spawn>", "<spawn_", "", origin, spawn_expr->filename, nullptr, spawn_expr->body.get(), "",
+                "spawn captures too many variables! (max 65535)\n"
+            );
+            ctx->emit_op(OpCode::OP_SPAWN);
+            return;
+        }
+        default:
+            fprintf(stderr, "unhandled expression type! expr number: %d @ %s:%d\n", static_cast<int>(expr->kind), expr->filename.c_str(), expr->line);
+            return;
     }
+}
 
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Function) {
-        const auto *func_expr = static_cast<const FunctionExpr *>(expr);
-        std::string name_hint = std::move(lambda_name_hint);
-        lambda_name_hint.clear();
-        FunctionMeta meta;
-        meta.name = "<lambda>";
-        meta.trace_name = name_hint;
-        meta.origin_module = static_cast<uint8_t>(func_expr->origin_module);
-        meta.source_file = func_expr->filename;
-        meta.param_count = static_cast<uint8_t>(func_expr->params.size());
-        meta.capture_count = 0;
-        meta.is_lambda = true;
+void Compiler::compile_closure(
+    const char *base_name, const char *name_prefix, const std::string &trace_name, ModuleOrigin origin_module, const std::string &source_file,
+    const std::vector<Param> *params, const Stmt *body, const std::string &return_type, const char *too_many_caps_msg
+) {
+    FunctionMeta meta;
+    meta.name = base_name;
+    meta.trace_name = trace_name;
+    meta.origin_module = static_cast<uint8_t>(origin_module);
+    meta.source_file = source_file;
+    meta.param_count = static_cast<uint8_t>(params ? params->size() : 0);
+    meta.capture_count = 0;
+    meta.is_lambda = true;
 
-        // collect identifiers used in the body to detect captures
-        CompilerContext lambda_ctx(&meta, chunk);
-        lambda_ctx.origin_module = func_expr->origin_module;
-        CompilerContext *saved = ctx;
-        CompilerContext *saved_parent = parent_ctx;
-        parent_ctx = saved;
-        ctx = &lambda_ctx;
-        bool saved_main_scope = is_main_scope;
-        auto saved_loop_stack = std::move(loop_stack);
-        int saved_try_depth = try_depth;
-        loop_stack.clear();
-        try_depth = 0;
-        is_main_scope = false;
-        std::vector<std::string> captures;
-        if (saved) {
-            std::set<std::string> body_idents;
-            for (const auto &param : func_expr->params) {
+    // collect identifiers used in the body to detect captures
+    CompilerContext closure_ctx(&meta, chunk);
+    closure_ctx.origin_module = origin_module;
+    CompilerContext *saved = ctx;
+    CompilerContext *saved_parent = parent_ctx;
+    parent_ctx = saved;
+    ctx = &closure_ctx;
+    bool saved_main_scope = is_main_scope;
+    auto saved_loop_stack = std::move(loop_stack);
+    int saved_try_depth = try_depth;
+    loop_stack.clear();
+    try_depth = 0;
+    is_main_scope = false;
+    std::vector<std::string> captures;
+    if (saved) {
+        std::set<std::string> body_idents;
+        if (params) {
+            for (const auto &param : *params) {
                 collect_idents_expr(param.default_value.get(), body_idents);
             }
-            collect_idents(func_expr->body.get(), body_idents);
+        }
+        collect_idents(body, body_idents);
 
-            for (const auto &name : body_idents) {
-                // skip if it's a parameter name
+        for (const auto &name : body_idents) {
+            if (params) {
                 bool is_param = false;
-                for (const auto &param : func_expr->params) {
+                for (const auto &param : *params) {
                     if (param.name == name) {
                         is_param = true;
                         break;
@@ -1375,356 +1377,95 @@ void Compiler::compile_expr(const Expr *expr) {
                 if (is_param) {
                     continue;
                 }
-
-                // check if it's a parent local or parent capture
-                if (saved->resolve_local(name) != 0xFFFF || saved->capture_map.find(name) != saved->capture_map.end()) {
-                    captures.push_back(name);
-                }
+            }
+            if (saved->resolve_local(name) != 0xFFFF || saved->capture_map.find(name) != saved->capture_map.end()) {
+                captures.push_back(name);
             }
         }
+    }
 
-        // Register captures in capture_map (NOT as locals)
-        for (size_t i = 0; i < captures.size(); i++) {
-            ctx->capture_map[captures[i]] = static_cast<uint16_t>(i);
-            if (saved->const_locals.count(captures[i]) || saved->const_captures.count(captures[i])) {
-                ctx->const_captures.insert(captures[i]);
-            }
+    // Register captures in capture_map (NOT as locals)
+    for (size_t i = 0; i < captures.size(); i++) {
+        ctx->capture_map[captures[i]] = static_cast<uint16_t>(i);
+        if (saved->const_locals.count(captures[i]) || saved->const_captures.count(captures[i])) {
+            ctx->const_captures.insert(captures[i]);
         }
-        if (captures.size() > UINT16_MAX) {
-            fprintf(stderr, "Error: closure captures too many variables (max 65535)\n");
-            ctx = saved;
-            parent_ctx = saved_parent;
-            is_main_scope = saved_main_scope;
-            loop_stack = std::move(saved_loop_stack);
-            try_depth = saved_try_depth;
-            failed = true;
-            return;
-        }
-        meta.capture_count = static_cast<uint16_t>(captures.size());
+    }
+    if (captures.size() > UINT16_MAX) {
+        fprintf(stderr, "%s", too_many_caps_msg);
+        ctx = saved;
+        parent_ctx = saved_parent;
+        is_main_scope = saved_main_scope;
+        loop_stack = std::move(saved_loop_stack);
+        try_depth = saved_try_depth;
+        failed = true;
+        return;
+    }
+    meta.capture_count = static_cast<uint16_t>(captures.size());
 
-        std::string saved_return_type = current_return_type_;
-        current_return_type_ = func_expr->return_type ? runtime_type_string(func_expr->return_type.get()) : "";
+    std::string saved_return_type = current_return_type_;
+    current_return_type_ = return_type;
 
-        // declare params as locals
-        for (size_t i = 0; i < func_expr->params.size(); ++i) {
-            const auto &param = func_expr->params[i];
+    if (params) {
+        for (size_t i = 0; i < params->size(); ++i) {
+            const auto &param = (*params)[i];
             ctx->declare_local(param.name);
             ctx->lexical_bindings.insert(param.name);
             if (param.is_rest) {
                 meta.rest_param_index = static_cast<int8_t>(i);
             }
         }
-        collect_bindings(func_expr->body.get(), ctx->lexical_bindings);
+    }
+    collect_bindings(body, ctx->lexical_bindings);
 
-        // compile default parameter values
-        for (const auto &param : func_expr->params) {
-            if (param.default_value) {
-                uint16_t idx = ctx->resolve_local(param.name);
-                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
-                size_t skip = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-                size_t end = ctx->emit_jump(OpCode::OP_JUMP);
-                ctx->patch_jump(skip);
-                compile_expr(param.default_value.get());
-                ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
-                ctx->emit_op(OpCode::OP_POP);
-                ctx->patch_jump(end);
-            }
-        }
-
-        if (func_expr->body) {
-            compile_stmt(func_expr->body.get());
-        }
-        ctx->emit_op(OpCode::OP_LOAD_NONE);
-        ctx->emit_op(OpCode::OP_RETURN);
-        meta.var_names = lambda_ctx.local_names;
-
-        current_return_type_ = saved_return_type;
-        ctx = saved;
-        parent_ctx = saved_parent;
-        is_main_scope = saved_main_scope;
-        loop_stack = std::move(saved_loop_stack);
-        try_depth = saved_try_depth;
-
-        uint32_t func_idx = static_cast<uint32_t>(chunk->functions.size());
-        std::string lambda_name = "<lambda_" + std::to_string(func_idx) + ">";
-        meta.name = lambda_name;
-        chunk->functions.push_back(std::move(meta));
-
-        if (!captures.empty()) {
-            // emit OP_MAKE_CLOSURE: func_idx(2), capture_count(2), then for each
-            // capture: source(1), index(2) source: 0=parent local, 1=parent capture
-            ctx->emit_op(OpCode::OP_MAKE_CLOSURE);
-            ctx->emit_short(static_cast<uint16_t>(func_idx));
-            ctx->emit_short(static_cast<uint16_t>(captures.size()));
-            for (const auto &cap : captures) {
-                // a parent local shadows a parent capture of the same name
-                uint16_t parent_idx = saved->resolve_local(cap);
-                auto parent_cap = saved->capture_map.find(cap);
-                if (parent_idx != 0xFFFF) {
-                    ctx->emit_byte(0); // source: parent local
-                    ctx->emit_short(parent_idx);
-                    saved->note_local_captured(parent_idx);
-                } else if (parent_cap != saved->capture_map.end()) {
-                    ctx->emit_byte(1); // source: parent capture
-                    ctx->emit_short(parent_cap->second);
-                } else {
-                    // fallback: try global
-                    ctx->emit_byte(2); // source: global
-                    uint32_t str_idx = chunk->add_string(cap);
-                    ctx->emit_short(static_cast<uint16_t>(str_idx));
-                }
-            }
-        } else {
-            // no captures - just load as a global function reference
-            uint32_t str_idx = chunk->add_string(lambda_name);
-            ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
-        }
-        return;
+    if (params) {
+        emit_default_param_init(*params, false);
     }
 
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Ternary) {
-        const auto *ternary = static_cast<const TernaryExpr *>(expr);
-        compile_expr(ternary->condition.get());
-        size_t else_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-        compile_expr(ternary->true_expr.get());
-        size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-        ctx->patch_jump(else_jump);
-        compile_expr(ternary->false_expr.get());
-        ctx->patch_jump(end_jump);
-        return;
+    if (body) {
+        compile_stmt(body);
     }
+    ctx->emit_op(OpCode::OP_LOAD_NONE);
+    ctx->emit_op(OpCode::OP_RETURN);
+    meta.var_names = closure_ctx.local_names;
 
-    if ((expr) != nullptr && (expr)->kind == ExprKind::StringInterpolation) {
-        const auto *interp = static_cast<const StringInterpolationExpr *>(expr);
-        // build result by compiling parts and expressions, concatenating
-        bool has_value = false;
-        for (size_t i = 0; i < interp->parts.size(); ++i) {
-            if (!interp->parts[i].empty() || !has_value) {
-                uint32_t str_idx = chunk->add_string(interp->parts[i]);
-                uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-                if (has_value) {
-                    ctx->emit_op(OpCode::OP_STR_CONCAT);
-                }
-                has_value = true;
-            }
+    current_return_type_ = saved_return_type;
+    ctx = saved;
+    parent_ctx = saved_parent;
+    is_main_scope = saved_main_scope;
+    loop_stack = std::move(saved_loop_stack);
+    try_depth = saved_try_depth;
 
-            if (i < interp->expr_sources.size()) {
-                // Prefer the pre-parsed AST stored at parse time (fast path).
-                const nari::Expr *frag_expr = nullptr;
-                // Fallback parse result must outlive compile_expr(frag_expr)
-                // below, so it is hoisted out of the else block.
-                FuncList fallback_funcs;
-                if (i < interp->exprs.size() && interp->exprs[i]) {
-                    frag_expr = interp->exprs[i].get();
-                } else {
-                    // Fallback: parse the expression source on demand.
-                    fallback_funcs = Parser::parse_program_from_source(interp->expr_sources[i]);
-                    auto &expr_funcs = fallback_funcs;
-                    if (expr_funcs.size() >= 2 && expr_funcs[1] && expr_funcs[1]->body && !expr_funcs[1]->body->stmts.empty()) {
-                        auto *first_stmt = expr_funcs[1]->body->stmts[0].get();
-                        if ((first_stmt) != nullptr && (first_stmt)->stmt_kind == StmtKind::Expr) {
-                            auto *exprStmt = static_cast<nari::ExprStmt *>(first_stmt);
-                            frag_expr = exprStmt->expr.get();
-                        }
-                    }
-                }
-                if (frag_expr) {
-                    compile_expr(frag_expr);
-                    uint32_t spec_idx = 0xFFFF;
-                    if (i < interp->format_specs.size() && !interp->format_specs[i].empty()) {
-                        spec_idx = chunk->add_string(interp->format_specs[i]);
-                    }
-                    ctx->emit_op_short(OpCode::OP_FORMAT_VALUE, static_cast<uint16_t>(spec_idx));
-                    if (has_value) {
-                        ctx->emit_op(OpCode::OP_STR_CONCAT);
-                    } else {
-                        has_value = true;
-                    }
-                }
+    uint32_t func_idx = static_cast<uint32_t>(chunk->functions.size());
+    std::string closure_name = std::string(name_prefix) + std::to_string(func_idx) + ">";
+    meta.name = closure_name;
+    chunk->functions.push_back(std::move(meta));
+
+    if (!captures.empty()) {
+        ctx->emit_op(OpCode::OP_MAKE_CLOSURE);
+        ctx->emit_short(static_cast<uint16_t>(func_idx));
+        ctx->emit_short(static_cast<uint16_t>(captures.size()));
+        for (const auto &cap : captures) {
+            // a parent local shadows a parent capture of the same name
+            uint16_t parent_idx = saved->resolve_local(cap);
+            auto parent_cap = saved->capture_map.find(cap);
+            if (parent_idx != 0xFFFF) {
+                ctx->emit_byte(0); // source: parent local
+                ctx->emit_short(parent_idx);
+                saved->note_local_captured(parent_idx);
+            } else if (parent_cap != saved->capture_map.end()) {
+                ctx->emit_byte(1); // source: parent capture
+                ctx->emit_short(parent_cap->second);
+            } else {
+                ctx->emit_byte(2); // source: global
+                uint32_t str_idx = chunk->add_string(cap);
+                ctx->emit_short(static_cast<uint16_t>(str_idx));
             }
         }
-        if (!has_value) {
-            // empty interpolation
-            uint32_t str_idx = chunk->add_string("");
-            uint16_t const_idx = ctx->add_constant(Constant::make_string(str_idx));
-            ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-        }
-        return;
+    } else {
+        uint32_t str_idx = chunk->add_string(closure_name);
+        ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
     }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Match) {
-        const auto *match = static_cast<const MatchExpr *>(expr);
-        compile_expr(match->scrutinee.get());
-        uint16_t scrutinee_slot = declare_hidden_local();
-        ctx->emit_op_short(OpCode::OP_STORE_VAR, scrutinee_slot);
-        ctx->emit_op(OpCode::OP_POP);
-
-        std::vector<size_t> end_jumps;
-        for (const auto &arm : match->arms) {
-            if (!arm.pattern) {
-                continue;
-            }
-            ctx->push_scope();
-            std::vector<size_t> arm_fail_jumps;
-            emit_pattern_match_local(arm.pattern.get(), scrutinee_slot, arm_fail_jumps);
-            compile_expr(arm.body.get());
-            ctx->pop_scope();
-            end_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP));
-            for (size_t fj : arm_fail_jumps) {
-                ctx->patch_jump(fj);
-            }
-        }
-
-        // No arm matched.
-        ctx->emit_op(OpCode::OP_LOAD_NONE);
-
-        for (size_t j : end_jumps) {
-            ctx->patch_jump(j);
-        }
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::New) {
-        const auto *new_expr = static_cast<const NewExpr *>(expr);
-        for (const auto &arg : new_expr->args) {
-            compile_expr(arg.get());
-        }
-        uint32_t name_idx = chunk->add_string(new_expr->class_name);
-        ctx->emit_op(OpCode::OP_NEW_INSTANCE);
-        ctx->emit_short(static_cast<uint16_t>(name_idx));
-        ctx->emit_byte(static_cast<uint8_t>(new_expr->args.size()));
-        return;
-    }
-
-    if ((expr) != nullptr && (expr)->kind == ExprKind::This) {
-        ctx->emit_op(OpCode::OP_LOAD_THIS);
-        return;
-    }
-
-    // compiles the body as an anonymous 0-param function and emits OP_SPAWN so the VM runs it asynchronously, returning
-    // a Handle value.
-    if ((expr) != nullptr && (expr)->kind == ExprKind::Spawn) {
-        const auto *spawn_expr = static_cast<const SpawnExpr *>(expr);
-        if (!spawn_expr->body) {
-            ctx->emit_op(OpCode::OP_LOAD_NONE);
-            return;
-        }
-
-        // compile spawn body as a 0-param anonymous function (same pattern as lambda compilation), capturing any
-        // referenced parent local.
-        FunctionMeta meta;
-        meta.name = "<spawn>";
-        meta.source_file = spawn_expr->filename;
-        meta.param_count = 0;
-        meta.capture_count = 0;
-        meta.is_lambda = true;
-
-        CompilerContext spawn_ctx(&meta, chunk);
-        spawn_ctx.origin_module = ctx ? ctx->origin_module : ModuleOrigin::None;
-        meta.origin_module = static_cast<uint8_t>(spawn_ctx.origin_module);
-        CompilerContext *saved = ctx;
-        CompilerContext *saved_parent = parent_ctx;
-        parent_ctx = saved;
-        ctx = &spawn_ctx;
-        bool saved_main_scope = is_main_scope;
-        auto saved_loop_stack = std::move(loop_stack);
-        int saved_try_depth = try_depth;
-        loop_stack.clear();
-        try_depth = 0;
-        is_main_scope = false;
-        collect_bindings(spawn_expr->body.get(), ctx->lexical_bindings);
-        std::vector<std::string> captures;
-        if (saved) {
-            std::set<std::string> body_idents;
-            collect_idents(spawn_expr->body.get(), body_idents);
-
-            for (const auto &name : body_idents) {
-                if (saved->resolve_local(name) != 0xFFFF || saved->capture_map.find(name) != saved->capture_map.end()) {
-                    captures.push_back(name);
-                }
-            }
-        }
-
-        // Register captures in the spawn function context
-        for (size_t i = 0; i < captures.size(); i++) {
-            ctx->capture_map[captures[i]] = static_cast<uint16_t>(i);
-            if (saved->const_locals.count(captures[i]) || saved->const_captures.count(captures[i])) {
-                ctx->const_captures.insert(captures[i]);
-            }
-        }
-        if (captures.size() > UINT16_MAX) {
-            fprintf(stderr, "spawn captures too many variables! (max 65535)\n");
-            ctx = saved;
-            parent_ctx = saved_parent;
-            is_main_scope = saved_main_scope;
-            loop_stack = std::move(saved_loop_stack);
-            try_depth = saved_try_depth;
-            failed = true;
-            return;
-        }
-        meta.capture_count = static_cast<uint16_t>(captures.size());
-
-        std::string saved_return_type = current_return_type_;
-        current_return_type_ = "";
-
-        // Compile the body block; a missing/no-value return falls through to none
-        compile_stmt(spawn_expr->body.get());
-        ctx->emit_op(OpCode::OP_LOAD_NONE);
-        ctx->emit_op(OpCode::OP_RETURN);
-        meta.var_names = spawn_ctx.local_names;
-
-        current_return_type_ = saved_return_type;
-        ctx = saved;
-        parent_ctx = saved_parent;
-        is_main_scope = saved_main_scope;
-        loop_stack = std::move(saved_loop_stack);
-        try_depth = saved_try_depth;
-
-        // Add function to chunk and assign a unique name
-        uint32_t func_idx = static_cast<uint32_t>(chunk->functions.size());
-        std::string spawn_name = "<spawn_" + std::to_string(func_idx) + ">";
-        meta.name = spawn_name;
-        chunk->functions.push_back(std::move(meta));
-
-        if (!captures.empty()) {
-            // Emit OP_MAKE_CLOSURE: func_idx(2), capture_count(2), then for each
-            // capture: source(1), index(2)
-            ctx->emit_op(OpCode::OP_MAKE_CLOSURE);
-            ctx->emit_short(static_cast<uint16_t>(func_idx));
-            ctx->emit_short(static_cast<uint16_t>(captures.size()));
-            for (const auto &cap : captures) {
-                // Locals shadow parent captures (match FunctionExpr order).
-                uint16_t parent_idx = saved->resolve_local(cap);
-                if (parent_idx != 0xFFFF) {
-                    ctx->emit_byte(0); // source is parent local
-                    ctx->emit_short(parent_idx);
-                    saved->note_local_captured(parent_idx);
-                } else {
-                    auto parent_cap = saved->capture_map.find(cap);
-                    if (parent_cap != saved->capture_map.end()) {
-                        ctx->emit_byte(1); // source is parent capture
-                        ctx->emit_short(parent_cap->second);
-                    } else {
-                        ctx->emit_byte(2); // source is global
-                        uint32_t str_idx = chunk->add_string(cap);
-                        ctx->emit_short(static_cast<uint16_t>(str_idx));
-                    }
-                }
-            }
-        } else {
-            // no captures, load the function by its registered global name
-            uint32_t str_idx = chunk->add_string(spawn_name);
-            ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
-        }
-
-        // OP_SPAWN pops the function value and pushes an async Handle
-        ctx->emit_op(OpCode::OP_SPAWN);
-        return;
-    }
-
-    fprintf(stderr, "unhandled expression type! expr number: %d @ %s:%d\n", static_cast<int>(expr->kind), expr->filename.c_str(), expr->line);
-    return;
 }
 
 void Compiler::compile_stmt(const Stmt *stmt) {
@@ -1732,289 +1473,190 @@ void Compiler::compile_stmt(const Stmt *stmt) {
         return;
     }
 
-    // Record source line for stack traces / error messages.
     if (stmt->line > 0) {
         ctx->emit_line(stmt->line);
     }
 
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Expr) {
-        const auto *expr_stmt = static_cast<const ExprStmt *>(stmt);
-        compile_expr(expr_stmt->expr.get());
-        ctx->emit_op(OpCode::OP_POP); // discard result
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::VarDecl) {
-        const auto *var_decl = static_cast<const VarDeclStmt *>(stmt);
-        // handle destructuring
-        if (var_decl->destructure_kind == DestructureKind::Array) {
-            if (var_decl->initializerExpr) {
-                compile_expr(var_decl->initializerExpr.get());
-            } else {
-                ctx->emit_op(OpCode::OP_LOAD_NONE);
-            }
-            // for each array_names[i], get element i from the array
-            for (size_t i = 0; i < var_decl->array_names.size(); i++) {
-                ctx->emit_op(OpCode::OP_DUP); // dup array
-                uint16_t idx_const = ctx->add_constant(Constant::make_int(i));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, idx_const);
-                ctx->emit_op(OpCode::OP_GET_INDEX);
-                uint16_t local_idx = ctx->declare_local(var_decl->array_names[i]);
-                if (var_decl->is_const) {
-                    ctx->const_locals.insert(var_decl->array_names[i]);
-                }
-                ctx->emit_op_short(OpCode::OP_STORE_VAR, local_idx);
-                ctx->emit_op(OpCode::OP_POP);
-            }
-            ctx->emit_op(OpCode::OP_POP); // pop the array
+    switch (stmt->stmt_kind) {
+        case StmtKind::Expr:
+            compile_expr(static_cast<const ExprStmt *>(stmt)->expr.get());
+            ctx->emit_op(OpCode::OP_POP);
             return;
-        }
-        if (var_decl->destructure_kind == DestructureKind::Object) {
-            if (var_decl->initializerExpr) {
-                compile_expr(var_decl->initializerExpr.get());
-            } else {
-                ctx->emit_op(OpCode::OP_LOAD_NONE);
-            }
-            // for each binding {key: varName}, get property key from the object
-            for (const auto &[key, var_name] : var_decl->object_bindings) {
-                ctx->emit_op(OpCode::OP_DUP); // dup object
-                uint32_t str_idx = chunk->add_string(key);
-                ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(str_idx));
-                uint16_t local_idx = ctx->declare_local(var_name);
-                if (var_decl->is_const) {
-                    ctx->const_locals.insert(var_name);
-                }
-                ctx->emit_op_short(OpCode::OP_STORE_VAR, local_idx);
-                ctx->emit_op(OpCode::OP_POP);
-            }
-            ctx->emit_op(OpCode::OP_POP); // pop the object
-            return;
-        }
 
-        if (var_decl->is_global) {
-            if (var_decl->initializerExpr) {
-                if (var_decl->initializerExpr->kind == ExprKind::Function) {
-                    lambda_name_hint = var_decl->name;
+        case StmtKind::VarDecl: {
+            const auto *var_decl = static_cast<const VarDeclStmt *>(stmt);
+            if (var_decl->destructure_kind == DestructureKind::Array || var_decl->destructure_kind == DestructureKind::Object) {
+                if (var_decl->initializerExpr) {
+                    compile_expr(var_decl->initializerExpr.get());
+                } else {
+                    ctx->emit_op(OpCode::OP_LOAD_NONE);
                 }
-                compile_expr(var_decl->initializerExpr.get());
-                lambda_name_hint.clear();
-                if (var_decl->type) {
-                    std::string tstr = runtime_type_string(var_decl->type.get());
-                    if (tstr != "any" && tstr != "unknown" && tstr != "void") {
-                        uint32_t type_idx = chunk->add_string(tstr);
-                        ctx->emit_op(OpCode::OP_CHECK_TYPE);
-                        ctx->emit_short(static_cast<uint16_t>(type_idx));
-                        ctx->emit_byte(2); // variable check
+                auto bind_local = [&](const std::string &var_name) {
+                    uint16_t local_idx = ctx->declare_local(var_name);
+                    if (var_decl->is_const) {
+                        ctx->const_locals.insert(var_name);
+                    }
+                    emit_store_var_pop(local_idx);
+                };
+                if (var_decl->destructure_kind == DestructureKind::Array) {
+                    for (size_t i = 0; i < var_decl->array_names.size(); i++) {
+                        ctx->emit_op(OpCode::OP_DUP);
+                        emit_load_const_int(static_cast<int64_t>(i));
+                        ctx->emit_op(OpCode::OP_GET_INDEX);
+                        bind_local(var_decl->array_names[i]);
+                    }
+                } else {
+                    for (const auto &[key, var_name] : var_decl->object_bindings) {
+                        ctx->emit_op(OpCode::OP_DUP);
+                        emit_op_str(OpCode::OP_GET_PROPERTY, key);
+                        bind_local(var_name);
                     }
                 }
-            } else {
-                ctx->emit_op(OpCode::OP_LOAD_NONE);
+                ctx->emit_op(OpCode::OP_POP);
+                return;
             }
-            uint32_t str_idx = chunk->add_string(var_decl->name);
-            ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, static_cast<uint16_t>(str_idx));
-            ctx->emit_op(OpCode::OP_POP);
-            // also declare a local so it can be referenced within the current scope
-            uint16_t idx = ctx->declare_local(var_decl->name);
-            if (var_decl->is_const) {
-                ctx->const_locals.insert(var_decl->name);
-                global_consts.insert(var_decl->name);
-            }
-            ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, static_cast<uint16_t>(str_idx));
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
-            ctx->emit_op(OpCode::OP_POP);
-        } else {
-            // pre-declare the local so closures in the initializer can capture it
-            uint16_t idx = ctx->declare_local(var_decl->name);
-            if (var_decl->is_const) {
-                ctx->const_locals.insert(var_decl->name);
-                if (is_main_scope) {
+
+            auto emit_init = [&]() {
+                if (var_decl->initializerExpr) {
+                    emit_lambda_with_hint(var_decl->name, var_decl->initializerExpr.get());
+                    emit_runtime_check(var_decl->type.get(), 2, false);
+                } else {
+                    ctx->emit_op(OpCode::OP_LOAD_NONE);
+                }
+            };
+            if (var_decl->is_global) {
+                emit_init();
+                uint16_t str_idx = static_cast<uint16_t>(chunk->add_string(var_decl->name));
+                ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, str_idx);
+                ctx->emit_op(OpCode::OP_POP);
+                uint16_t idx = ctx->declare_local(var_decl->name);
+                if (var_decl->is_const) {
+                    ctx->const_locals.insert(var_decl->name);
                     global_consts.insert(var_decl->name);
                 }
-            }
-            if (var_decl->initializerExpr) {
-                if (var_decl->initializerExpr->kind == ExprKind::Function) {
-                    lambda_name_hint = var_decl->name;
-                }
-                compile_expr(var_decl->initializerExpr.get());
-                lambda_name_hint.clear();
-                if (var_decl->type) {
-                    std::string tstr = runtime_type_string(var_decl->type.get());
-                    if (tstr != "any" && tstr != "unknown" && tstr != "void") {
-                        uint32_t type_idx = chunk->add_string(tstr);
-                        ctx->emit_op(OpCode::OP_CHECK_TYPE);
-                        ctx->emit_short(static_cast<uint16_t>(type_idx));
-                        ctx->emit_byte(2); // variable check
+                ctx->emit_op_short(OpCode::OP_LOAD_GLOBAL, str_idx);
+                emit_store_var_pop(idx);
+            } else {
+                // pre-declare the local so closures in the initializer can capture it
+                uint16_t idx = ctx->declare_local(var_decl->name);
+                if (var_decl->is_const) {
+                    ctx->const_locals.insert(var_decl->name);
+                    if (is_main_scope) {
+                        global_consts.insert(var_decl->name);
                     }
                 }
-            } else {
-                ctx->emit_op(OpCode::OP_LOAD_NONE);
-            }
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
-            // in main scope, also store as global so named functions can access it
-            if (is_main_scope) {
-                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
-                uint32_t str_idx = chunk->add_string(var_decl->name);
-                ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, static_cast<uint16_t>(str_idx));
+                emit_init();
+                ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
+                // in main scope, also store as global so named functions can access it
+                emit_local_global_sync(var_decl->name, idx);
                 ctx->emit_op(OpCode::OP_POP);
             }
-            ctx->emit_op(OpCode::OP_POP); // var decl doesn't produce a value
-        }
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::If) {
-        const auto *if_stmt = static_cast<const IfStmt *>(stmt);
-        compile_expr(if_stmt->cond.get());
-
-        size_t else_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-
-        compile_stmt(if_stmt->then_branch.get());
-
-        if (if_stmt->else_branch) {
-            size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(else_jump);
-
-            compile_stmt(if_stmt->else_branch.get());
-            ctx->patch_jump(end_jump);
-        } else {
-            ctx->patch_jump(else_jump);
-        }
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::While) {
-        const auto *while_stmt = static_cast<const WhileStmt *>(stmt);
-        size_t loop_start = ctx->function->code.size();
-        // locals the body declares get slots at or above this, so closing from here
-        // never touches a binding that lives outside the loop
-        uint16_t loop_slot_watermark = ctx->local_count;
-
-        loop_stack.push_back(LoopInfo());
-        // `continue` is patched forward to the end-of-iteration point rather than
-        // jumping straight back to loop_start, so it cannot skip OP_CLOSE_UPVALUES
-        loop_stack.back().continue_target = LoopInfo::kContinueForward;
-        loop_stack.back().outer_try_depth = this->try_depth;
-
-        compile_expr(while_stmt->cond.get());
-
-        size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-
-        compile_stmt(while_stmt->body.get());
-
-        for (size_t cp : loop_stack.back().continue_patches) {
-            ctx->patch_jump(cp);
-        }
-
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-
-        // jump back to start (offset is relative to position after jump instruction)
-        size_t current_pos = ctx->function->code.size();
-        int32_t offset = loop_start - current_pos - 3;
-        ctx->emit_op(OpCode::OP_JUMP);
-        ctx->emit_short(offset);
-
-        // Loop-exit landing pad: break and condition-exit land here, so
-        // upvalues for loop locals are closed on those paths too. Patch
-        // first: patch_jump targets the current code position.
-        ctx->patch_jump(exit_jump);
-        for (size_t bp : loop_stack.back().break_patches) {
-            ctx->patch_jump(bp);
-        }
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-        loop_stack.pop_back();
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Block) {
-        const auto *block = static_cast<const BlockStmt *>(stmt);
-        ctx->push_scope();
-        for (const auto &s : block->stmts) {
-            compile_stmt(s.get());
-        }
-        ctx->pop_scope();
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Assign) {
-        const auto *assign = static_cast<const AssignStmt *>(stmt);
-        if (is_const_binding(assign->target)) {
-            emit_const_assignment_error(assign->target);
             return;
         }
-        if (assign->value && assign->value->kind == ExprKind::Function) {
-            lambda_name_hint = assign->target;
-        }
-        compile_expr(assign->value.get());
-        lambda_name_hint.clear();
-        if (assign->runtime_check_type) {
-            emit_runtime_check(assign->runtime_check_type.get(), 2);
+
+        case StmtKind::If: {
+            const auto *if_stmt = static_cast<const IfStmt *>(stmt);
+            compile_expr(if_stmt->cond.get());
+            size_t else_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+            compile_stmt(if_stmt->then_branch.get());
+            if (if_stmt->else_branch) {
+                size_t end_jump = ctx->emit_jump(OpCode::OP_JUMP);
+                ctx->patch_jump(else_jump);
+                compile_stmt(if_stmt->else_branch.get());
+                ctx->patch_jump(end_jump);
+            } else {
+                ctx->patch_jump(else_jump);
+            }
+            return;
         }
 
-        // Locals shadow captures (see IdentExpr handling above).
-        uint16_t idx = ctx->resolve_local(assign->target);
-        if (idx != 0xFFFF) {
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
-            // in main scope, sync to globals so named functions see updates
-            if (is_main_scope) {
-                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
-                uint32_t str_idx = chunk->add_string(assign->target);
-                ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, static_cast<uint16_t>(str_idx));
+        case StmtKind::While: {
+            const auto *while_stmt = static_cast<const WhileStmt *>(stmt);
+            size_t loop_start = ctx->function->code.size();
+            uint16_t loop_slot_watermark = ctx->local_count;
+            loop_stack.push_back(LoopInfo());
+            loop_stack.back().continue_target = LoopInfo::kContinueForward;
+            loop_stack.back().outer_try_depth = this->try_depth;
+            compile_expr(while_stmt->cond.get());
+            size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+            compile_stmt(while_stmt->body.get());
+            finish_loop(loop_start, loop_slot_watermark, true, exit_jump);
+            return;
+        }
+
+        case StmtKind::Block: {
+            const auto *block = static_cast<const BlockStmt *>(stmt);
+            ctx->push_scope();
+            for (const auto &s : block->stmts) {
+                compile_stmt(s.get());
+            }
+            ctx->pop_scope();
+            return;
+        }
+
+        case StmtKind::Assign: {
+            const auto *assign = static_cast<const AssignStmt *>(stmt);
+            if (is_const_binding(assign->target)) {
+                emit_const_assignment_error(assign->target);
+                return;
+            }
+            emit_lambda_with_hint(assign->target, assign->value.get());
+            if (assign->runtime_check_type) {
+                emit_runtime_check(assign->runtime_check_type.get(), 2);
+            }
+            // Locals shadow captures (see IdentExpr handling above).
+            uint16_t idx = ctx->resolve_local(assign->target);
+            if (idx != 0xFFFF) {
+                ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
+                emit_local_global_sync(assign->target, idx);
+            } else if (auto cap_it = ctx->capture_map.find(assign->target); cap_it != ctx->capture_map.end()) {
+                ctx->emit_op_short(OpCode::OP_STORE_CAPTURE, cap_it->second);
+            } else {
+                emit_op_str(OpCode::OP_STORE_GLOBAL, assign->target);
+            }
+            ctx->emit_op(OpCode::OP_POP);
+            return;
+        }
+
+        case StmtKind::IndexAssign: {
+            const auto *idx_assign = static_cast<const IndexAssignStmt *>(stmt);
+            if (!idx_assign->target) {
+                return;
+            }
+            if (idx_assign->target->kind == ExprKind::Member) {
+                const auto *member = static_cast<const MemberExpr *>(idx_assign->target.get());
+                compile_expr(member->object.get());
+                compile_expr(idx_assign->value.get());
+                if (idx_assign->runtime_check_type) {
+                    emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
+                }
+                emit_op_str(OpCode::OP_SET_PROPERTY, member->member);
+                ctx->emit_op(OpCode::OP_POP);
+            } else if (idx_assign->target->kind == ExprKind::Index) {
+                const auto *index = static_cast<const IndexExpr *>(idx_assign->target.get());
+                compile_expr(index->object.get());
+                compile_expr(index->index.get());
+                compile_expr(idx_assign->value.get());
+                if (idx_assign->runtime_check_type) {
+                    emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
+                }
+                ctx->emit_op(OpCode::OP_SET_INDEX);
                 ctx->emit_op(OpCode::OP_POP);
             }
-        } else if (auto cap_it = ctx->capture_map.find(assign->target); cap_it != ctx->capture_map.end()) {
-            ctx->emit_op_short(OpCode::OP_STORE_CAPTURE, cap_it->second);
-        } else {
-            uint32_t str_idx = chunk->add_string(assign->target);
-            ctx->emit_op_short(OpCode::OP_STORE_GLOBAL, static_cast<uint16_t>(str_idx));
+            return;
         }
-        ctx->emit_op(OpCode::OP_POP); // assignment doesn't produce value
-        return;
-    }
 
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::IndexAssign) {
-        const auto *idx_assign = static_cast<const IndexAssignStmt *>(stmt);
-        // check if target is a member expression (obj.prop = v)
-        if ((idx_assign->target.get()) != nullptr && (idx_assign->target.get())->kind == ExprKind::Member) {
-            const auto *member = static_cast<const MemberExpr *>(idx_assign->target.get());
-            compile_expr(member->object.get());
-            compile_expr(idx_assign->value.get());
-            if (idx_assign->runtime_check_type) {
-                emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
-            }
-            uint32_t str_idx = chunk->add_string(member->member);
-            ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(str_idx));
-            ctx->emit_op(OpCode::OP_POP);
-        }
-        // check if target is an index expression (arr[i] = v)
-        else if ((idx_assign->target.get()) != nullptr && (idx_assign->target.get())->kind == ExprKind::Index) {
-            const auto *index = static_cast<const IndexExpr *>(idx_assign->target.get());
-            compile_expr(index->object.get());
-            compile_expr(index->index.get());
-            compile_expr(idx_assign->value.get());
-            if (idx_assign->runtime_check_type) {
-                emit_runtime_check(idx_assign->runtime_check_type.get(), 2);
-            }
-            ctx->emit_op(OpCode::OP_SET_INDEX);
-            ctx->emit_op(OpCode::OP_POP);
-        }
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Return) {
-        const auto *ret = static_cast<const ReturnStmt *>(stmt);
-        if (ret->value) {
-            // tail-call self-recursion -> OP_SELF_TAIL_CALL
-            // Detect `return current_func(arg0, arg1, ...)` with no rest params not
-            // inside a try block.
-            if (this->try_depth == 0 && ctx->function->rest_param_index < 0) {
-                if ((ret->value.get()) != nullptr && (ret->value.get())->kind == ExprKind::Call) {
+        case StmtKind::Return: {
+            const auto *ret = static_cast<const ReturnStmt *>(stmt);
+            if (ret->value) {
+                // tail-call self-recursion -> OP_SELF_TAIL_CALL
+                if (this->try_depth == 0 && ctx->function->rest_param_index < 0 && ret->value->kind == ExprKind::Call) {
                     const auto *tcall = static_cast<const CallExpr *>(ret->value.get());
-                    if (!tcall->has_spread && !tcall->optional && (tcall->callee.get()) != nullptr && (tcall->callee.get())->kind == ExprKind::Ident) {
+                    if (!tcall->has_spread && !tcall->optional && tcall->callee && tcall->callee->kind == ExprKind::Ident) {
                         const auto *ident = static_cast<const IdentExpr *>(tcall->callee.get());
-                        if (ident->name == ctx->function->name && !ctx->function->name.empty() && ctx->function->name[0] != '<' && // not a lambda
+                        if (ident->name == ctx->function->name && !ctx->function->name.empty() && ctx->function->name[0] != '<' &&
                             ctx->resolve_local(ident->name) == 0xFFFF && ctx->capture_map.find(ident->name) == ctx->capture_map.end() &&
                             tcall->args.size() <= 255) {
-                            // evaluate all new arg values onto stack, then overwrite params.
                             for (const auto &arg : tcall->args) {
                                 compile_expr(arg.get());
                             }
@@ -2024,307 +1666,160 @@ void Compiler::compile_stmt(const Stmt *stmt) {
                         }
                     }
                 }
+                compile_expr(ret->value.get());
+            } else {
+                ctx->emit_op(OpCode::OP_LOAD_NONE);
             }
-            compile_expr(ret->value.get());
-        } else {
-            ctx->emit_op(OpCode::OP_LOAD_NONE);
-        }
-        emit_return();
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::For) {
-        const auto *for_stmt = static_cast<const ForStmt *>(stmt);
-        // taken before init so a `for (let i = ...)` binding is covered too
-        uint16_t loop_slot_watermark = ctx->local_count;
-        if (for_stmt->init) {
-            compile_stmt(for_stmt->init.get());
+            emit_return();
+            return;
         }
 
-        size_t loop_start = ctx->function->code.size();
-
-        size_t exit_jump = 0;
-        bool has_cond = false;
-        if (for_stmt->cond) {
-            compile_expr(for_stmt->cond.get());
-            exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-            has_cond = true;
-        }
-
-        loop_stack.push_back(LoopInfo());
-        loop_stack.back().outer_try_depth = this->try_depth;
-        // continue must land on the post clause, whose position isn't known until the body is compiled
-        loop_stack.back().continue_target = LoopInfo::kContinueForward;
-
-        compile_stmt(for_stmt->body.get());
-
-        for (size_t cp : loop_stack.back().continue_patches) {
-            ctx->patch_jump(cp);
-        }
-
-        // before `post`: the update must land in the slot only, leaving the cell the
-        // just-finished iteration handed to its closures holding that iteration's value
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-
-        if (for_stmt->post) {
-            compile_stmt(for_stmt->post.get());
-        }
-
-        size_t current_pos = ctx->function->code.size();
-        int32_t offset = loop_start - current_pos - 3;
-        ctx->emit_op(OpCode::OP_JUMP);
-        ctx->emit_short(static_cast<uint16_t>(offset));
-
-        if (has_cond) {
-            ctx->patch_jump(exit_jump);
-        }
-        for (size_t bp : loop_stack.back().break_patches) {
-            ctx->patch_jump(bp);
-        }
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-        loop_stack.pop_back();
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::ForEach) {
-        const auto *foreach_stmt = static_cast<const ForEachStmt *>(stmt);
-        bool is_kv = !foreach_stmt->val_var.empty();
-
-        // Single-variable for-in is desugared onto an index loop over hidden locals
-        if (!is_kv) {
-            // Desugar `for (v in iterable) { body }` into:
-            //     __arr = normalize(iterable)               ; OP_ITER_ARRAY (array->self, obj->keys)
-            //     __idx = -1
-            //   loop_start (continue target):
-            //     __idx = __idx + 1                         ; increment-first keeps `continue`
-            //                                                  a backward jump to the top
-            //     if !(__idx < __arr.length) goto exit      ; length re-read each iteration
-            //     v = __arr[__idx]
-            //     body
-            //     goto loop_start
-            //   exit:
-            //
-            static uint32_t forin_seq = 0;
-            uint32_t seq = forin_seq++;
-            uint16_t arr_idx = ctx->declare_local("$forin_arr$" + std::to_string(seq));
-            uint16_t idx_idx = ctx->declare_local("$forin_idx$" + std::to_string(seq));
-            uint16_t var_idx = ctx->declare_local(foreach_stmt->var);
-            uint32_t length_str = ctx->chunk->add_string("length");
-
-            // __arr = normalize(iterable)
-            compile_expr(foreach_stmt->iterable.get());
-            ctx->emit_op(OpCode::OP_ITER_ARRAY);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, arr_idx);
-            ctx->emit_op(OpCode::OP_POP);
-
-            // __idx = -1
-            ctx->emit_op(OpCode::OP_LOAD_ONE);
-            ctx->emit_op(OpCode::OP_NEG);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx_idx);
-            ctx->emit_op(OpCode::OP_POP);
-
-            // the loop var and any body local sit at or above this; the hidden $forin_arr$
-            // / $forin_idx$ slots are below it and must survive the whole loop
-            uint16_t loop_slot_watermark = var_idx;
-
+        case StmtKind::For: {
+            const auto *for_stmt = static_cast<const ForStmt *>(stmt);
+            uint16_t loop_slot_watermark = ctx->local_count;
+            if (for_stmt->init) {
+                compile_stmt(for_stmt->init.get());
+            }
+            size_t loop_start = ctx->function->code.size();
+            size_t exit_jump = 0;
+            bool has_cond = false;
+            if (for_stmt->cond) {
+                compile_expr(for_stmt->cond.get());
+                exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+                has_cond = true;
+            }
             loop_stack.push_back(LoopInfo());
             loop_stack.back().outer_try_depth = this->try_depth;
-
-            size_t loop_start = ctx->function->code.size();
-            // forward-patched so `continue` cannot skip the end-of-iteration close
             loop_stack.back().continue_target = LoopInfo::kContinueForward;
+            compile_stmt(for_stmt->body.get());
+            finish_loop(loop_start, loop_slot_watermark, has_cond, exit_jump, for_stmt->post.get());
+            return;
+        }
 
-            // __idx = __idx + 1
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
-            ctx->emit_op(OpCode::OP_LOAD_ONE);
-            ctx->emit_op(OpCode::OP_ADD);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx_idx);
-            ctx->emit_op(OpCode::OP_POP);
+        case StmtKind::ForEach: {
+            const auto *foreach_stmt = static_cast<const ForEachStmt *>(stmt);
+            bool is_kv = !foreach_stmt->val_var.empty();
+            if (!is_kv) {
+                static uint32_t forin_seq = 0;
+                uint32_t seq = forin_seq++;
+                uint16_t arr_idx = ctx->declare_local("$forin_arr$" + std::to_string(seq));
+                uint16_t idx_idx = ctx->declare_local("$forin_idx$" + std::to_string(seq));
+                uint16_t var_idx = ctx->declare_local(foreach_stmt->var);
+                uint16_t length_str = static_cast<uint16_t>(ctx->chunk->add_string("length"));
 
-            // if !(__idx < __arr.length) goto exit
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, arr_idx);
-            ctx->emit_op_short(OpCode::OP_GET_PROPERTY, static_cast<uint16_t>(length_str));
-            ctx->emit_op(OpCode::OP_LT);
-            size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+                compile_expr(foreach_stmt->iterable.get());
+                ctx->emit_op(OpCode::OP_ITER_ARRAY);
+                emit_store_var_pop(arr_idx);
 
-            // v = __arr[__idx]
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, arr_idx);
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
-            ctx->emit_op(OpCode::OP_GET_INDEX);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-            ctx->emit_op(OpCode::OP_POP);
+                ctx->emit_op(OpCode::OP_LOAD_ONE);
+                ctx->emit_op(OpCode::OP_NEG);
+                emit_store_var_pop(idx_idx);
 
-            compile_stmt(foreach_stmt->body.get());
+                uint16_t loop_slot_watermark = var_idx;
+                loop_stack.push_back(LoopInfo());
+                loop_stack.back().outer_try_depth = this->try_depth;
+                size_t loop_start = ctx->function->code.size();
+                loop_stack.back().continue_target = LoopInfo::kContinueForward;
 
-            for (size_t cp : loop_stack.back().continue_patches) {
-                ctx->patch_jump(cp);
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
+                ctx->emit_op(OpCode::OP_LOAD_ONE);
+                ctx->emit_op(OpCode::OP_ADD);
+                emit_store_var_pop(idx_idx);
+
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, arr_idx);
+                ctx->emit_op_short(OpCode::OP_GET_PROPERTY, length_str);
+                ctx->emit_op(OpCode::OP_LT);
+                size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, arr_idx);
+                ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx_idx);
+                ctx->emit_op(OpCode::OP_GET_INDEX);
+                emit_store_var_pop(var_idx);
+
+                compile_stmt(foreach_stmt->body.get());
+                finish_loop(loop_start, loop_slot_watermark, true, exit_jump);
+                return;
             }
 
-            emit_close_upvalues_for_loop(loop_slot_watermark);
+            compile_expr(foreach_stmt->iterable.get());
+            ctx->emit_op(OpCode::OP_MAKE_ITERATOR_KV);
+            uint16_t var_idx = ctx->declare_local(foreach_stmt->var);
+            uint16_t val_idx = ctx->declare_local(foreach_stmt->val_var);
+            uint16_t loop_slot_watermark = var_idx;
+            loop_stack.push_back(LoopInfo());
+            loop_stack.back().outer_try_depth = this->try_depth;
+            size_t loop_start = ctx->function->code.size();
+            loop_stack.back().continue_target = LoopInfo::kContinueForward;
+            ctx->emit_op(OpCode::OP_ITER_NEXT_KV);
+            size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+            emit_store_var_pop(val_idx);
+            emit_store_var_pop(var_idx);
+            compile_stmt(foreach_stmt->body.get());
+            finish_loop(loop_start, loop_slot_watermark, true, exit_jump, nullptr, true);
+            return;
+        }
 
-            // goto loop_start
-            size_t current_pos = ctx->function->code.size();
-            int32_t offset = static_cast<int32_t>(loop_start) - static_cast<int32_t>(current_pos) - 3;
-            ctx->emit_op(OpCode::OP_JUMP);
-            ctx->emit_short(static_cast<uint16_t>(offset));
+        case StmtKind::Break:
+            if (!loop_stack.empty()) {
+                emit_pop_try(this->try_depth - loop_stack.back().outer_try_depth);
+                loop_stack.back().break_patches.push_back(ctx->emit_jump(OpCode::OP_JUMP));
+            }
+            return;
 
-            // exit: (stack is empty here, so no iterator cleanup is needed)
-            ctx->patch_jump(exit_jump);
+        case StmtKind::Continue:
+            for (auto it = loop_stack.rbegin(); it != loop_stack.rend(); ++it) {
+                if (it->is_switch) {
+                    continue;
+                }
+                emit_pop_try(this->try_depth - it->outer_try_depth);
+                if (it->continue_target == LoopInfo::kContinueForward) {
+                    it->continue_patches.push_back(ctx->emit_jump(OpCode::OP_JUMP));
+                } else {
+                    emit_jump_back(it->continue_target);
+                }
+                break;
+            }
+            return;
+
+        case StmtKind::Switch: {
+            const auto *switch_stmt = static_cast<const SwitchStmt *>(stmt);
+            compile_expr(switch_stmt->value.get());
+            LoopInfo switch_info;
+            switch_info.is_switch = true;
+            switch_info.outer_try_depth = this->try_depth;
+            loop_stack.push_back(std::move(switch_info));
+            std::vector<size_t> end_jumps;
+            for (const auto &_case : switch_stmt->cases) {
+                ctx->emit_op(OpCode::OP_DUP);
+                compile_expr(_case.match.get());
+                ctx->emit_op(OpCode::OP_EQ);
+                size_t skip_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
+                ctx->emit_op(OpCode::OP_POP);
+                if (_case.body) {
+                    compile_stmt(_case.body.get());
+                }
+                end_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP));
+                ctx->patch_jump(skip_jump);
+            }
+            ctx->emit_op(OpCode::OP_POP);
+            if (switch_stmt->default_body) {
+                compile_stmt(switch_stmt->default_body.get());
+            }
+            for (size_t j : end_jumps) {
+                ctx->patch_jump(j);
+            }
             for (size_t bp : loop_stack.back().break_patches) {
                 ctx->patch_jump(bp);
             }
-            emit_close_upvalues_for_loop(loop_slot_watermark);
-
             loop_stack.pop_back();
             return;
         }
 
-        compile_expr(foreach_stmt->iterable.get());
-        ctx->emit_op(is_kv ? OpCode::OP_MAKE_ITERATOR_KV : OpCode::OP_MAKE_ITERATOR);
-
-        uint16_t var_idx = ctx->declare_local(foreach_stmt->var);
-        uint16_t val_idx = 0;
-        if (is_kv) {
-            val_idx = ctx->declare_local(foreach_stmt->val_var);
-        }
-
-        // key/value vars and body locals are at or above this slot
-        uint16_t loop_slot_watermark = var_idx;
-
-        loop_stack.push_back(LoopInfo());
-        loop_stack.back().outer_try_depth = this->try_depth;
-
-        size_t loop_start = ctx->function->code.size();
-        // forward-patched so `continue` cannot skip the end-of-iteration close
-        loop_stack.back().continue_target = LoopInfo::kContinueForward;
-
-        ctx->emit_op(is_kv ? OpCode::OP_ITER_NEXT_KV : OpCode::OP_ITER_NEXT);
-
-        // exit if done (pops false)
-        size_t exit_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-
-        if (is_kv) {
-            // stack looks like [..., pairs, index, key, value]
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, val_idx);
-            ctx->emit_op(OpCode::OP_POP);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-            ctx->emit_op(OpCode::OP_POP);
-        } else {
-            // store value in loop variable (STORE_VAR peeks, doesn't pop)
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-            // pop value from stack, leaving [..., array, index]
-            ctx->emit_op(OpCode::OP_POP);
-        }
-
-        compile_stmt(foreach_stmt->body.get());
-
-        for (size_t cp : loop_stack.back().continue_patches) {
-            ctx->patch_jump(cp);
-        }
-
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-
-        size_t current_pos = ctx->function->code.size();
-        int32_t offset = static_cast<int32_t>(loop_start) - static_cast<int32_t>(current_pos) - 3;
-        ctx->emit_op(OpCode::OP_JUMP);
-        ctx->emit_short(static_cast<uint16_t>(offset));
-
-        ctx->patch_jump(exit_jump);
-
-        // patch breaks to same location (before cleanup, so POPs also run)
-        for (size_t bp : loop_stack.back().break_patches) {
-            ctx->patch_jump(bp);
-        }
-        emit_close_upvalues_for_loop(loop_slot_watermark);
-
-        // clean up iterator from stack (array/pairs + index = 2 entries)
-        ctx->emit_op(OpCode::OP_POP);
-        ctx->emit_op(OpCode::OP_POP);
-
-        loop_stack.pop_back();
-        return;
+        default:
+            fprintf(stderr, "unhandled statement type\n");
+            return;
     }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Break) {
-        if (!loop_stack.empty()) {
-            // pop any try frames entered since the loop started
-            int frames_to_pop = this->try_depth - loop_stack.back().outer_try_depth;
-            for (int i = 0; i < frames_to_pop; i++) {
-                ctx->emit_op(OpCode::OP_POP_TRY);
-            }
-            size_t patch = ctx->emit_jump(OpCode::OP_JUMP);
-            loop_stack.back().break_patches.push_back(patch);
-        }
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Continue) {
-        for (auto it = loop_stack.rbegin(); it != loop_stack.rend(); ++it) {
-            if (it->is_switch) {
-                continue;
-            }
-            // pop any try frames entered since the loop started
-            int frames_to_pop = this->try_depth - it->outer_try_depth;
-            for (int i = 0; i < frames_to_pop; i++) {
-                ctx->emit_op(OpCode::OP_POP_TRY);
-            }
-            if (it->continue_target == LoopInfo::kContinueForward) {
-                // C-style for: target (post clause) not emitted yet
-                size_t patch = ctx->emit_jump(OpCode::OP_JUMP);
-                it->continue_patches.push_back(patch);
-            } else {
-                size_t current_pos = ctx->function->code.size();
-                int32_t offset = it->continue_target - current_pos - 3;
-                ctx->emit_op(OpCode::OP_JUMP);
-                ctx->emit_short(static_cast<uint16_t>(offset));
-            }
-            break;
-        }
-        return;
-    }
-
-    if ((stmt) != nullptr && (stmt)->stmt_kind == StmtKind::Switch) {
-        const auto *switch_stmt = static_cast<const SwitchStmt *>(stmt);
-        compile_expr(switch_stmt->value.get());
-
-        LoopInfo switch_info;
-        switch_info.is_switch = true;
-        switch_info.outer_try_depth = this->try_depth;
-        loop_stack.push_back(std::move(switch_info));
-
-        std::vector<size_t> end_jumps;
-
-        for (const auto &_case : switch_stmt->cases) {
-            ctx->emit_op(OpCode::OP_DUP);
-            compile_expr(_case.match.get());
-            ctx->emit_op(OpCode::OP_EQ);
-            size_t skip_jump = ctx->emit_jump(OpCode::OP_JUMP_IF_FALSE);
-
-            ctx->emit_op(OpCode::OP_POP);
-            if (_case.body) {
-                compile_stmt(_case.body.get());
-            }
-            end_jumps.push_back(ctx->emit_jump(OpCode::OP_JUMP));
-            ctx->patch_jump(skip_jump);
-        }
-
-        ctx->emit_op(OpCode::OP_POP); // pop switch value
-        if (switch_stmt->default_body) {
-            compile_stmt(switch_stmt->default_body.get());
-        }
-
-        for (size_t j : end_jumps) {
-            ctx->patch_jump(j);
-        }
-        for (size_t bp : loop_stack.back().break_patches) {
-            ctx->patch_jump(bp);
-        }
-        loop_stack.pop_back();
-        return;
-    }
-
-    fprintf(stderr, "unhandled statement type\n");
 }
 
 template <typename FnLike>
@@ -2372,59 +1867,35 @@ bool Compiler::compile_function_body(const FnLike *func, FunctionMeta &meta) {
     collect_bindings(func->body.get(), ctx->lexical_bindings);
 
     // Emit runtime parameter type checks at dynamic/any boundaries for typed parameters.
-    //  LOAD_VAR(i)  CHECK_TYPE(type_str, 0)  STORE_VAR(i)  POP
-    // context byte 0 = parameter check
-    for (size_t i = 0; i < func->params.size(); i++) {
-        const auto &param = func->params[i];
+    //  LOAD_VAR(i)  CHECK_TYPE(type_str, 0)  [STORE_VAR(i)]  POP
+    for (const auto &param : func->params) {
         if (!param.type) {
             continue;
         }
+        std::string tstr = runtime_type_string(param.type.get());
         if (param.is_rest) {
-            std::string tstr = runtime_type_string(param.type.get());
-            if (!tstr.empty() && tstr != "any" && tstr != "unknown" && tstr != "void" && tstr != "never") {
-                uint16_t var_idx = ctx->resolve_local(param.name);
-                uint32_t type_str_idx = chunk->add_string(tstr);
-                ctx->emit_op_short(OpCode::OP_LOAD_VAR, var_idx);
-                ctx->emit_op(OpCode::OP_CHECK_TYPE);
-                ctx->emit_short(static_cast<uint16_t>(type_str_idx));
-                ctx->emit_byte(0); // context: param check
-                ctx->emit_op(OpCode::OP_POP);
+            if (tstr.empty() || is_one_of(tstr, {"any", "unknown", "void", "never"})) {
+                continue;
             }
+            ctx->emit_op_short(OpCode::OP_LOAD_VAR, ctx->resolve_local(param.name));
+            emit_op_str_byte(OpCode::OP_CHECK_TYPE, tstr, 0);
+            ctx->emit_op(OpCode::OP_POP);
             continue;
         }
-        std::string tstr = runtime_type_string(param.type.get());
         if (param.is_optional || param.default_value) {
             // Optional/defaulted parameters may receive null before default evaluation.
-            auto opt = nari::TypeAnnotation::make_optional(resolve_runtime_type(param.type.get()));
-            tstr = opt->to_string();
+            tstr = nari::TypeAnnotation::make_optional(resolve_runtime_type(param.type.get()))->to_string();
         }
         if (tstr == "any" || tstr == "unknown") {
             continue;
         }
         uint16_t var_idx = ctx->resolve_local(param.name);
-        uint32_t type_str_idx = chunk->add_string(tstr);
         ctx->emit_op_short(OpCode::OP_LOAD_VAR, var_idx);
-        ctx->emit_op(OpCode::OP_CHECK_TYPE);
-        ctx->emit_short(static_cast<uint16_t>(type_str_idx));
-        ctx->emit_byte(0); // context: param check
-        ctx->emit_op_short(OpCode::OP_STORE_VAR, var_idx);
-        ctx->emit_op(OpCode::OP_POP);
+        emit_op_str_byte(OpCode::OP_CHECK_TYPE, tstr, 0);
+        emit_store_var_pop(var_idx);
     }
 
-    for (const auto &param : func->params) {
-        if (param.default_value) {
-            uint16_t idx = ctx->resolve_local(param.name);
-            ctx->emit_op_short(OpCode::OP_LOAD_VAR, idx);
-            size_t skip = ctx->emit_jump(OpCode::OP_JUMP_IF_NONE);
-            size_t end = ctx->emit_jump(OpCode::OP_JUMP);
-            ctx->patch_jump(skip);
-            compile_expr(param.default_value.get());
-            emit_runtime_check(param.type.get(), 0);
-            ctx->emit_op_short(OpCode::OP_STORE_VAR, idx);
-            ctx->emit_op(OpCode::OP_POP);
-            ctx->patch_jump(end);
-        }
-    }
+    emit_default_param_init(func->params, true);
 
     // handle rest params - record the index for the VM
     for (size_t i = 0; i < func->params.size(); i++) {
@@ -2491,10 +1962,10 @@ bool Compiler::compile_classes() {
             ctor = nullptr;
         }
 
-        {
+        auto emit_synthetic_fn = [&](const std::string &suffix, uint8_t param_count, auto &&emit_body) -> uint32_t {
             FunctionMeta meta;
-            meta.name = cname + ".__init__";
-            meta.param_count = static_cast<uint8_t>(ctor ? ctor->params.size() : 0);
+            meta.name = cname + suffix;
+            meta.param_count = param_count;
             meta.capture_count = 0;
             meta.is_lambda = false;
             meta.source_file = cd->filename;
@@ -2507,97 +1978,59 @@ bool Compiler::compile_classes() {
             if (cd->line > 0) {
                 ctx->emit_line(cd->line);
             }
+            emit_body();
+            ctx->emit_op(OpCode::OP_LOAD_NONE);
+            ctx->emit_op(OpCode::OP_RETURN);
+            meta.var_names = context.local_names;
+            ctx = saved_ctx;
 
-            // Ctor params occupy the leading local slots so the forwarding call can
-            // reload them; declared before the field defaults so both see one frame.
+            uint32_t idx = static_cast<uint32_t>(chunk->functions.size());
+            chunk->functions.push_back(std::move(meta));
+            return idx;
+        };
+
+        auto emit_field_default = [&](const nari::ClassField &field, auto &&emit_target) {
+            emit_target();
+            compile_expr(field.default_value.get());
+            emit_runtime_check(field.type.get(), 2);
+            emit_op_str(OpCode::OP_SET_PROPERTY, field.name);
+            ctx->emit_op(OpCode::OP_POP);
+        };
+
+        chunk->class_init_idx[cd] = emit_synthetic_fn(".__init__", static_cast<uint8_t>(ctor ? ctor->params.size() : 0), [&]() {
             if (ctor) {
                 for (const auto &param : ctor->params) {
                     ctx->declare_local(param.name);
                     ctx->lexical_bindings.insert(param.name);
                 }
             }
-
             for (const nari::ClassField *field : all_fields) {
-                if (!field->default_value) {
-                    continue; // slot already defaults to none
+                if (field->default_value) {
+                    emit_field_default(*field, [&]() { ctx->emit_op(OpCode::OP_LOAD_THIS); });
                 }
-                ctx->emit_op(OpCode::OP_LOAD_THIS);
-                compile_expr(field->default_value.get());
-                emit_runtime_check(field->type.get(), 2);
-                uint32_t name_idx = chunk->add_string(field->name);
-                ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(name_idx));
-                ctx->emit_op(OpCode::OP_POP); // SET_PROPERTY leaves the value
             }
-
             if (ctor) {
                 ctx->emit_op(OpCode::OP_LOAD_THIS);
                 for (size_t i = 0; i < ctor->params.size(); i++) {
                     ctx->emit_op_short(OpCode::OP_LOAD_VAR, static_cast<uint16_t>(i));
                 }
-                uint32_t init_idx = chunk->add_string("init");
-                ctx->emit_op(OpCode::OP_CALL_METHOD);
-                ctx->emit_short(static_cast<uint16_t>(init_idx));
-                ctx->emit_byte(static_cast<uint8_t>(ctor->params.size()));
-                ctx->emit_op(OpCode::OP_POP); // ctor return value is discarded
-            }
-
-            ctx->emit_op(OpCode::OP_LOAD_NONE);
-            ctx->emit_op(OpCode::OP_RETURN);
-            meta.var_names = context.local_names;
-            ctx = saved_ctx;
-
-            chunk->class_init_idx[cd] = static_cast<uint32_t>(chunk->functions.size());
-            chunk->functions.push_back(std::move(meta));
-        }
-
-        // <Class>.__static_init__: `<Class>.field = <default>` per static field with a default.
-        // Assigning through the class name is what user code already compiles to
-        // (OP_SET_PROPERTY's is_string branch writes Parser::get_static_fields()).
-        bool any_static_default = false;
-        for (const auto &field : cd->fields) {
-            if (field.is_static && field.default_value) {
-                any_static_default = true;
-                break;
-            }
-        }
-        if (any_static_default) {
-            FunctionMeta meta;
-            meta.name = cname + ".__static_init__";
-            meta.param_count = 0;
-            meta.capture_count = 0;
-            meta.is_lambda = false;
-            meta.source_file = cd->filename;
-            meta.origin_module = static_cast<uint8_t>(cd->origin_module);
-
-            CompilerContext context(&meta, chunk);
-            context.origin_module = cd->origin_module;
-            CompilerContext *saved_ctx = ctx;
-            ctx = &context;
-            if (cd->line > 0) {
-                ctx->emit_line(cd->line);
-            }
-
-            uint32_t cname_idx = chunk->add_string(cname);
-            for (const auto &field : cd->fields) {
-                if (!field.is_static || !field.default_value) {
-                    continue;
-                }
-                uint16_t const_idx = ctx->add_constant(Constant::make_string(cname_idx));
-                ctx->emit_op_short(OpCode::OP_LOAD_CONST, const_idx);
-                compile_expr(field.default_value.get());
-                emit_runtime_check(field.type.get(), 2);
-                uint32_t name_idx = chunk->add_string(field.name);
-                ctx->emit_op_short(OpCode::OP_SET_PROPERTY, static_cast<uint16_t>(name_idx));
+                emit_op_str_byte(OpCode::OP_CALL_METHOD, "init", static_cast<uint8_t>(ctor->params.size()));
                 ctx->emit_op(OpCode::OP_POP);
             }
+        });
 
-            ctx->emit_op(OpCode::OP_LOAD_NONE);
-            ctx->emit_op(OpCode::OP_RETURN);
-            meta.var_names = context.local_names;
-            ctx = saved_ctx;
-
-            chunk->class_static_init_idx[cd] = static_cast<uint32_t>(chunk->functions.size());
-            chunk->functions.push_back(std::move(meta));
+        // <Class>.__static_init__: `<Class>.field = <default>` per static field with a default.
+        bool any_static_default = std::any_of(cd->fields.begin(), cd->fields.end(), [](const nari::ClassField &f) {
+            return f.is_static && f.default_value != nullptr;
+        });
+        if (any_static_default) {
+            chunk->class_static_init_idx[cd] = emit_synthetic_fn(".__static_init__", 0, [&]() {
+                for (const auto &field : cd->fields) {
+                    if (field.is_static && field.default_value) {
+                        emit_field_default(field, [&]() { emit_load_const_str(cname); });
+                    }
+                }
+            });
         }
         if (failed) {
             return false;
@@ -2617,19 +2050,12 @@ Chunk *Compiler::compile(const FuncList &functions) {
             continue;
         }
         for (const auto &stmt : func->body->stmts) {
-            const auto *decl =
-                ((stmt.get()) != nullptr && (stmt.get())->stmt_kind == StmtKind::VarDecl ? static_cast<const VarDeclStmt *>(stmt.get()) : nullptr);
-            if (!decl || !decl->is_const) {
+            if (!stmt || stmt->stmt_kind != StmtKind::VarDecl) {
                 continue;
             }
-            if (decl->destructure_kind == DestructureKind::Array) {
-                global_consts.insert(decl->array_names.begin(), decl->array_names.end());
-            } else if (decl->destructure_kind == DestructureKind::Object) {
-                for (const auto &[_, name] : decl->object_bindings) {
-                    global_consts.insert(name);
-                }
-            } else {
-                global_consts.insert(decl->name);
+            const auto *decl = static_cast<const VarDeclStmt *>(stmt.get());
+            if (decl->is_const) {
+                collect_var_decl_names(decl, global_consts);
             }
         }
     }
@@ -2861,81 +2287,6 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
             size_t op_pc = pc;
             OpCode op = static_cast<OpCode>(code[pc++]);
             switch (op) {
-                // zero operands
-                case OpCode::OP_POP:
-                case OpCode::OP_DUP:
-                case OpCode::OP_LOAD_NONE:
-                case OpCode::OP_LOAD_TRUE:
-                case OpCode::OP_LOAD_FALSE:
-                case OpCode::OP_LOAD_ZERO:
-                case OpCode::OP_LOAD_ONE:
-                case OpCode::OP_ADD:
-                case OpCode::OP_SUB:
-                case OpCode::OP_MUL:
-                case OpCode::OP_DIV:
-                case OpCode::OP_MOD:
-                case OpCode::OP_POW:
-                case OpCode::OP_NEG:
-                case OpCode::OP_STR_CONCAT:
-                case OpCode::OP_BIT_AND:
-                case OpCode::OP_BIT_OR:
-                case OpCode::OP_BIT_XOR:
-                case OpCode::OP_BIT_NOT:
-                case OpCode::OP_LSHIFT:
-                case OpCode::OP_RSHIFT:
-                case OpCode::OP_NOT:
-                case OpCode::OP_EQ:
-                case OpCode::OP_NE:
-                case OpCode::OP_STRICT_EQ:
-                case OpCode::OP_STRICT_NE:
-                case OpCode::OP_LT:
-                case OpCode::OP_LE:
-                case OpCode::OP_GT:
-                case OpCode::OP_GE:
-                case OpCode::OP_RETURN:
-                case OpCode::OP_SPAWN:
-                case OpCode::OP_ARRAY_PUSH:
-                case OpCode::OP_ARRAY_SPREAD:
-                case OpCode::OP_OBJECT_SPREAD:
-                case OpCode::OP_GET_INDEX:
-                case OpCode::OP_SET_INDEX:
-                case OpCode::OP_MAKE_ITERATOR:
-                case OpCode::OP_ITER_NEXT:
-                case OpCode::OP_MAKE_ITERATOR_KV:
-                case OpCode::OP_ITER_NEXT_KV:
-                case OpCode::OP_ITER_ARRAY:
-                case OpCode::OP_THROW:
-                case OpCode::OP_POP_TRY:
-                case OpCode::OP_BEGIN_CATCH:
-                case OpCode::OP_BEGIN_FINALLY:
-                case OpCode::OP_LOAD_THIS:
-                case OpCode::OP_VARIANT_TAG:
-                case OpCode::OP_VARIANT_ENUM:
-                case OpCode::OP_VARIANT_DATA:
-                    break;
-
-                // 2-byte operands that don't need remapping
-                case OpCode::OP_LOAD_BUILTIN:
-                case OpCode::OP_LOAD_CONST:
-                case OpCode::OP_LOAD_VAR:
-                case OpCode::OP_STORE_VAR:
-                case OpCode::OP_LOAD_CAPTURE:
-                case OpCode::OP_STORE_CAPTURE:
-                case OpCode::OP_MAKE_ARRAY:
-                case OpCode::OP_MAKE_OBJECT:
-                case OpCode::OP_JUMP:
-                case OpCode::OP_JUMP_IF_FALSE:
-                case OpCode::OP_JUMP_IF_TRUE:
-                case OpCode::OP_JUMP_IF_NONE:
-                case OpCode::OP_STR_APPEND_VAR:
-                case OpCode::OP_CLOSE_UPVALUES:
-                    if (!need(pc, 2)) {
-                        fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
-                        return false;
-                    }
-                    pc += 2;
-                    break;
-
                 // 2-byte string index or 0xFFFF sentinel
                 case OpCode::OP_FORMAT_VALUE:
                     if (!need(pc, 2)) {
@@ -2943,23 +2294,6 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                         return false;
                     }
                     if (rd16(pc) != 0xFFFF && !remap_string_operand(pc, "format spec")) {
-                        return false;
-                    }
-                    pc += 2;
-                    break;
-
-                // 1-byte argc only
-                case OpCode::OP_SELF_TAIL_CALL:
-                    if (!need(pc, 1)) {
-                        fprintf(stderr, "merge_naric_into_chunk: truncated argc at pc=%zu\n", op_pc);
-                        return false;
-                    }
-                    pc += 1;
-                    break;
-
-                // 2-byte string index (remap)
-                case OpCode::OP_CALL_SPREAD:
-                    if (!remap_string_operand(pc, "callee label")) {
                         return false;
                     }
                     pc += 2;
@@ -2978,6 +2312,7 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                     break;
 
                 // 2-byte string index (remap)
+                case OpCode::OP_CALL_SPREAD:
                 case OpCode::OP_LOAD_GLOBAL:
                 case OpCode::OP_STORE_GLOBAL:
                 case OpCode::OP_MODULE_ENTRY:
@@ -3045,17 +2380,19 @@ bool merge_naric_into_chunk(Chunk *dest, Chunk *src, const std::string &module_m
                     pc += 4;
                     break;
 
-                case OpCode::OP_SETUP_TRY:
-                    if (!need(pc, 4)) {
-                        fprintf(stderr, "merge_naric_into_chunk: truncated try operand at pc=%zu\n", op_pc);
+                default: {
+                    int opsize = opcode_operand_size(op);
+                    if (opsize < 0) {
+                        fprintf(stderr, "merge_naric_into_chunk: unknown opcode 0x%02X at pc=%zu\n", static_cast<unsigned>(op), op_pc);
                         return false;
                     }
-                    pc += 4;
+                    if (!need(pc, static_cast<size_t>(opsize))) {
+                        fprintf(stderr, "merge_naric_into_chunk: truncated operand at pc=%zu\n", op_pc);
+                        return false;
+                    }
+                    pc += static_cast<size_t>(opsize);
                     break;
-
-                default:
-                    fprintf(stderr, "merge_naric_into_chunk: unknown opcode 0x%02X at pc=%zu\n", static_cast<unsigned>(op), op_pc);
-                    return false;
+                }
             }
         }
         return true;

@@ -10,22 +10,9 @@
 namespace Parser {
 
 bool Parser::looks_like_arrow_function() {
-    if (peek().kind != TokenKind::TK_LPAREN) {
+    size_t i = idx;
+    if (!skip_balanced(i, TokenKind::TK_LPAREN, TokenKind::TK_RPAREN)) {
         return false;
-    }
-
-    // lookahead to find matching ) and check for =>
-    size_t i = idx + 1;
-    int depth = 1;
-    while (i < toks.size() && depth > 0) {
-        if (toks[i].kind == TokenKind::TK_LPAREN) {
-            ++depth;
-        } else if (toks[i].kind == TokenKind::TK_RPAREN) {
-            --depth;
-        } else if (toks[i].kind == TokenKind::TK_EOF) {
-            return false;
-        }
-        ++i;
     }
 
     // check if next token after matching ) is => or -> ReturnType =>
@@ -54,9 +41,7 @@ ExprPtr Parser::parse_function_expression() {
     }
 
     auto func_expr = std::make_unique<nari::FunctionExpr>();
-    func_expr->line = funcTok.line;
-    func_expr->col = funcTok.col;
-    func_expr->filename = funcTok.filename.empty() ? current_filename : funcTok.filename;
+    set_loc(func_expr.get(), funcTok);
     func_expr->origin_module = current_origin_module;
 
     if (!parse_parameter_list(func_expr->params, "function params start '('", "function params end ')'")) {
@@ -91,9 +76,7 @@ ExprPtr Parser::parse_spawn_expression() {
     }
 
     auto spawn_expr = std::make_unique<nari::SpawnExpr>(nullptr);
-    spawn_expr->line = spawnTok.line;
-    spawn_expr->col = spawnTok.col;
-    spawn_expr->filename = spawnTok.filename.empty() ? current_filename : spawnTok.filename;
+    set_loc(spawn_expr.get(), spawnTok);
 
     // parse the block
     spawn_expr->body = parse_block();
@@ -111,9 +94,7 @@ ExprPtr Parser::parse_arrow_function_expression() {
     FunctionScopeGuard function_scope(function_depth);
     const Token &parenTok = peek();
     auto func_expr = std::make_unique<nari::FunctionExpr>();
-    func_expr->line = parenTok.line;
-    func_expr->col = parenTok.col;
-    func_expr->filename = parenTok.filename.empty() ? current_filename : parenTok.filename;
+    set_loc(func_expr.get(), parenTok);
     func_expr->origin_module = current_origin_module;
 
     if (!parse_parameter_list(func_expr->params, "arrow function params start '('", "arrow function params end ')'")) {
@@ -273,9 +254,7 @@ ExprPtr Parser::parse_precedence(Precedence min_prec) {
                 return {};
             }
             auto te = std::make_unique<nari::TernaryExpr>(std::move(lhs), std::move(true_expr), std::move(false_expr));
-            te->line = qmark.line;
-            te->col = qmark.col;
-            te->filename = qmark.filename.empty() ? current_filename : qmark.filename;
+            set_loc(te.get(), qmark);
             lhs = std::move(te);
             continue;
         }
@@ -366,10 +345,7 @@ ExprPtr Parser::parse_precedence(Precedence min_prec) {
 
         auto be = std::make_unique<nari::BinaryExpr>(opname, std::move(lhs), std::move(rhs));
         // attach source position from operator token for better diagnostics
-        be->line = op.line;
-        be->col = op.col;
-        // Attach filename (prefer token filename if present, otherwise current parser filename)
-        be->filename = op.filename.empty() ? current_filename : op.filename;
+        set_loc(be.get(), op);
         lhs = std::move(be);
     }
 
@@ -401,10 +377,7 @@ ExprPtr Parser::parse_unary() {
             opname = "+";
         }
         auto ue = std::make_unique<nari::UnaryExpr>(opname, std::move(operand));
-        // attach source position from operator token
-        ue->line = op.line;
-        ue->col = op.col;
-        ue->filename = op.filename.empty() ? current_filename : op.filename;
+        set_loc(ue.get(), op);
         return ue;
     }
     // prefix ++ and --
@@ -418,9 +391,7 @@ ExprPtr Parser::parse_unary() {
         }
         std::string opname = (op.kind == TokenKind::TK_PLUSPLUS) ? "++" : "--";
         auto ue = std::make_unique<nari::UnaryExpr>(opname, std::move(operand));
-        ue->line = op.line;
-        ue->col = op.col;
-        ue->filename = op.filename.empty() ? current_filename : op.filename;
+        set_loc(ue.get(), op);
         return ue;
     }
     return parse_postfix();
@@ -442,9 +413,7 @@ ExprPtr Parser::parse_postfix() {
             // VM::run reports an Err returned there (see entry_result).
             Token op = next();
             auto propagated = std::make_unique<nari::UnaryExpr>("propagate", std::move(expr));
-            propagated->line = op.line;
-            propagated->col = op.col;
-            propagated->filename = op.filename.empty() ? current_filename : op.filename;
+            set_loc(propagated.get(), op);
             expr = std::move(propagated);
         } else if (tok.kind == TokenKind::TK_PLUSPLUS || tok.kind == TokenKind::TK_MINUSMINUS) {
             // only treat as postfix if on the same line as the expression
@@ -455,18 +424,14 @@ ExprPtr Parser::parse_postfix() {
             next();
             std::string opname = (op.kind == TokenKind::TK_PLUSPLUS) ? "post++" : "post--";
             auto ue = std::make_unique<nari::UnaryExpr>(opname, std::move(expr));
-            ue->line = op.line;
-            ue->col = op.col;
-            ue->filename = op.filename.empty() ? current_filename : op.filename;
+            set_loc(ue.get(), op);
             expr = std::move(ue);
         } else if (tok.kind == TokenKind::TK_LPAREN) {
             // function call: expr(args...)
             Token op = tok;
             next(); // consume '('
             auto call = std::make_unique<nari::CallExpr>(std::move(expr));
-            call->line = op.line;
-            call->col = op.col;
-            call->filename = op.filename.empty() ? current_filename : op.filename;
+            set_loc(call.get(), op);
 
             if (peek().kind != TokenKind::TK_RPAREN) {
                 while (true) {
@@ -507,9 +472,7 @@ ExprPtr Parser::parse_postfix() {
                 return {};
             }
             auto ie = std::make_unique<nari::IndexExpr>(std::move(expr), std::move(index));
-            ie->line = op.line;
-            ie->col = op.col;
-            ie->filename = op.filename.empty() ? current_filename : op.filename;
+            set_loc(ie.get(), op);
             expr = std::move(ie);
         } else if (tok.kind == TokenKind::TK_DOT) {
             // member access: expr.member
@@ -520,9 +483,7 @@ ExprPtr Parser::parse_postfix() {
                 return {};
             }
             auto me = std::make_unique<nari::MemberExpr>(std::move(expr), memberTok.text);
-            me->line = op.line;
-            me->col = op.col;
-            me->filename = op.filename.empty() ? current_filename : op.filename;
+            set_loc(me.get(), op);
             expr = std::move(me);
         } else if (tok.kind == TokenKind::TK_QUESTIONDOT) {
             // optional chaining: expr?.prop, expr?.[index], expr?.(args)
@@ -541,18 +502,14 @@ ExprPtr Parser::parse_postfix() {
                 }
                 auto ie = std::make_unique<nari::IndexExpr>(std::move(expr), std::move(index));
                 ie->optional = true;
-                ie->line = op.line;
-                ie->col = op.col;
-                ie->filename = op.filename.empty() ? current_filename : op.filename;
+                set_loc(ie.get(), op);
                 expr = std::move(ie);
             } else if (next_tok.kind == TokenKind::TK_LPAREN) {
                 // expr?.(args)
                 next(); // consume '('
                 auto call = std::make_unique<nari::CallExpr>(std::move(expr));
                 call->optional = true;
-                call->line = op.line;
-                call->col = op.col;
-                call->filename = op.filename.empty() ? current_filename : op.filename;
+                set_loc(call.get(), op);
                 if (peek().kind != TokenKind::TK_RPAREN) {
                     while (true) {
                         if (peek().kind == TokenKind::TK_ELLIPSIS) {
@@ -588,9 +545,7 @@ ExprPtr Parser::parse_postfix() {
                 }
                 auto me = std::make_unique<nari::MemberExpr>(std::move(expr), memberTok.text);
                 me->optional = true;
-                me->line = op.line;
-                me->col = op.col;
-                me->filename = op.filename.empty() ? current_filename : op.filename;
+                set_loc(me.get(), op);
                 expr = std::move(me);
             }
         } else {
@@ -611,9 +566,7 @@ nari::PatternPtr Parser::parse_pattern() {
     if (tok.kind == TokenKind::TK_IDENT && tok.text == "_") {
         next();
         auto pattern = std::make_unique<nari::WildcardPattern>();
-        pattern->line = tok.line;
-        pattern->col = tok.col;
-        pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(pattern.get(), tok);
         return pattern;
     }
 
@@ -624,9 +577,7 @@ nari::PatternPtr Parser::parse_pattern() {
             return {};
         }
         auto pattern = std::make_unique<nari::LiteralPattern>(std::move(expr));
-        pattern->line = tok.line;
-        pattern->col = tok.col;
-        pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(pattern.get(), tok);
         return pattern;
     }
 
@@ -638,9 +589,7 @@ nari::PatternPtr Parser::parse_pattern() {
                 return {};
             }
             auto pattern = std::make_unique<nari::LiteralPattern>(std::move(expr));
-            pattern->line = tok.line;
-            pattern->col = tok.col;
-            pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(pattern.get(), tok);
             return pattern;
         }
 
@@ -670,9 +619,7 @@ nari::PatternPtr Parser::parse_pattern() {
         if (peek().kind == TokenKind::TK_LPAREN) {
             next(); // consume '('
             auto pattern = make_variant_pattern();
-            pattern->line = tok.line;
-            pattern->col = tok.col;
-            pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(pattern.get(), tok);
 
             // Parse nested patterns
             while (!is_eof() && peek().kind != TokenKind::TK_RPAREN) {
@@ -699,9 +646,7 @@ nari::PatternPtr Parser::parse_pattern() {
             next(); // consume '{'
             auto pattern = make_variant_pattern();
             pattern->is_struct_pattern = true;
-            pattern->line = tok.line;
-            pattern->col = tok.col;
-            pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(pattern.get(), tok);
 
             while (!is_eof() && peek().kind != TokenKind::TK_RBRACE) {
                 if (peek().kind != TokenKind::TK_IDENT) {
@@ -726,17 +671,13 @@ nari::PatternPtr Parser::parse_pattern() {
         if (is_scoped) {
             // scoped unit variant pattern: OS::Windows
             auto pattern = make_variant_pattern();
-            pattern->line = tok.line;
-            pattern->col = tok.col;
-            pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(pattern.get(), tok);
             return pattern;
         }
 
         // simple binding pattern: x, value, etc.
         auto pattern = std::make_unique<nari::BindingPattern>(name);
-        pattern->line = tok.line;
-        pattern->col = tok.col;
-        pattern->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(pattern.get(), tok);
         return pattern;
     }
 
@@ -759,9 +700,7 @@ ExprPtr Parser::parse_match_expression() {
     }
 
     auto match_expr = std::make_unique<nari::MatchExpr>(std::move(scrutinee));
-    match_expr->line = matchTok.line;
-    match_expr->col = matchTok.col;
-    match_expr->filename = matchTok.filename.empty() ? current_filename : matchTok.filename;
+    set_loc(match_expr.get(), matchTok);
 
     if (!expect(TokenKind::TK_LBRACE, "'{' after match scrutinee")) {
         return {};
@@ -826,9 +765,7 @@ ExprPtr Parser::parse_primary() {
         }
         if (tok.text == "this") {
             auto this_expr = std::make_unique<nari::ThisExpr>();
-            this_expr->line = tok.line;
-            this_expr->col = tok.col;
-            this_expr->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(this_expr.get(), tok);
             next();
             return this_expr;
         }
@@ -840,9 +777,7 @@ ExprPtr Parser::parse_primary() {
             }
             std::string class_name = next().text;
             auto new_expr = std::make_unique<nari::NewExpr>(class_name);
-            new_expr->line = tok.line;
-            new_expr->col = tok.col;
-            new_expr->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(new_expr.get(), tok);
 
             // parse constructor arguments
             if (!expect(TokenKind::TK_LPAREN, "'(' for constructor arguments")) {
@@ -871,25 +806,19 @@ ExprPtr Parser::parse_primary() {
         }
         if (tok.text == "true") {
             auto b = std::make_unique<nari::BoolExpr>(true);
-            b->line = tok.line;
-            b->col = tok.col;
-            b->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(b.get(), tok);
             next();
             return b;
         }
         if (tok.text == "false") {
             auto b = std::make_unique<nari::BoolExpr>(false);
-            b->line = tok.line;
-            b->col = tok.col;
-            b->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(b.get(), tok);
             next();
             return b;
         }
         if (tok.text == "null") {
             auto n = std::make_unique<nari::NullExpr>();
-            n->line = tok.line;
-            n->col = tok.col;
-            n->filename = tok.filename.empty() ? current_filename : tok.filename;
+            set_loc(n.get(), tok);
             next();
             return n;
         }
@@ -908,24 +837,18 @@ ExprPtr Parser::parse_primary() {
             }
         }
         auto ie = std::make_unique<nari::IdentExpr>(ident);
-        ie->line = tok.line;
-        ie->col = tok.col;
-        ie->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(ie.get(), tok);
         return ie;
     } else if (tok.kind == TokenKind::TK_STRING) {
         std::string str = tok.text;
         auto str_expr = std::make_unique<nari::StringExpr>(str);
-        str_expr->line = tok.line;
-        str_expr->col = tok.col;
-        str_expr->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(str_expr.get(), tok);
         next();
         return str_expr;
     } else if (tok.kind == TokenKind::TK_INTERP_STRING) {
         // interpolated string: `Hello {name}!`
         auto interp = std::make_unique<nari::StringInterpolationExpr>();
-        interp->line = tok.line;
-        interp->col = tok.col;
-        interp->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(interp.get(), tok);
 
         interp->function_scope = function_depth > 0;
         interp->parts = tok.interp_parts;
@@ -982,9 +905,7 @@ ExprPtr Parser::parse_primary() {
                 num_expr = std::make_unique<nari::NumberExpr>(v);
             }
         }
-        num_expr->line = tok.line;
-        num_expr->col = tok.col;
-        num_expr->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(num_expr.get(), tok);
         next();
         return num_expr;
     } else if (tok.kind == TokenKind::TK_LPAREN) {
@@ -1007,9 +928,7 @@ ExprPtr Parser::parse_primary() {
         Token start = tok;
         next(); // consume '['
         auto arr = std::make_unique<nari::ArrayLiteralExpr>();
-        arr->line = start.line;
-        arr->col = start.col;
-        arr->filename = start.filename.empty() ? current_filename : start.filename;
+        set_loc(arr.get(), start);
 
         if (peek().kind != TokenKind::TK_RBRACKET) {
             while (true) {
@@ -1047,9 +966,7 @@ ExprPtr Parser::parse_primary() {
         Token start = tok;
         next(); // consume '{'
         auto obj = std::make_unique<nari::ObjectLiteralExpr>();
-        obj->line = start.line;
-        obj->col = start.col;
-        obj->filename = start.filename.empty() ? current_filename : start.filename;
+        set_loc(obj.get(), start);
 
         if (peek().kind != TokenKind::TK_RBRACE) {
             while (true) {
@@ -1123,9 +1040,7 @@ ExprPtr Parser::parse_primary() {
         std::string pattern = tok.text;
         std::string flags = tok.interp_parts.empty() ? "" : tok.interp_parts[0];
         auto re_expr = std::make_unique<nari::RegexLiteralExpr>(pattern, flags);
-        re_expr->line = tok.line;
-        re_expr->col = tok.col;
-        re_expr->filename = tok.filename.empty() ? current_filename : tok.filename;
+        set_loc(re_expr.get(), tok);
         next();
         return re_expr;
     } else {

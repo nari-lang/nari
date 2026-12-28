@@ -57,19 +57,23 @@ bool TypeCheckerImpl::expr_has_declared_storage(const Expr *expr) const {
     }
 }
 
-bool TypeCheckerImpl::stmt_definitely_returns(const Stmt *s) {
+template <typename IsNever, typename HasBreak>
+static bool stmt_terminates(const Stmt *s, bool count_loop_ctrl, IsNever is_never, HasBreak has_break) {
     if (!s) {
         return false;
     }
     switch (s->stmt_kind) {
         case StmtKind::Return:
             return true;
+        case StmtKind::Break:
+        case StmtKind::Continue:
+            return count_loop_ctrl;
         case StmtKind::Expr:
-            return is_never_call_expr(static_cast<const ExprStmt *>(s)->expr.get());
+            return is_never(static_cast<const ExprStmt *>(s)->expr.get());
         case StmtKind::Block: {
             const auto *b = static_cast<const BlockStmt *>(s);
             for (const auto &st : b->stmts) {
-                if (stmt_definitely_returns(st.get())) {
+                if (stmt_terminates(st.get(), count_loop_ctrl, is_never, has_break)) {
                     return true;
                 }
             }
@@ -77,7 +81,8 @@ bool TypeCheckerImpl::stmt_definitely_returns(const Stmt *s) {
         }
         case StmtKind::If: {
             const auto *ifs = static_cast<const IfStmt *>(s);
-            return ifs->else_branch && stmt_definitely_returns(ifs->then_branch.get()) && stmt_definitely_returns(ifs->else_branch.get());
+            return ifs->else_branch && stmt_terminates(ifs->then_branch.get(), count_loop_ctrl, is_never, has_break) &&
+                   stmt_terminates(ifs->else_branch.get(), count_loop_ctrl, is_never, has_break);
         }
         case StmtKind::While: {
             const auto *ws = static_cast<const WhileStmt *>(s);
@@ -85,15 +90,15 @@ bool TypeCheckerImpl::stmt_definitely_returns(const Stmt *s) {
             if (!ws->cond || ws->cond->kind != ExprKind::Bool || !static_cast<const BoolExpr *>(ws->cond.get())->value) {
                 return false;
             }
-            return stmt_definitely_returns(ws->body.get()) && !block_has_break(ws->body.get());
+            return stmt_terminates(ws->body.get(), count_loop_ctrl, is_never, has_break) && !has_break(ws->body.get());
         }
         case StmtKind::Switch: {
             const auto *sw = static_cast<const SwitchStmt *>(s);
-            if (!sw->default_body || !stmt_definitely_returns(sw->default_body.get())) {
+            if (!sw->default_body || !stmt_terminates(sw->default_body.get(), count_loop_ctrl, is_never, has_break)) {
                 return false;
             }
             for (const auto &c : sw->cases) {
-                if (!c.body || !stmt_definitely_returns(c.body.get())) {
+                if (!c.body || !stmt_terminates(c.body.get(), count_loop_ctrl, is_never, has_break)) {
                     return false;
                 }
             }
@@ -104,55 +109,15 @@ bool TypeCheckerImpl::stmt_definitely_returns(const Stmt *s) {
     }
 }
 
+bool TypeCheckerImpl::stmt_definitely_returns(const Stmt *s) {
+    return stmt_terminates(s, false, is_never_call_expr, block_has_break);
+}
+
 // Like stmt_definitely_returns(), but also counts loop-control statements.
 // Used for flow narrowing after `if (x == null) continue;` inside loops;
 // it must not be used for the missing-return check.
 bool TypeCheckerImpl::stmt_definitely_exits(const Stmt *s) {
-    if (!s) {
-        return false;
-    }
-    switch (s->stmt_kind) {
-        case StmtKind::Return:
-        case StmtKind::Break:
-        case StmtKind::Continue:
-            return true;
-        case StmtKind::Expr:
-            return is_never_call_expr(static_cast<const ExprStmt *>(s)->expr.get());
-        case StmtKind::Block: {
-            const auto *b = static_cast<const BlockStmt *>(s);
-            for (const auto &st : b->stmts) {
-                if (stmt_definitely_exits(st.get())) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        case StmtKind::If: {
-            const auto *ifs = static_cast<const IfStmt *>(s);
-            return ifs->else_branch && stmt_definitely_exits(ifs->then_branch.get()) && stmt_definitely_exits(ifs->else_branch.get());
-        }
-        case StmtKind::While: {
-            const auto *ws = static_cast<const WhileStmt *>(s);
-            if (!ws->cond || ws->cond->kind != ExprKind::Bool || !static_cast<const BoolExpr *>(ws->cond.get())->value) {
-                return false;
-            }
-            return stmt_definitely_exits(ws->body.get()) && !block_has_break(ws->body.get());
-        }
-        case StmtKind::Switch: {
-            const auto *sw = static_cast<const SwitchStmt *>(s);
-            if (!sw->default_body || !stmt_definitely_exits(sw->default_body.get())) {
-                return false;
-            }
-            for (const auto &c : sw->cases) {
-                if (!c.body || !stmt_definitely_exits(c.body.get())) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        default:
-            return false;
-    }
+    return stmt_terminates(s, true, is_never_call_expr, block_has_break);
 }
 
 bool TypeCheckerImpl::block_has_break(const Stmt *s) {
