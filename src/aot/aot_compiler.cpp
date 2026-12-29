@@ -83,6 +83,7 @@ struct SubsystemUsage {
     bool uses_hash = false;
     bool uses_http = false;
     bool uses_io = false;
+    bool uses_delegate = false;
 };
 
 static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
@@ -90,6 +91,7 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
     SubsystemUsage u;
     for (const std::string &s : chunk.strings) {
         if (s == "eval") u.uses_eval = true;
+        else if (s == "Delegate" || s.rfind("delegate_", 0) == 0) u.uses_delegate = true;
         else if (s.rfind("__regex_", 0) == 0 || s == "Regex") u.uses_regex = true;
         else if (s.rfind("__archive_", 0) == 0 || s == "Archive") { u.uses_archive = true; u.uses_io = true; }
         else if (s.rfind("__ffi_", 0) == 0 || s == "ffi") u.uses_ffi = true;
@@ -100,9 +102,12 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
             u.uses_io = true;
         } else if (s.rfind("__fs_", 0) == 0 || s.rfind("__udp_", 0) == 0 || s == "__process_exec" ||
                    s == "__process_stdin" || s == "<std>/fs" || s == "<std>/io" || s == "<std>/net" ||
-                   s == "sleep" || s == "setTimeout" || s == "setInterval" || s == "readFile" ||
-                   s == "writeFile" || s == "appendFile" || s == "listDir" || s == "mkdirAll" ||
-                   s == "deleteFile" || s == "fileExists" || s == "isDirectory" || s == "isSymlink" ||
+                   s == "sleep" || s == "setTimeout" || s == "setInterval" || s == "set_timeout" ||
+                   s == "set_interval" || s == "clear_interval" || s == "readFile" || s == "read_file" ||
+                   s == "writeFile" || s == "write_file" || s == "appendFile" || s == "append_file" ||
+                   s == "listDir" || s == "list_dir" || s == "mkdirAll" || s == "mkdir_all" ||
+                   s == "deleteFile" || s == "delete_file" || s == "fileExists" || s == "file_exists" ||
+                   s == "isDirectory" || s == "is_directory" || s == "isSymlink" || s == "is_symlink" ||
                    s == "rename" || s == "exec" || s == "stdin") {
             u.uses_io = true;
         }
@@ -117,9 +122,6 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
                 u.uses_regex = true;
             } else if (op == OpCode::OP_SPAWN) {
                 u.uses_io = true;
-            }
-            if (op == OpCode::OP_LOAD_BUILTIN && pc + 3 <= code.size()) {
-                // builtin references are covered by the string and module scans above
             }
             pc += size;
         }
@@ -647,6 +649,15 @@ bool compile_chunk_to_elf(
         else if (chunk.strings[i] == "has_key") has_key_idx = i;
     }
 
+    std::unordered_map<uint32_t, const char *> frozen_global_builtins;
+    for (const auto &kv : str_name_idx) {
+        const char *thunk = aot_global_builtin_thunk_for_name(kv.first);
+        if (!thunk) continue;
+        if (ir::analyze_frozen_builtin(chunk, kv.first.c_str()) == kv.second) {
+            frozen_global_builtins[kv.second] = thunk;
+        }
+    }
+
     struct LeafSpec {
         uint32_t func_idx;
         ClassLayout layout;
@@ -1056,14 +1067,23 @@ bool compile_chunk_to_elf(
         const size_t target_shard = is_sharded ? (static_cast<size_t>(idx) % num_code_shards) : 0;
         std::string sym = "nari_aot_fn_" + std::to_string(idx);
         uint32_t required_slots = static_cast<uint32_t>(out_chunk.functions[idx].var_names.size());
+        AotMethodIndices methods;
+        methods.length_method_idx = length_idx;
+        methods.push_idx = push_idx;
+        methods.char_code_at_idx = char_code_at_idx;
+        methods.starts_with_idx = starts_with_idx;
+        methods.substr_idx = substr_idx;
+        methods.split_idx = split_idx;
+        methods.has_key_idx = has_key_idx;
+        methods.typeof_idx = typeof_idx;
+        methods.to_number_idx = to_number_idx;
+        methods.frozen_global_builtins = &frozen_global_builtins;
         if (shards[target_shard]->emit_function(
                 chunk, idx, p.irf, p.slot_types, global_const_ints, immutable_global_funcs,
                 leaf_methods_by_name, fast_call_funcs, int48_param_fast_funcs,
                 p.has_fast_ir ? &p.fast_ir : nullptr,
                 p.has_fast_ir ? &p.fast_slot_types : nullptr,
-                length_idx, push_idx, char_code_at_idx,
-                starts_with_idx, substr_idx, split_idx, has_key_idx,
-                typeof_idx, to_number_idx, sym, &required_slots)) {
+                methods, sym, &required_slots)) {
             if (required_slots > out_chunk.functions[idx].var_names.size()) {
                 out_chunk.functions[idx].var_names.resize(required_slots);
             }
@@ -1188,9 +1208,11 @@ bool compile_chunk_to_elf(
         for (size_t k = 0; k < num_code_shards; ++k) {
             shards[k]->emit_shard_footer();
         }
-        shards[num_code_shards]->emit_module_entry(out_chunk, chunk_bytes, options.source_path, functions, leaves);
+        shards[num_code_shards]->emit_module_entry(
+            out_chunk, chunk_bytes, false, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves
+        );
     } else {
-        shards[0]->emit_module_entry(out_chunk, chunk_bytes, options.source_path, functions, leaves);
+        shards[0]->emit_module_entry(out_chunk, chunk_bytes, false, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
     }
 
     // resolve the persistent cache directory

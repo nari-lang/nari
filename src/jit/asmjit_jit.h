@@ -95,14 +95,14 @@ class AsmJITMethodCompiler : public MethodJITBase {
     ir::GlobalTypeMap global_const_types;
     ir::GlobalIntMap global_const_ints;
 
-    // Per-chunk string-pool index of the "push" method name
+    // Per-chunk string pool index of the "push" method name
     uint32_t push_method_name_idx_ = UINT32_MAX;
 
-    // Per-chunk string-pool index of the "length" method name
+    // Per-chunk string pool index of the "length" method name
     uint32_t length_method_name_idx_ = UINT32_MAX;
     uint32_t char_code_at_method_name_idx_ = UINT32_MAX;
 
-    // Per-chunk string-pool index of the "to_string" builtin name
+    // Per-chunk string pool index of the "to_string" builtin name
     uint32_t tostring_fuse_name_idx_ = UINT32_MAX;
 
     uint32_t typeof_name_idx_ = UINT32_MAX;

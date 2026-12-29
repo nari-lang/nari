@@ -109,7 +109,7 @@ void AsmJITMethodCompiler::reset_for_chunk(const nari::bytecode::Chunk &chunk) {
     this->global_const_types = ir::analyze_const_globals(chunk);
     this->global_const_ints = ir::analyze_const_int_globals(chunk, this->global_const_types);
 
-    // Cache the string-pool index of "push" and "length" once per chunk. Used
+    // Cache the string pool index of "push" and "length" once per chunk. Used
     // by analyze_int_array_slots() to whitelist `arr.push(<int>)` as a mutation
     // that keeps a slot int-array-pure, and `arr.length()` as a pure read that
     // does NOT escape the array (returns an int count, stores nothing).

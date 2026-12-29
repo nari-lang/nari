@@ -5,12 +5,13 @@
 #include "core_types.h"
 #include "jit/abi.h"
 #include "jit/ir_build.h"
-#include "jit/jit_helpers.h"
 #include "runtime.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <unordered_map>
@@ -22,6 +23,14 @@ using namespace nari::jit::ir;
 
 namespace nari {
 namespace aot {
+
+const char *aot_global_builtin_thunk_for_name(const std::string &name) {
+#define NARI_AOT_BUILTIN_THUNK_NAME(bname, method) \
+    if (name == bname) return "nari_aot_bg_" #method;
+    BUILTIN_FUNCTIONS(NARI_AOT_BUILTIN_THUNK_NAME)
+#undef NARI_AOT_BUILTIN_THUNK_NAME
+    return nullptr;
+}
 
 namespace {
 
@@ -36,6 +45,30 @@ static const char *llvm_ty_for(Ty t) {
         default:
             return "i64"; // NaN-boxed Value
     }
+}
+
+static bool aot_type_check_is_simple(const std::string &tn) {
+    if (tn == "int" || tn == "float" || tn == "number" || tn == "string" || tn == "bool" ||
+        tn == "null" || tn == "array" || tn == "object" || tn == "function" || tn == "regex" ||
+        tn == "any" || tn == "unknown" || tn == "void" || tn == "bytes" ||
+        tn == "number | null" || tn == "int | null") {
+        return true;
+    }
+    if (tn == "Result" || tn.rfind("Result<", 0) == 0 ||
+        tn == "Option" || tn.rfind("Option<", 0) == 0 || tn == "Error") {
+        return true;
+    }
+    if (!tn.empty() && tn[0] == '(' && tn.find("=>") != std::string::npos &&
+        tn.find('|') == std::string::npos && tn.find('<') == std::string::npos) {
+        return true;
+    }
+    if (tn.size() > 2 && tn.compare(tn.size() - 2, 2, "[]") == 0) {
+        const std::string base = tn.substr(0, tn.size() - 2);
+        return base == "any" || base == "unknown" || base == "int" || base == "float" ||
+               base == "number" || base == "string" || base == "bool" || base == "null" ||
+               base == "array" || base == "object" || base == "function" || base == "bytes";
+    }
+    return false;
 }
 
 static bool is_unboxed_ty(Ty t) {
@@ -76,6 +109,345 @@ static constexpr int64_t kDelegateTrapCallNoEscapeOff = static_cast<int64_t>(__b
 #pragma clang diagnostic pop
 #endif
 
+struct PreparedDelegateInfo {
+    std::unordered_set<uint32_t> slots;
+    std::unordered_map<uint32_t, std::array<uint32_t, 4>> trap_fn;
+    std::unordered_set<ValueId> prepare_vids;
+};
+
+static PreparedDelegateInfo find_prepared_delegates(
+    const Chunk &chunk,
+    const FunctionMeta &fm,
+    const Func &f,
+    uint32_t orig_slots,
+    const ImmutableGlobalFuncMap &immutable_global_funcs,
+    const std::unordered_set<uint32_t> &fast_call_funcs
+) {
+    // Detect immutable Delegate locals: `let d = Delegate(target, { ...fresh handler object... })`
+    // whose handler is never exposed via delegate_handler(). Their trap metadata can be
+    // resolved once, letting hot trap calls skip handler-shape/field validation.
+    PreparedDelegateInfo info;
+    {
+        bool uses_delegate_handler = false;
+        for (const std::string &str : chunk.strings) {
+            if (str == "delegate_handler") { uses_delegate_handler = true; break; }
+        }
+        const uint32_t delegate_builtin_idx = uses_delegate_handler ? UINT32_MAX : ir::analyze_frozen_builtin(chunk, "Delegate");
+        if (delegate_builtin_idx != UINT32_MAX && f.entry != InvalidBlock) {
+            std::vector<uint32_t> use_count(f.insts.size(), 0);
+            auto bump_use = [&](ValueId v) {
+                if (v >= 0 && static_cast<size_t>(v) < use_count.size()) use_count[static_cast<size_t>(v)]++;
+            };
+            for (const Block &b : f.blocks) {
+                for (ValueId p : b.phis) for (ValueId op : f.inst(p).operands) bump_use(op);
+                for (ValueId v : b.insts) for (ValueId op : f.inst(v).operands) bump_use(op);
+                if (b.terminator != InvalidValue) for (ValueId op : f.inst(b.terminator).operands) bump_use(op);
+            }
+            std::vector<uint32_t> slot_writes(orig_slots, 0);
+            std::vector<ValueId> slot_write_val(orig_slots, InvalidValue);
+            std::vector<BlockId> slot_write_block(orig_slots, InvalidBlock);
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
+                         in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                         in.op == Op::StrAppendSlot) && in.imm_u32 < orig_slots) {
+                        const uint32_t s = in.imm_u32;
+                        slot_writes[s]++;
+                        slot_write_block[s] = b.id;
+                        slot_write_val[s] = (in.op == Op::StoreSlot && in.operands.size() == 1) ? in.operands[0] : InvalidValue;
+                    }
+                }
+            }
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (in.op != Op::Call || in.imm_u32 != 2 || in.operands.size() != 3) continue;
+                    const Inst &callee = f.inst(in.operands[0]);
+                    if (callee.op != Op::LoadGlobal || callee.imm_u32 != delegate_builtin_idx) continue;
+                    const ValueId hv = in.operands[2];
+                    if (hv < 0 || static_cast<size_t>(hv) >= f.insts.size()) continue;
+                    if (f.inst(hv).op != Op::MakeObject || use_count[static_cast<size_t>(hv)] != 1) continue;
+                    bool matched = false;
+                    for (uint32_t s = f.num_params; s < orig_slots && !matched; ++s) {
+                        if (s < f.captured_local_slots.size() && f.captured_local_slots[s]) continue;
+                        if (slot_writes[s] != 1 || slot_write_val[s] != vid || slot_write_block[s] != f.entry) continue;
+                        info.slots.insert(s);
+                        info.prepare_vids.insert(vid);
+                        std::array<uint32_t, 4> tfn = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+                        const Inst &hobj = f.inst(hv);
+                        for (uint32_t p = 0; p < hobj.imm_u32 && (p * 2 + 1) < hobj.operands.size(); ++p) {
+                            const Inst &kin = f.inst(hobj.operands[p * 2]);
+                            const Inst &vin = f.inst(hobj.operands[p * 2 + 1]);
+                            if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() ||
+                                fm.constants[kin.imm_u32].type != Constant::Type::STRING) continue;
+                            const uint32_t sidx = fm.constants[kin.imm_u32].string_idx;
+                            if (sidx >= chunk.strings.size()) continue;
+                            const std::string &kname = chunk.strings[sidx];
+                            int tid = (kname == "get") ? 0 : (kname == "set") ? 1 : (kname == "has") ? 2 : (kname == "call") ? 3 : -1;
+                            if (tid < 0) continue;
+                            if (vin.op == Op::MakeClosure) {
+                                const size_t pc = static_cast<size_t>(vin.bytecode_pc);
+                                if (pc + 2 < fm.code.size()) {
+                                    const uint32_t child_idx = static_cast<uint32_t>((fm.code[pc + 1] << 8) | fm.code[pc + 2]);
+                                    if (fast_call_funcs.count(child_idx) != 0) {
+                                        tfn[tid] = child_idx;
+                                    }
+                                }
+                            } else if (vin.op == Op::LoadGlobal) {
+                                auto git = immutable_global_funcs.find(vin.imm_u32);
+                                if (git != immutable_global_funcs.end() && fast_call_funcs.count(git->second) != 0) {
+                                    tfn[tid] = git->second;
+                                }
+                            }
+                        }
+                        info.trap_fn[s] = tfn;
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+
+    return info;
+}
+
+struct GcRootInfo {
+    std::vector<uint32_t> gc_root_slot;
+    std::vector<BlockId> def_blk;
+    std::vector<std::vector<uint32_t>> clear_gc_roots_after;
+    uint32_t num_slots = 0;
+};
+
+static GcRootInfo assign_gc_roots(const Func &f, uint32_t orig_slots) {
+    // Identify temporary boxed SSA values that are live across any potentially
+    // GC-triggering instruction, and assign each a VM stack root slot so the
+    // non-moving mark-sweep GC always sees them.
+    auto may_gc = [](Op op) -> bool {
+        switch (op) {
+            case Op::IConst:
+            case Op::FConst:
+            case Op::BConst:
+            case Op::NConst:
+            case Op::LoadConst:
+            case Op::LoadSlot:
+            case Op::StoreSlot:
+            case Op::StoreImmSlot:
+            case Op::StoreBImmSlot:
+            case Op::StoreNSlot:
+            case Op::StoreCSlot:
+            case Op::CopySlot:
+            case Op::LoadGlobal:
+            case Op::LoadCapture:
+            case Op::LoadThis:
+            case Op::Pop:
+            case Op::Dup:
+            case Op::IAdd:
+            case Op::ISub:
+            case Op::IMul:
+            case Op::IMod:
+            case Op::INeg:
+            case Op::IAnd:
+            case Op::IOr:
+            case Op::IXor:
+            case Op::INot:
+            case Op::IShl:
+            case Op::IShr:
+            case Op::FAdd:
+            case Op::FSub:
+            case Op::FMul:
+            case Op::FDiv:
+            case Op::ICmpLt:
+            case Op::ICmpLe:
+            case Op::ICmpGt:
+            case Op::ICmpGe:
+            case Op::ICmpEq:
+            case Op::ICmpNe:
+            case Op::FCmpLt:
+            case Op::FCmpLe:
+            case Op::FCmpGt:
+            case Op::FCmpGe:
+            case Op::FCmpEq:
+            case Op::FCmpNe:
+            case Op::Not:
+            case Op::IsNone:
+            case Op::Phi:
+            case Op::Jump:
+            case Op::Branch:
+            case Op::Return:
+                return false;
+            default:
+                return true;
+        }
+    };
+
+    std::vector<uint32_t> gc_root_slot(f.insts.size(), UINT32_MAX);
+    std::vector<BlockId> def_blk(f.insts.size(), InvalidBlock);
+    std::vector<std::vector<uint32_t>> clear_gc_roots_after(f.insts.size());
+    uint32_t num_slots = orig_slots;
+    {
+        // Map each ValueId to (defining block, index in block).
+        std::vector<size_t> def_pos(f.insts.size(), 0);
+        for (const Block &b : f.blocks) {
+            for (ValueId p : b.phis) {
+                def_blk[p] = b.id;
+                def_pos[p] = 0;
+            }
+            for (size_t i = 0; i < b.insts.size(); ++i) {
+                def_blk[b.insts[i]] = b.id;
+                def_pos[b.insts[i]] = i + 1;
+            }
+        }
+        std::vector<bool> used_outside_def_blk(f.insts.size(), false);
+        std::vector<size_t> last_use_in_def_blk(f.insts.size(), 0);
+        // Check each use: if defined in another block or a GC-capable op occurs
+        // strictly between def and use in the same block, give it a GC root slot.
+        auto mark_if_needed = [&](ValueId v, BlockId use_blk, size_t use_pos) {
+            if (v < 0 || static_cast<size_t>(v) >= f.insts.size()) return;
+            if (def_blk[v] != use_blk) {
+                used_outside_def_blk[v] = true;
+            } else if (use_pos > last_use_in_def_blk[v]) {
+                last_use_in_def_blk[v] = use_pos;
+            }
+            if (gc_root_slot[v] != UINT32_MAX) return;
+            const Inst &def = f.inst(v);
+            if (def.result == InvalidValue || is_unboxed_ty(def.type) || def.type == Ty::None) return;
+            if (def.op == Op::LoadConst || def.op == Op::LoadGlobal || def.op == Op::LoadSlot) return;
+            bool crosses_gc = (def_blk[v] != use_blk);
+            if (!crosses_gc && use_blk >= 0) {
+                const Block &b = f.blocks[use_blk];
+                for (size_t k = def_pos[v]; k < use_pos && k < b.insts.size(); ++k) {
+                    if (may_gc(f.inst(b.insts[k]).op)) {
+                        crosses_gc = true;
+                        break;
+                    }
+                }
+            }
+            if (crosses_gc) {
+                gc_root_slot[v] = num_slots++;
+            }
+        };
+        for (const Block &b : f.blocks) {
+            for (ValueId p : b.phis) {
+                for (ValueId op : f.inst(p).operands) mark_if_needed(op, b.id, 0);
+            }
+            for (size_t i = 0; i < b.insts.size(); ++i) {
+                for (ValueId op : f.inst(b.insts[i]).operands) mark_if_needed(op, b.id, i);
+            }
+            if (b.terminator != InvalidValue) {
+                for (ValueId op : f.inst(b.terminator).operands) mark_if_needed(op, b.id, b.insts.size());
+            }
+        }
+        // Clear single-block GC root slots immediately after their last use so
+        // dropped objects are not pinned alive across subsequent __gc_collect().
+        for (size_t v = 0; v < f.insts.size(); ++v) {
+            if (gc_root_slot[v] == UINT32_MAX || used_outside_def_blk[v]) continue;
+            BlockId db = def_blk[v];
+            if (db < 0 || static_cast<size_t>(db) >= f.blocks.size()) continue;
+            const Block &b = f.blocks[db];
+            size_t lu = last_use_in_def_blk[v];
+            if (lu < b.insts.size()) {
+                clear_gc_roots_after[b.insts[lu]].push_back(gc_root_slot[v]);
+            }
+        }
+    }
+    return GcRootInfo{ std::move(gc_root_slot), std::move(def_blk), std::move(clear_gc_roots_after), num_slots };
+}
+
+struct LocalSlotAllocas {
+    std::vector<bool> in_alloca;
+    std::vector<bool> wt_alloca;
+    std::vector<Ty> alloca_ty;
+};
+
+static LocalSlotAllocas classify_local_slots(
+    const Func &f,
+    const std::vector<Ty> &slot_types,
+    uint32_t orig_slots,
+    uint32_t num_slots,
+    bool raw_int48_params
+) {
+    // Local slot storage:
+    // - slot_in_alloca: unboxed Int48/Float/Bool values in LLVM allocas
+    // - slot_wt_alloca: write-through boxed values, mirrored to vm->stack for GC
+    //   and read from the alloca so LLVM can keep handles in registers
+    std::vector<bool> slot_in_alloca(num_slots, false);
+    std::vector<bool> slot_wt_alloca(num_slots, false);
+    std::vector<Ty> slot_alloca_ty(num_slots, Ty::Unknown);
+    for (uint32_t s = 0; s < orig_slots; ++s) {
+        bool captured = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
+        if (captured) continue;
+        if (s < f.num_params && raw_int48_params) {
+            slot_in_alloca[s] = true;
+            slot_alloca_ty[s] = Ty::Int48;
+        } else if (s >= f.num_params && s < slot_types.size() && is_unboxed_ty(slot_types[s])) {
+            slot_in_alloca[s] = true;
+            slot_alloca_ty[s] = slot_types[s];
+        } else {
+            slot_wt_alloca[s] = true;
+            slot_alloca_ty[s] = Ty::Unknown;
+        }
+    }
+
+    return LocalSlotAllocas{ std::move(slot_in_alloca), std::move(slot_wt_alloca), std::move(slot_alloca_ty) };
+}
+
+static std::vector<bool> find_skippable_load_globals(
+    const Chunk &chunk,
+    const Func &f,
+    const ImmutableGlobalFuncMap &immutable_global_funcs,
+    const std::unordered_set<uint32_t> &fast_call_funcs,
+    const std::unordered_map<uint32_t, const char *> *frozen_global_builtins
+) {
+    // Skip LoadGlobal callees of direct fast calls so the hot path avoids
+    // a redundant global_cache lookup.
+    std::vector<bool> skip_load_global(f.insts.size(), false);
+    {
+        std::vector<uint32_t> total_uses(f.insts.size(), 0);
+        std::vector<uint32_t> fast_call_uses(f.insts.size(), 0);
+        for (const Block &b : f.blocks) {
+            auto count_inst = [&](ValueId vid) {
+                const Inst &in = f.inst(vid);
+                if (in.op == Op::Pop) return;
+                for (size_t i = 0; i < in.operands.size(); ++i) {
+                    ValueId opv = in.operands[i];
+                    if (opv < 0 || static_cast<size_t>(opv) >= total_uses.size()) continue;
+                    total_uses[opv]++;
+                    if (i == 0 && in.op == Op::Call && in.operands.size() == in.imm_u32 + 1) {
+                        const Inst &cin = f.inst(opv);
+                        if (cin.op == Op::LoadGlobal) {
+                            auto fit = immutable_global_funcs.find(cin.imm_u32);
+                            if (fit != immutable_global_funcs.end() &&
+                                fast_call_funcs.count(fit->second) &&
+                                fit->second < chunk.functions.size() &&
+                                chunk.functions[fit->second].param_count == in.imm_u32) {
+                                fast_call_uses[opv]++;
+                            } else if (frozen_global_builtins &&
+                                       frozen_global_builtins->count(cin.imm_u32) != 0) {
+                                fast_call_uses[opv]++;
+                            }
+                        }
+                    }
+                }
+            };
+            for (ValueId pvid : b.phis) count_inst(pvid);
+            for (ValueId vid : b.insts) count_inst(vid);
+            if (b.terminator != InvalidValue) count_inst(b.terminator);
+        }
+        for (size_t v = 0; v < f.insts.size(); ++v) {
+            if (total_uses[v] > 0 && total_uses[v] == fast_call_uses[v]) {
+                skip_load_global[v] = true;
+            } else if (total_uses[v] == 0 && f.inst(v).op == Op::LoadGlobal &&
+                       (immutable_global_funcs.count(f.inst(v).imm_u32) ||
+                        (frozen_global_builtins && frozen_global_builtins->count(f.inst(v).imm_u32) != 0))) {
+                skip_load_global[v] = true;
+            }
+        }
+    }
+
+    return skip_load_global;
+}
+
 } // namespace
 
 LlvmModuleEmitter::LlvmModuleEmitter(const std::string &source_name, bool sharded)
@@ -93,6 +465,22 @@ void LlvmModuleEmitter::line(const std::string &s) {
     out_.push_back('\n');
 }
 
+void LlvmModuleEmitter::emit_private_bytes_global(const std::string &symbol, const uint8_t *data, size_t len, int align) {
+    std::string decl = symbol + " = private unnamed_addr constant [" + std::to_string(len) + " x i8] c\"";
+    char hex[4];
+    for (size_t i = 0; i < len; ++i) {
+        uint8_t c = data[i];
+        if (c >= 32 && c < 127 && c != '"' && c != '\\') {
+            decl.push_back(static_cast<char>(c));
+        } else {
+            std::snprintf(hex, sizeof(hex), "\\%02X", c);
+            decl += hex;
+        }
+    }
+    decl += "\", align " + std::to_string(align);
+    module_globals_.push_back(std::move(decl));
+}
+
 void LlvmModuleEmitter::emit_preamble() {
     std::ostringstream ss;
     ss << "; Nari AOT LLVM IR module\n";
@@ -102,115 +490,132 @@ void LlvmModuleEmitter::emit_preamble() {
 
     // runtime entry point and LLVM intrinsics
     ss << "declare i32 @nari_aot_run(ptr, i32, ptr)\n";
+    ss << "declare void @nari_aot_load_types(ptr, ptr)\n";
+    ss << "declare void @nari_aot_load_classes(ptr, ptr)\n";
+    ss << "declare void @nari_aot_load_enums(ptr, ptr)\n";
+    ss << "declare i32 @nari_aot_instantiate_class(ptr, ptr, i64, ptr, i64, ptr)\n";
+    ss << "declare void @nari_aot_register_enums(ptr)\n";
+    ss << "declare ptr @nari_aot_static_fields()\n";
+    ss << "declare void @nari_aot_run_event_loop(ptr)\n";
+    ss << "declare i64 @nari_aot_make_variant(ptr, i64, ptr, i64)\n";
+    ss << "declare i64 @nari_aot_delegate_call(ptr, i64, ptr, i64)\n";
     ss << "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\n";
 
-    // external C runtime helpers
-    ss << "declare void @jit_reserve(ptr, i32)\n";
-    ss << "declare void @jit_poll_shutdown(ptr)\n";
-    ss << "declare void @jit_load_const(ptr, i32)\n";
-    ss << "declare void @jit_load_var(ptr, i32)\n";
-    ss << "declare void @jit_store_var(ptr, i32)\n";
-    ss << "declare void @jit_load_global(ptr, i32)\n";
-    ss << "declare void @jit_store_global(ptr, i32)\n";
-    ss << "declare void @jit_load_capture(ptr, i32)\n";
-    ss << "declare void @jit_store_capture(ptr, i32)\n";
-    ss << "declare void @jit_load_builtin(ptr, i32)\n";
-    ss << "declare void @jit_load_this(ptr)\n";
-    ss << "declare void @jit_close_upvalues(ptr, i32)\n";
-    ss << "declare void @jit_add_op(ptr)\n";
-    ss << "declare void @jit_sub_op(ptr)\n";
-    ss << "declare void @jit_mul_op(ptr)\n";
-    ss << "declare void @jit_div_op(ptr)\n";
-    ss << "declare void @jit_mod_op(ptr)\n";
-    ss << "declare void @jit_neg_op(ptr)\n";
-    ss << "declare void @jit_pow(ptr)\n";
-    ss << "declare void @jit_bit_and(ptr)\n";
-    ss << "declare void @jit_bit_or(ptr)\n";
-    ss << "declare void @jit_bit_xor(ptr)\n";
-    ss << "declare void @jit_bit_not(ptr)\n";
-    ss << "declare void @jit_lshift(ptr)\n";
-    ss << "declare void @jit_rshift(ptr)\n";
-    ss << "declare void @jit_not(ptr)\n";
-    ss << "declare void @jit_eq(ptr)\n";
-    ss << "declare void @jit_ne(ptr)\n";
-    ss << "declare void @jit_strict_eq(ptr)\n";
-    ss << "declare void @jit_strict_ne(ptr)\n";
-    ss << "declare void @jit_lt(ptr)\n";
-    ss << "declare void @jit_le(ptr)\n";
-    ss << "declare void @jit_gt(ptr)\n";
-    ss << "declare void @jit_ge(ptr)\n";
-    ss << "declare i64 @jit_check_truthy(ptr)\n";
-    ss << "declare i64 @jit_check_none(ptr)\n";
-    ss << "declare void @jit_call_value(ptr, i32, i32)\n";
-    ss << "declare void @jit_call_spread(ptr, i32)\n";
-    ss << "declare void @jit_call_method(ptr, i32, i32)\n";
-    ss << "declare void @jit_call_typeof(ptr)\n";
-    ss << "declare void @jit_call_to_number(ptr)\n";
-    ss << "declare void @jit_method_starts_with(ptr)\n";
-    ss << "declare void @jit_method_substr(ptr, i32)\n";
-    ss << "declare void @jit_method_split(ptr)\n";
-    ss << "declare void @jit_method_has_key(ptr)\n";
-    ss << "declare ptr @jit_aot_object_shape_for_site(ptr, i64, i64, i64)\n";
-    ss << "declare void @jit_new_instance(ptr, i32, i32)\n";
-    ss << "declare void @jit_make_array(ptr, i32)\n";
-    ss << "declare void @jit_array_push(ptr)\n";
-    ss << "declare void @jit_array_spread(ptr)\n";
-    ss << "declare void @jit_iter_array(ptr)\n";
-    ss << "declare void @jit_make_object_site_aot(ptr, i32, i32)\n";
-    ss << "declare void @jit_make_closure_aot(ptr, i32)\n";
-    ss << "declare void @jit_get_index(ptr)\n";
-    ss << "declare void @jit_set_index(ptr)\n";
-    ss << "declare void @jit_get_property(ptr, i32)\n";
-    ss << "declare void @jit_set_property(ptr, i32)\n";
-    ss << "declare void @jit_str_concat(ptr)\n";
-    ss << "declare void @jit_str_concat_chain_head(ptr)\n";
-    ss << "declare void @jit_str_concat_inplace(ptr)\n";
-    ss << "declare void @jit_str_concat_n(ptr, i32)\n";
-    ss << "declare i64 @aot_str_concat_to_buf(ptr, i32, ptr, i64)\n";
-    ss << "declare i64 @aot_substr_to_number_raw(i64, i64)\n";
-    ss << "declare i64 @aot_split_1char_to_slices(ptr, i64, i8, ptr, ptr, i64)\n";
-    ss << "declare i64 @aot_slice_substr_to_number_raw(ptr, i64, i64)\n";
-    ss << "declare i32 @aot_obj_has_key_raw(ptr, i64, i64)\n";
-    ss << "declare i64 @aot_obj_get_raw(ptr, i64, i64)\n";
-    ss << "declare i32 @aot_obj_set_raw(ptr, i64, i64, i64)\n";
-    ss << "declare i64 @aot_result_unwrap_raw(ptr, i64)\n";
-    ss << "declare i64 @aot_json_stringify_unwrap_raw(ptr, i64, i64, i32)\n";
-    ss << "declare i64 @aot_json_parse_unwrap_raw(ptr, i64, i64, i32)\n";
-    ss << "declare i32 @aot_json_check_stringify_raw(ptr, i64, i32)\n";
-    ss << "declare i32 @aot_json_check_parse_raw(ptr, i64, i32)\n";
-    ss << "declare ptr @aot_json_buf_put_int(ptr, i64)\n";
-    ss << "declare ptr @aot_json_buf_put_str(ptr, ptr, i64)\n";
-    ss << "declare i64 @aot_make_string_from_buf(ptr, i64)\n";
-    ss << "declare i32 @aot_json_parse_scalar_raw(i64, ptr, i32, ptr)\n";
-    ss << "declare i64 @aot_load_global_slow(ptr, i32)\n";
-    ss << "declare i64 @aot_load_prop_slow(ptr, i64, i32, ptr, ptr)\n";
-    ss << "declare i64 @aot_call_delegate_3_raw(ptr, i64, i64, i64, i64)\n";
-    ss << "declare void @aot_delegate_prepare(ptr, i64)\n";
-    ss << "declare i64 @aot_call_delegate_3_prepared(ptr, i64, i64, i64, i64)\n";
-    ss << "declare i64 @aot_make_array_3_raw(i64, i64, i64)\n";
-    ss << "declare i64 @aot_str_concat_str_int_raw(i64, i64)\n";
-    ss << "declare void @jit_str_append_slot(ptr, i32)\n";
-    ss << "declare void @jit_str_append_global(ptr, i32)\n";
-    ss << "declare void @jit_substr_to_number(ptr)\n";
-    ss << "declare void @jit_format_value(ptr, i32)\n";
-    ss << "declare void @jit_variant_tag(ptr)\n";
-    ss << "declare void @jit_variant_enum(ptr)\n";
-    ss << "declare void @jit_variant_data(ptr)\n";
-    ss << "declare void @jit_make_regex(ptr, i32, i32)\n";
-    ss << "declare void @jit_object_spread(ptr)\n";
-    ss << "declare void @jit_object_set(ptr, i32)\n";
-    ss << "declare void @jit_check_type(ptr, i32, i64)\n";
-    ss << "declare void @jit_throw(ptr)\n";
-    ss << "declare void @jit_spawn(ptr)\n";
-    ss << "declare void @jit_make_kv_pairs(ptr)\n";
-    ss << "declare i64 @jit_make_object_shaped_raw(ptr, i32, i64, i64, i64, i64)\n";
-    ss << "declare i64 @jit_make_object_shaped_raw6(ptr, i32, i64, i64, i64, i64, i64, i64)\n";
-    ss << "declare ptr @jit_aot_object_shape_for_site6(ptr, i64, i64, i64, i64)\n";
-    ss << "declare i64 @jit_make_array_reserved_raw(i32)\n";
-    ss << "declare void @jit_safepoint_keep(ptr)\n";
-    ss << "declare ptr @malloc(i64)\n";
-    ss << "declare ptr @realloc(ptr, i64)\n";
-    ss << "declare void @free(ptr)\n";
+    // External C runtime helpers (defined in libnari_runtime_min.a / libnari_runtime.a)
+    auto declare_fns = [&](const char *ret, const char *params, std::initializer_list<const char *> names) {
+        for (const char *name : names) {
+            ss << "declare " << ret << " @" << name << params << "\n";
+        }
+    };
+    declare_fns("void", "(ptr, i32)", {
+        "jit_reserve", "jit_load_const", "jit_load_var", "jit_store_var", "jit_load_global", "jit_store_global",
+        "jit_load_capture", "jit_store_capture", "jit_load_builtin", "jit_close_upvalues", "jit_call_spread", "jit_method_substr",
+        "jit_make_array", "jit_get_property", "jit_set_property", "jit_str_concat_n", "jit_str_append_slot",
+        "jit_str_append_global", "jit_format_value", "jit_object_set"
+    });
+    declare_fns("void", "(ptr)", {
+        "jit_load_this", "jit_add_op", "jit_sub_op", "jit_mul_op", "jit_div_op", "jit_mod_op",
+        "jit_neg_op", "jit_pow", "jit_bit_and", "jit_bit_or", "jit_bit_xor", "jit_bit_not",
+        "jit_lshift", "jit_rshift", "jit_eq", "jit_ne", "jit_strict_eq", "jit_strict_ne",
+        "jit_lt", "jit_le", "jit_gt", "jit_ge", "jit_call_typeof", "jit_call_to_number",
+        "jit_method_starts_with", "jit_method_split", "jit_method_has_key", "jit_array_push", "jit_array_spread", "jit_iter_array",
+        "jit_get_index", "jit_set_index", "jit_str_concat", "jit_str_concat_chain_head", "jit_str_concat_inplace", "jit_substr_to_number",
+        "jit_variant_tag", "jit_variant_enum", "jit_variant_data", "jit_object_spread", "jit_throw", "jit_spawn",
+        "jit_make_kv_pairs", "jit_safepoint_keep", "free"
+    });
+    declare_fns("i64", "(ptr)", {
+        "jit_check_truthy"
+    });
+    declare_fns("void", "(ptr, i32, i32)", {
+        "jit_call_value", "jit_call_method", "jit_new_instance", "jit_make_regex"
+    });
+    declare_fns("void", "(ptr, i32, ptr)", {
+        "aot_make_object_site"
+    });
+    declare_fns("void", "(ptr, ptr)", {
+        "jit_make_closure"
+    });
+    declare_fns("ptr", "(ptr, ptr, i32, i64, i64)", {
+        "aot_object_shape_for_site"
+    });
+    declare_fns("i64", "(ptr, i32, ptr, i64)", {
+        "aot_str_concat_to_buf"
+    });
+    declare_fns("i64", "(i64)", {
+        "aot_coerce_index_raw"
+    });
+    declare_fns("i64", "(i64, i64)", {
+        "aot_substr_to_number_raw", "aot_str_concat_str_int_raw"
+    });
+    declare_fns("i64", "(ptr, i64, i8, ptr, ptr, i64)", {
+        "aot_split_1char_to_slices"
+    });
+    declare_fns("i64", "(ptr, i64, i64)", {
+        "aot_slice_substr_to_number_raw", "aot_obj_get_raw"
+    });
+    declare_fns("i32", "(ptr, i64, i64)", {
+        "aot_obj_has_key_raw"
+    });
+    declare_fns("i32", "(ptr, i64, i64, i64)", {
+        "aot_obj_set_raw"
+    });
+    declare_fns("i64", "(ptr, i64)", {
+        "aot_result_unwrap_raw", "aot_make_string_from_buf"
+    });
+    declare_fns("i64", "(ptr, i64, i64, i32)", {
+        "aot_json_stringify_unwrap_raw", "aot_json_parse_unwrap_raw"
+    });
+    declare_fns("i32", "(ptr, i64, i32)", {
+        "aot_json_check_stringify_raw", "aot_json_check_parse_raw"
+    });
+    declare_fns("ptr", "(ptr, i64)", {
+        "aot_json_buf_put_int", "realloc"
+    });
+    declare_fns("ptr", "(ptr, ptr, i64)", {
+        "aot_json_buf_put_str"
+    });
+    declare_fns("i32", "(i64, ptr, i32, ptr)", {
+        "aot_json_parse_scalar_raw"
+    });
+    declare_fns("i64", "(ptr, i32)", {
+        "aot_load_global_slow"
+    });
+    declare_fns("i64", "(ptr, i64, i32, ptr, ptr)", {
+        "aot_load_prop_slow"
+    });
+    declare_fns("i64", "(ptr, i64, i64, i64, i64)", {
+        "aot_call_delegate_3_raw", "aot_call_delegate_3_prepared"
+    });
+    declare_fns("void", "(ptr, i64)", {
+        "aot_delegate_prepare"
+    });
+    declare_fns("i64", "(i64, i64, i64)", {
+        "aot_make_array_3_raw"
+    });
+    declare_fns("i64", "(ptr, ptr, ptr, i64)", {
+        "aot_call_builtin", "aot_call_builtin_throw"
+    });
+    declare_fns("i64", "(ptr, i32, i32, i64, i64, i64, i64, i64, i64, i64)", {
+        "aot_call_user_slow"
+    });
+    declare_fns("void", "(ptr, i32, i64)", {
+        "jit_check_type", "jit_check_type_aot"
+    });
+    declare_fns("i64", "(ptr, i32, i64, i64, i64, i64)", {
+        "jit_make_object_shaped_raw"
+    });
+    declare_fns("i64", "(ptr, i32, i64, i64, i64, i64, i64, i64)", {
+        "jit_make_object_shaped_raw6"
+    });
+    declare_fns("ptr", "(ptr, ptr, i32, i64, i64, i64)", {
+        "aot_object_shape_for_site6"
+    });
+    declare_fns("i64", "(i32)", {
+        "jit_make_array_reserved_raw"
+    });
+    declare_fns("ptr", "(i64)", {
+        "malloc"
+    });
     ss << "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n\n";
 
     // cold slow paths for dynamic arithmetic
@@ -240,27 +645,32 @@ void LlvmModuleEmitter::emit_preamble() {
            << "}\n\n";
     }
 
-    // helpers for stack-backed local int arrays
-    ss << "define internal { ptr, i64 } @aot_ua_grow(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n"
-       << "  %dbl = shl i64 %cap, 1\n"
-       << "  %gt = icmp sgt i64 %dbl, %need\n"
-       << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
-       << "  %bytes = shl i64 %ncap, 3\n"
-       << "  %is_st = icmp eq ptr %cur, %sbuf\n"
-       << "  br i1 %is_st, label %from_stack, label %from_heap\n"
-       << "from_stack:\n"
-       << "  %nb = call ptr @malloc(i64 %bytes)\n"
-       << "  %cbytes = shl i64 %len, 3\n"
-       << "  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n"
-       << "  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n"
-       << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n"
-       << "  ret { ptr, i64 } %r2\n"
-       << "from_heap:\n"
-       << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
-       << "  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
-       << "  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n"
-       << "  ret { ptr, i64 } %r4\n"
-       << "}\n\n";
+    // Cold growth helpers for local int arrays return updated
+    // { ptr, cap } / { ptr, len, cap } by value so allocas stay in registers.
+    auto emit_ua_grow = [&](const char *fname, int elem_shift) {
+        ss << "define internal { ptr, i64 } @" << fname << "(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n"
+           << "  %dbl = shl i64 %cap, 1\n"
+           << "  %gt = icmp sgt i64 %dbl, %need\n"
+           << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
+           << "  %bytes = shl i64 %ncap, " << elem_shift << "\n"
+           << "  %is_st = icmp eq ptr %cur, %sbuf\n"
+           << "  br i1 %is_st, label %from_stack, label %from_heap\n"
+           << "from_stack:\n"
+           << "  %nb = call ptr @malloc(i64 %bytes)\n"
+           << "  %cbytes = shl i64 %len, " << elem_shift << "\n"
+           << "  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n"
+           << "  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n"
+           << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n"
+           << "  ret { ptr, i64 } %r2\n"
+           << "from_heap:\n"
+           << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
+           << "  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
+           << "  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n"
+           << "  ret { ptr, i64 } %r4\n"
+           << "}\n\n";
+    };
+    emit_ua_grow("aot_ua_grow", 3);
+    emit_ua_grow("aot_ua_grow32", 2);
 
     ss << "define internal void @aot_ua_free(ptr %cur, ptr %sbuf) alwaysinline {\n"
        << "  %is_st = icmp eq ptr %cur, %sbuf\n"
@@ -285,120 +695,57 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret { ptr, i64 } %r2\n"
        << "}\n\n";
 
-    ss << "define internal { ptr, i64, i64 } @aot_ua_store_slow(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, i64 %val, i64 %hole) #0 noinline {\n"
-       << "  %nn = icmp sge i64 %idx, 0\n"
-       << "  br i1 %nn, label %grow, label %neg\n"
-       << "grow:\n"
-       << "  %need = add i64 %idx, 1\n"
-       << "  %ok = icmp ule i64 %need, %cap\n"
-       << "  br i1 %ok, label %fill_init, label %do_grow\n"
-       << "do_grow:\n"
-       << "  %gr = call { ptr, i64 } @aot_ua_grow(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n"
-       << "  %gp = extractvalue { ptr, i64 } %gr, 0\n"
-       << "  %gc = extractvalue { ptr, i64 } %gr, 1\n"
-       << "  br label %fill_init\n"
-       << "fill_init:\n"
-       << "  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n"
-       << "  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n"
-       << "  br label %fill_loop\n"
-       << "fill_loop:\n"
-       << "  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n"
-       << "  %fc = icmp slt i64 %fi, %idx\n"
-       << "  br i1 %fc, label %fill_step, label %write_ext\n"
-       << "fill_step:\n"
-       << "  %fep = getelementptr inbounds i64, ptr %fp, i64 %fi\n"
-       << "  store i64 %hole, ptr %fep\n"
-       << "  %fi1 = add i64 %fi, 1\n"
-       << "  br label %fill_loop\n"
-       << "write_ext:\n"
-       << "  %wep = getelementptr inbounds i64, ptr %fp, i64 %idx\n"
-       << "  store i64 %val, ptr %wep\n"
-       << "  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n"
-       << "  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n"
-       << "  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n"
-       << "  ret { ptr, i64, i64 } %w3\n"
-       << "neg:\n"
-       << "  %nidx = add i64 %idx, %ln\n"
-       << "  %ninb = icmp ult i64 %nidx, %ln\n"
-       << "  br i1 %ninb, label %neg_ok, label %done\n"
-       << "neg_ok:\n"
-       << "  %nep = getelementptr inbounds i64, ptr %p, i64 %nidx\n"
-       << "  store i64 %val, ptr %nep\n"
-       << "  br label %done\n"
-       << "done:\n"
-       << "  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n"
-       << "  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n"
-       << "  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n"
-       << "  ret { ptr, i64, i64 } %d3\n"
-       << "}\n\n";
-
-    ss << "define internal { ptr, i64 } @aot_ua_grow32(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n"
-       << "  %dbl = shl i64 %cap, 1\n"
-       << "  %gt = icmp sgt i64 %dbl, %need\n"
-       << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
-       << "  %bytes = shl i64 %ncap, 2\n"
-       << "  %is_st = icmp eq ptr %cur, %sbuf\n"
-       << "  br i1 %is_st, label %from_stack, label %from_heap\n"
-       << "from_stack:\n"
-       << "  %nb = call ptr @malloc(i64 %bytes)\n"
-       << "  %cbytes = shl i64 %len, 2\n"
-       << "  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n"
-       << "  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n"
-       << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n"
-       << "  ret { ptr, i64 } %r2\n"
-       << "from_heap:\n"
-       << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
-       << "  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
-       << "  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n"
-       << "  ret { ptr, i64 } %r4\n"
-       << "}\n\n";
-
-    ss << "define internal { ptr, i64, i64 } @aot_ua_store_slow32(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, i32 %val) #0 noinline {\n"
-       << "  %nn = icmp sge i64 %idx, 0\n"
-       << "  br i1 %nn, label %grow, label %neg\n"
-       << "grow:\n"
-       << "  %need = add i64 %idx, 1\n"
-       << "  %ok = icmp ule i64 %need, %cap\n"
-       << "  br i1 %ok, label %fill_init, label %do_grow\n"
-       << "do_grow:\n"
-       << "  %gr = call { ptr, i64 } @aot_ua_grow32(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n"
-       << "  %gp = extractvalue { ptr, i64 } %gr, 0\n"
-       << "  %gc = extractvalue { ptr, i64 } %gr, 1\n"
-       << "  br label %fill_init\n"
-       << "fill_init:\n"
-       << "  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n"
-       << "  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n"
-       << "  br label %fill_loop\n"
-       << "fill_loop:\n"
-       << "  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n"
-       << "  %fc = icmp slt i64 %fi, %idx\n"
-       << "  br i1 %fc, label %fill_step, label %write_ext\n"
-       << "fill_step:\n"
-       << "  %fep = getelementptr inbounds i32, ptr %fp, i64 %fi\n"
-       << "  store i32 -2147483648, ptr %fep\n"
-       << "  %fi1 = add i64 %fi, 1\n"
-       << "  br label %fill_loop\n"
-       << "write_ext:\n"
-       << "  %wep = getelementptr inbounds i32, ptr %fp, i64 %idx\n"
-       << "  store i32 %val, ptr %wep\n"
-       << "  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n"
-       << "  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n"
-       << "  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n"
-       << "  ret { ptr, i64, i64 } %w3\n"
-       << "neg:\n"
-       << "  %nidx = add i64 %idx, %ln\n"
-       << "  %ninb = icmp ult i64 %nidx, %ln\n"
-       << "  br i1 %ninb, label %neg_ok, label %done\n"
-       << "neg_ok:\n"
-       << "  %nep = getelementptr inbounds i32, ptr %p, i64 %nidx\n"
-       << "  store i32 %val, ptr %nep\n"
-       << "  br label %done\n"
-       << "done:\n"
-       << "  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n"
-       << "  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n"
-       << "  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n"
-       << "  ret { ptr, i64, i64 } %d3\n"
-       << "}\n\n";
+    auto emit_ua_store_slow = [&](const char *fname, const char *grow_fn, const char *ety, const char *vty, const char *extra_sig, const char *hole_store) {
+        ss << "define internal { ptr, i64, i64 } @" << fname << "(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, " << vty << " %val"
+           << extra_sig << ") #0 noinline {\n"
+           << "  %nn = icmp sge i64 %idx, 0\n"
+           << "  br i1 %nn, label %grow, label %neg\n"
+           << "grow:\n"
+           << "  %need = add i64 %idx, 1\n"
+           << "  %ok = icmp ule i64 %need, %cap\n"
+           << "  br i1 %ok, label %fill_init, label %do_grow\n"
+           << "do_grow:\n"
+           << "  %gr = call { ptr, i64 } @" << grow_fn << "(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n"
+           << "  %gp = extractvalue { ptr, i64 } %gr, 0\n"
+           << "  %gc = extractvalue { ptr, i64 } %gr, 1\n"
+           << "  br label %fill_init\n"
+           << "fill_init:\n"
+           << "  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n"
+           << "  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n"
+           << "  br label %fill_loop\n"
+           << "fill_loop:\n"
+           << "  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n"
+           << "  %fc = icmp slt i64 %fi, %idx\n"
+           << "  br i1 %fc, label %fill_step, label %write_ext\n"
+           << "fill_step:\n"
+           << "  %fep = getelementptr inbounds " << ety << ", ptr %fp, i64 %fi\n"
+           << "  store " << hole_store << ", ptr %fep\n"
+           << "  %fi1 = add i64 %fi, 1\n"
+           << "  br label %fill_loop\n"
+           << "write_ext:\n"
+           << "  %wep = getelementptr inbounds " << ety << ", ptr %fp, i64 %idx\n"
+           << "  store " << vty << " %val, ptr %wep\n"
+           << "  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n"
+           << "  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n"
+           << "  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n"
+           << "  ret { ptr, i64, i64 } %w3\n"
+           << "neg:\n"
+           << "  %nidx = add i64 %idx, %ln\n"
+           << "  %ninb = icmp ult i64 %nidx, %ln\n"
+           << "  br i1 %ninb, label %neg_ok, label %done\n"
+           << "neg_ok:\n"
+           << "  %nep = getelementptr inbounds " << ety << ", ptr %p, i64 %nidx\n"
+           << "  store " << vty << " %val, ptr %nep\n"
+           << "  br label %done\n"
+           << "done:\n"
+           << "  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n"
+           << "  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n"
+           << "  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n"
+           << "  ret { ptr, i64, i64 } %d3\n"
+           << "}\n\n";
+    };
+    emit_ua_store_slow("aot_ua_store_slow", "aot_ua_grow", "i64", "i64", ", i64 %hole", "i64 %hole");
+    emit_ua_store_slow("aot_ua_store_slow32", "aot_ua_grow32", "i32", "i32", "", "i32 -2147483648");
 
     // inline NaN boxing and VM helpers
     ss << "define internal i64 @nb_box_int(i64 %v) alwaysinline {\n"
@@ -1156,15 +1503,7 @@ bool LlvmModuleEmitter::emit_function(
     const std::unordered_set<uint32_t> &int48_param_fast_funcs,
     const Func *fast_ir_override,
     const std::vector<Ty> *fast_slot_types_override,
-    uint32_t length_method_idx,
-    uint32_t push_method_idx,
-    uint32_t char_code_at_idx,
-    uint32_t starts_with_idx,
-    uint32_t substr_idx,
-    uint32_t split_idx,
-    uint32_t has_key_idx,
-    uint32_t typeof_idx,
-    uint32_t to_number_idx,
+    const AotMethodIndices &methods,
     const std::string &symbol,
     uint32_t *out_required_slots
 ) {
@@ -1179,253 +1518,54 @@ bool LlvmModuleEmitter::emit_function(
     }
     const uint32_t orig_slots = f.num_slots;
 
-    // detect immutable Delegate locals whose handler is never exposed
-    std::unordered_set<uint32_t> prepared_delegate_slots;
-    std::unordered_map<uint32_t, std::array<uint32_t, 4>> prepared_delegate_trap_fn;
-    std::unordered_set<ValueId> delegate_prepare_vids;
-    {
-        bool uses_delegate_handler = false;
-        for (const std::string &str : chunk.strings) {
-            if (str == "delegate_handler") { uses_delegate_handler = true; break; }
-        }
-        const uint32_t delegate_builtin_idx = uses_delegate_handler ? UINT32_MAX : ir::analyze_frozen_builtin(chunk, "Delegate");
-        if (delegate_builtin_idx != UINT32_MAX && f.entry != InvalidBlock) {
-            std::vector<uint32_t> use_count(f.insts.size(), 0);
-            auto bump_use = [&](ValueId v) {
-                if (v >= 0 && static_cast<size_t>(v) < use_count.size()) use_count[static_cast<size_t>(v)]++;
-            };
-            for (const Block &b : f.blocks) {
-                for (ValueId p : b.phis) for (ValueId op : f.inst(p).operands) bump_use(op);
-                for (ValueId v : b.insts) for (ValueId op : f.inst(v).operands) bump_use(op);
-                if (b.terminator != InvalidValue) for (ValueId op : f.inst(b.terminator).operands) bump_use(op);
-            }
-            std::vector<uint32_t> slot_writes(orig_slots, 0);
-            std::vector<ValueId> slot_write_val(orig_slots, InvalidValue);
-            std::vector<BlockId> slot_write_block(orig_slots, InvalidBlock);
-            for (const Block &b : f.blocks) {
-                for (ValueId vid : b.insts) {
-                    const Inst &in = f.inst(vid);
-                    if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot ||
-                         in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
-                         in.op == Op::StrAppendSlot) && in.imm_u32 < orig_slots) {
-                        const uint32_t s = in.imm_u32;
-                        slot_writes[s]++;
-                        slot_write_block[s] = b.id;
-                        slot_write_val[s] = (in.op == Op::StoreSlot && in.operands.size() == 1) ? in.operands[0] : InvalidValue;
-                    }
-                }
-            }
-            for (const Block &b : f.blocks) {
-                for (ValueId vid : b.insts) {
-                    const Inst &in = f.inst(vid);
-                    if (in.op != Op::Call || in.imm_u32 != 2 || in.operands.size() != 3) continue;
-                    const Inst &callee = f.inst(in.operands[0]);
-                    if (callee.op != Op::LoadGlobal || callee.imm_u32 != delegate_builtin_idx) continue;
-                    const ValueId hv = in.operands[2];
-                    if (hv < 0 || static_cast<size_t>(hv) >= f.insts.size()) continue;
-                    if (f.inst(hv).op != Op::MakeObject || use_count[static_cast<size_t>(hv)] != 1) continue;
-                    bool matched = false;
-                    for (uint32_t s = f.num_params; s < orig_slots && !matched; ++s) {
-                        if (s < f.captured_local_slots.size() && f.captured_local_slots[s]) continue;
-                        if (slot_writes[s] != 1 || slot_write_val[s] != vid || slot_write_block[s] != f.entry) continue;
-                        prepared_delegate_slots.insert(s);
-                        delegate_prepare_vids.insert(vid);
-                        std::array<uint32_t, 4> tfn = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
-                        const Inst &hobj = f.inst(hv);
-                        for (uint32_t p = 0; p < hobj.imm_u32 && (p * 2 + 1) < hobj.operands.size(); ++p) {
-                            const Inst &kin = f.inst(hobj.operands[p * 2]);
-                            const Inst &vin = f.inst(hobj.operands[p * 2 + 1]);
-                            if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() ||
-                                fm.constants[kin.imm_u32].type != Constant::Type::STRING) continue;
-                            const uint32_t sidx = fm.constants[kin.imm_u32].string_idx;
-                            if (sidx >= chunk.strings.size()) continue;
-                            const std::string &kname = chunk.strings[sidx];
-                            int tid = (kname == "get") ? 0 : (kname == "set") ? 1 : (kname == "has") ? 2 : (kname == "call") ? 3 : -1;
-                            if (tid < 0) continue;
-                            if (vin.op == Op::MakeClosure) {
-                                const size_t pc = static_cast<size_t>(vin.bytecode_pc);
-                                if (pc + 2 < fm.code.size()) {
-                                    const uint32_t child_idx = static_cast<uint32_t>((fm.code[pc + 1] << 8) | fm.code[pc + 2]);
-                                    if (fast_call_funcs.count(child_idx) != 0) {
-                                        tfn[tid] = child_idx;
-                                    }
-                                }
-                            } else if (vin.op == Op::LoadGlobal) {
-                                auto git = immutable_global_funcs.find(vin.imm_u32);
-                                if (git != immutable_global_funcs.end() && fast_call_funcs.count(git->second) != 0) {
-                                    tfn[tid] = git->second;
-                                }
-                            }
-                        }
-                        prepared_delegate_trap_fn[s] = tfn;
-                        matched = true;
-                    }
-                }
-            }
-        }
-    }
+    PreparedDelegateInfo delegate_info = find_prepared_delegates(
+        chunk, fm, f, orig_slots, immutable_global_funcs, fast_call_funcs
+    );
+    const auto &prepared_delegate_slots = delegate_info.slots;
+    auto &prepared_delegate_trap_fn = delegate_info.trap_fn;
+    const auto &delegate_prepare_vids = delegate_info.prepare_vids;
 
-    // give SSA values live across GC points a VM stack root slot
-    auto may_gc = [](Op op) -> bool {
-        switch (op) {
-            case Op::IConst:
-            case Op::FConst:
-            case Op::BConst:
-            case Op::NConst:
-            case Op::LoadConst:
-            case Op::LoadSlot:
-            case Op::StoreSlot:
-            case Op::StoreImmSlot:
-            case Op::StoreBImmSlot:
-            case Op::StoreNSlot:
-            case Op::StoreCSlot:
-            case Op::CopySlot:
-            case Op::LoadGlobal:
-            case Op::LoadCapture:
-            case Op::LoadThis:
-            case Op::Pop:
-            case Op::Dup:
-            case Op::IAdd:
-            case Op::ISub:
-            case Op::IMul:
-            case Op::IMod:
-            case Op::INeg:
-            case Op::IAnd:
-            case Op::IOr:
-            case Op::IXor:
-            case Op::INot:
-            case Op::IShl:
-            case Op::IShr:
-            case Op::FAdd:
-            case Op::FSub:
-            case Op::FMul:
-            case Op::FDiv:
-            case Op::ICmpLt:
-            case Op::ICmpLe:
-            case Op::ICmpGt:
-            case Op::ICmpGe:
-            case Op::ICmpEq:
-            case Op::ICmpNe:
-            case Op::FCmpLt:
-            case Op::FCmpLe:
-            case Op::FCmpGt:
-            case Op::FCmpGe:
-            case Op::FCmpEq:
-            case Op::FCmpNe:
-            case Op::Not:
-            case Op::IsNone:
-            case Op::Phi:
-            case Op::Jump:
-            case Op::Branch:
-            case Op::Return:
-                return false;
-            default:
-                return true;
-        }
-    };
-
-    std::vector<uint32_t> gc_root_slot(f.insts.size(), UINT32_MAX);
-    std::vector<BlockId> def_blk(f.insts.size(), InvalidBlock);
-    std::vector<std::vector<uint32_t>> clear_gc_roots_after(f.insts.size());
-    uint32_t num_slots = orig_slots;
-    {
-        // map values to their defining block and position
-        std::vector<size_t> def_pos(f.insts.size(), 0);
-        for (const Block &b : f.blocks) {
-            for (ValueId p : b.phis) {
-                def_blk[p] = b.id;
-                def_pos[p] = 0;
-            }
-            for (size_t i = 0; i < b.insts.size(); ++i) {
-                def_blk[b.insts[i]] = b.id;
-                def_pos[b.insts[i]] = i + 1;
-            }
-        }
-        std::vector<bool> used_outside_def_blk(f.insts.size(), false);
-        std::vector<size_t> last_use_in_def_blk(f.insts.size(), 0);
-        // assign a GC root slot when a value crosses a GC point
-        auto mark_if_needed = [&](ValueId v, BlockId use_blk, size_t use_pos) {
-            if (v < 0 || static_cast<size_t>(v) >= f.insts.size()) return;
-            if (def_blk[v] != use_blk) {
-                used_outside_def_blk[v] = true;
-            } else if (use_pos > last_use_in_def_blk[v]) {
-                last_use_in_def_blk[v] = use_pos;
-            }
-            if (gc_root_slot[v] != UINT32_MAX) return;
-            const Inst &def = f.inst(v);
-            if (def.result == InvalidValue || is_unboxed_ty(def.type) || def.type == Ty::None) return;
-            if (def.op == Op::LoadConst || def.op == Op::LoadGlobal || def.op == Op::LoadSlot) return;
-            bool crosses_gc = (def_blk[v] != use_blk);
-            if (!crosses_gc && use_blk >= 0) {
-                const Block &b = f.blocks[use_blk];
-                for (size_t k = def_pos[v]; k < use_pos && k < b.insts.size(); ++k) {
-                    if (may_gc(f.inst(b.insts[k]).op)) {
-                        crosses_gc = true;
-                        break;
-                    }
-                }
-            }
-            if (crosses_gc) {
-                gc_root_slot[v] = num_slots++;
-            }
-        };
-        for (const Block &b : f.blocks) {
-            for (ValueId p : b.phis) {
-                for (ValueId op : f.inst(p).operands) mark_if_needed(op, b.id, 0);
-            }
-            for (size_t i = 0; i < b.insts.size(); ++i) {
-                for (ValueId op : f.inst(b.insts[i]).operands) mark_if_needed(op, b.id, i);
-            }
-            if (b.terminator != InvalidValue) {
-                for (ValueId op : f.inst(b.terminator).operands) mark_if_needed(op, b.id, b.insts.size());
-            }
-        }
-        // release GC root slots after their last use
-        for (size_t v = 0; v < f.insts.size(); ++v) {
-            if (gc_root_slot[v] == UINT32_MAX || used_outside_def_blk[v]) continue;
-            BlockId db = def_blk[v];
-            if (db < 0 || static_cast<size_t>(db) >= f.blocks.size()) continue;
-            const Block &b = f.blocks[db];
-            size_t lu = last_use_in_def_blk[v];
-            if (lu < b.insts.size()) {
-                clear_gc_roots_after[b.insts[lu]].push_back(gc_root_slot[v]);
-            }
-        }
-    }
+    GcRootInfo gc_info = assign_gc_roots(f, orig_slots);
+    auto gc_root_slot = std::move(gc_info.gc_root_slot);
+    auto def_blk = std::move(gc_info.def_blk);
+    auto clear_gc_roots_after = std::move(gc_info.clear_gc_roots_after);
+    uint32_t num_slots = gc_info.num_slots;
     if (!is_fast_call && out_required_slots) {
         *out_required_slots = num_slots;
     }
     const uint32_t reserve_slots = num_slots + 64;
 
-    // choose which local slots live in LLVM allocas
-    std::vector<bool> slot_in_alloca(num_slots, false);
-    std::vector<bool> slot_wt_alloca(num_slots, false);
-    std::vector<Ty> slot_alloca_ty(num_slots, Ty::Unknown);
-    for (uint32_t s = 0; s < orig_slots; ++s) {
-        bool captured = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
-        if (captured) { 
-            continue;
-        };
-        if (s < f.num_params && raw_int48_params) {
-            slot_in_alloca[s] = true;
-            slot_alloca_ty[s] = Ty::Int48;
-        } else if (s >= f.num_params && s < slot_types.size() && is_unboxed_ty(slot_types[s])) {
-            slot_in_alloca[s] = true;
-            slot_alloca_ty[s] = slot_types[s];
-        } else {
-            slot_wt_alloca[s] = true;
-            slot_alloca_ty[s] = Ty::Unknown;
-        }
-    }
-
-    // find non-escaping local Int48 and scalar arrays
+    LocalSlotAllocas slot_alloc = classify_local_slots(f, slot_types, orig_slots, num_slots, raw_int48_params);
+    auto slot_in_alloca = std::move(slot_alloc.in_alloca);
+    auto slot_wt_alloca = std::move(slot_alloc.wt_alloca);
+    auto slot_alloca_ty = std::move(slot_alloc.alloca_ty);
+    // Find non-escaping local int and scalar arrays. They use raw stack or
+    // malloc buffers and skip ArrayObj allocation, tag checks, and alias barriers.
     std::vector<bool> slot_unboxed_arr(orig_slots, false);
     std::vector<bool> slot_ua_is_boxed(orig_slots, false);
     std::vector<bool> slot_ua_is_i32(orig_slots, false);
     std::unordered_map<ValueId, uint32_t> make_array_ua_slot;
+    auto ua_check_type_satisfied = [&](uint32_t type_idx, bool int_elements) -> bool {
+        if (type_idx >= chunk.strings.size()) return false;
+        const std::string &tn = chunk.strings[type_idx];
+        if (tn == "any" || tn == "unknown" || tn == "array" || tn == "Array" || tn == "any[]") {
+            return true;
+        }
+        if (!int_elements) return false;
+        auto accepts_int = [](const std::string &base) {
+            return base == "int" || base == "number" || base == "float" || base == "any" || base == "unknown";
+        };
+        if (tn.size() > 2 && tn.compare(tn.size() - 2, 2, "[]") == 0) {
+            return accepts_int(tn.substr(0, tn.size() - 2));
+        }
+        if (tn.size() > 7 && tn.compare(0, 6, "Array<") == 0 && tn.back() == '>') {
+            return accepts_int(tn.substr(6, tn.size() - 7));
+        }
+        return false;
+    };
     {
-        ir::IntArraySlots cand = ir::analyze_int_array_slots(f, push_method_idx, length_method_idx);
-        // build MakeArray user lists so every use can be checked
+        ir::IntArraySlots cand = ir::analyze_int_array_slots(f, methods.push_idx, methods.length_method_idx);
+        // Build user lists for MakeArray instructions so we can verify every use.
         std::unordered_map<ValueId, std::vector<ValueId>> ma_users;
         for (const Block &b : f.blocks) {
             auto record_uses = [&](ValueId uid) {
@@ -1522,7 +1662,7 @@ bool LlvmModuleEmitter::emit_function(
                             }
                             if (!only_pop) break;
                         }
-                        if (only_pop) continue;
+                        if (only_pop && ua_check_type_satisfied(in.imm_u32, require_i48_vals)) continue;
                         return false;
                     }
                     if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
@@ -1545,8 +1685,8 @@ bool LlvmModuleEmitter::emit_function(
                             if (is_my_load(in.operands[oi])) return false;
                         }
                         if (is_my_load(in.operands[0])) {
-                            const bool is_len = (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1);
-                            const bool is_push = (in.imm_u32 == push_method_idx && in.imm_int == 1 && in.operands.size() == 2);
+                            const bool is_len = (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1);
+                            const bool is_push = (in.imm_u32 == methods.push_idx && in.imm_int == 1 && in.operands.size() == 2);
                             if (is_len) continue;
                             if (is_push) {
                                 if (require_i48_vals) {
@@ -1561,7 +1701,7 @@ bool LlvmModuleEmitter::emit_function(
                         continue;
                     }
                     if (in.op == Op::LoadProperty && !in.operands.empty()) {
-                        if (is_my_load(in.operands[0]) && in.imm_u32 != length_method_idx) return false;
+                        if (is_my_load(in.operands[0]) && in.imm_u32 != methods.length_method_idx) return false;
                         continue;
                     }
                     for (ValueId op : in.operands) {
@@ -1586,9 +1726,9 @@ bool LlvmModuleEmitter::emit_function(
                         if (uin.op == Op::Pop) continue;
                         if (uin.op == Op::StoreSlot && uin.imm_u32 == s) continue;
                         if (uin.op == Op::CallMethod && !uin.operands.empty() && uin.operands[0] == mv &&
-                            uin.imm_u32 == length_method_idx && uin.imm_int == 0) continue;
+                            uin.imm_u32 == methods.length_method_idx && uin.imm_int == 0) continue;
                         if (uin.op == Op::LoadProperty && !uin.operands.empty() && uin.operands[0] == mv &&
-                            uin.imm_u32 == length_method_idx) continue;
+                            uin.imm_u32 == methods.length_method_idx) continue;
                         return false;
                     }
                 }
@@ -1649,7 +1789,7 @@ bool LlvmModuleEmitter::emit_function(
                 } else if (in.op == Op::StoreIndex && !in.operands.empty()) {
                     ValueId u = unwrap_d(in.operands[0]);
                     if (u != InvalidValue && f.inst(u).op == Op::LoadSlot && f.inst(u).imm_u32 == s) has_mut = true;
-                } else if (in.op == Op::CallMethod && !in.operands.empty() && in.imm_u32 == push_method_idx) {
+                } else if (in.op == Op::CallMethod && !in.operands.empty() && in.imm_u32 == methods.push_idx) {
                     ValueId u = unwrap_d(in.operands[0]);
                     if (u != InvalidValue && f.inst(u).op == Op::LoadSlot && f.inst(u).imm_u32 == s) has_mut = true;
                 }
@@ -1716,12 +1856,12 @@ bool LlvmModuleEmitter::emit_function(
         std::vector<uint32_t> view_slots;
     };
     std::vector<Flat2DInfo> flat2d_infos;
-    std::unordered_map<uint32_t, size_t> flat2d_adj_map;
-    std::unordered_map<uint32_t, size_t> flat2d_row_map;
-    std::unordered_map<uint32_t, size_t> flat2d_view_map;
-    std::unordered_map<ValueId, size_t> flat2d_ma_adj;
-    std::unordered_map<ValueId, size_t> flat2d_ma_row;
-    std::unordered_map<ValueId, uint32_t> flat2d_li_view;
+    std::unordered_map<uint32_t, size_t> flat2d_adj_map;   // adj_slot -> info idx
+    std::unordered_map<uint32_t, size_t> flat2d_row_map;   // row_slot -> info idx
+    std::unordered_map<uint32_t, size_t> flat2d_view_map;  // view_slot -> info idx
+    std::unordered_map<ValueId, size_t> flat2d_ma_adj;     // MakeArray vid -> info idx
+    std::unordered_map<ValueId, size_t> flat2d_ma_row;     // MakeArray vid -> info idx
+    std::unordered_map<ValueId, uint32_t> flat2d_li_view;  // LoadIndex(adj, u) vid -> view_slot
     {
         auto unwrap_dup = [&](ValueId v) -> ValueId {
             for (int d = 0; d < 8 && v != InvalidValue; ++d) {
@@ -1793,7 +1933,7 @@ bool LlvmModuleEmitter::emit_function(
                     if (in.op == Op::Pop || in.op == Op::Dup) continue;
                     if (in.op == Op::CallMethod && !in.operands.empty()) {
                         if (is_slot_load(in.operands[0], row_s)) {
-                            if (in.imm_u32 == push_method_idx && in.imm_int == 1 && in.operands.size() == 2 &&
+                            if (in.imm_u32 == methods.push_idx && in.imm_int == 1 && in.operands.size() == 2 &&
                                 f.inst(in.operands[1]).type == Ty::Int48 && !is_slot_load(in.operands[1], row_s)) {
                                 row_pushes.emplace_back(b.id, vid);
                                 continue;
@@ -1802,7 +1942,7 @@ bool LlvmModuleEmitter::emit_function(
                         }
                         for (size_t oi = 1; oi < in.operands.size(); ++oi) {
                             if (is_slot_load(in.operands[oi], row_s)) {
-                                if (oi == 1 && in.operands.size() == 2 && in.imm_u32 == push_method_idx &&
+                                if (oi == 1 && in.operands.size() == 2 && in.imm_u32 == methods.push_idx &&
                                     in.imm_int == 1 && is_slot_load(in.operands[0], adj_s)) {
                                     adj_pushes.emplace_back(b.id, vid);
                                 } else {
@@ -1928,8 +2068,8 @@ bool LlvmModuleEmitter::emit_function(
                         }
                         if (!ok) break;
                         if (is_slot_load(in.operands[0], adj_s)) {
-                            if (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
-                            if (in.imm_u32 == push_method_idx && in.imm_int == 1 && in.operands.size() == 2) {
+                            if (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
+                            if (in.imm_u32 == methods.push_idx && in.imm_int == 1 && in.operands.size() == 2) {
                                 ValueId arg = unwrap_dup(in.operands[1]);
                                 if (f.inst(arg).op != Op::LoadSlot) { ok = false; break; }
                                 uint32_t rs = f.inst(arg).imm_u32;
@@ -1942,7 +2082,7 @@ bool LlvmModuleEmitter::emit_function(
                         continue;
                     }
                     if (in.op == Op::LoadProperty && !in.operands.empty() && is_slot_load(in.operands[0], adj_s)) {
-                        if (in.imm_u32 != length_method_idx) { ok = false; break; }
+                        if (in.imm_u32 != methods.length_method_idx) { ok = false; break; }
                         continue;
                     }
                     if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
@@ -1986,9 +2126,9 @@ bool LlvmModuleEmitter::emit_function(
                     const Inst &uin = f.inst(uid);
                     if (uin.op == Op::Pop) continue;
                     if (uin.op == Op::CallMethod && uin.operands.size() == 1 && uin.operands[0] == lid &&
-                        uin.imm_u32 == length_method_idx && uin.imm_int == 0) continue;
+                        uin.imm_u32 == methods.length_method_idx && uin.imm_int == 0) continue;
                     if (uin.op == Op::LoadProperty && uin.operands.size() == 1 && uin.operands[0] == lid &&
-                        uin.imm_u32 == length_method_idx) continue;
+                        uin.imm_u32 == methods.length_method_idx) continue;
                     if (uin.op == Op::StoreSlot && uin.operands.size() == 1 && unwrap_dup(uin.operands[0]) == lid) {
                         if (vs == UINT32_MAX) vs = uin.imm_u32;
                         else if (vs != uin.imm_u32) { ok = false; break; }
@@ -2034,13 +2174,13 @@ bool LlvmModuleEmitter::emit_function(
                             }
                             if (!ok) break;
                             if (is_slot_load(in.operands[0], vs)) {
-                                if (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
+                                if (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1) continue;
                                 ok = false; break;
                             }
                             continue;
                         }
                         if (in.op == Op::LoadProperty && !in.operands.empty() && is_slot_load(in.operands[0], vs)) {
-                            if (in.imm_u32 != length_method_idx) { ok = false; break; }
+                            if (in.imm_u32 != methods.length_method_idx) { ok = false; break; }
                             continue;
                         }
                         if (in.op == Op::LoadIndex && in.operands.size() >= 2) {
@@ -2110,7 +2250,7 @@ bool LlvmModuleEmitter::emit_function(
             for (const Block &b : f.blocks) {
                 for (ValueId vid : b.insts) {
                     const Inst &in = f.inst(vid);
-                    if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
+                    if (in.op == Op::CallMethod && in.imm_u32 == methods.push_idx && in.imm_int == 1 &&
                         in.operands.size() == 2 && is_slot_load(in.operands[0], row_s)) {
                         const Inst &val_i = f.inst(unwrap_dup(in.operands[1]));
                         const bool ok_i32 =
@@ -2201,7 +2341,7 @@ bool LlvmModuleEmitter::emit_function(
             if (!init_zero || !inc_one) continue;
             for (ValueId bvid : body.insts) {
                 const Inst &bi = f.inst(bvid);
-                if (bi.op == Op::CallMethod && bi.imm_u32 == push_method_idx && bi.imm_int == 1 &&
+                if (bi.op == Op::CallMethod && bi.imm_u32 == methods.push_idx && bi.imm_int == 1 &&
                     bi.operands.size() == 2 && f.inst(bi.operands[0]).op == Op::LoadSlot) {
                     const uint32_t arr_s = f.inst(bi.operands[0]).imm_u32;
                     if (arr_s < orig_slots && slot_unboxed_arr[arr_s] && !slot_ua_is_boxed[arr_s]) {
@@ -2285,7 +2425,8 @@ bool LlvmModuleEmitter::emit_function(
         }
         if (ok && has_write) slot_nonneg[s] = true;
     }
-    {        std::vector<bool> slot_fits_i32(orig_slots, false);
+    {
+        std::vector<bool> slot_fits_i32(orig_slots, false);
         for (const Block &hb : f.blocks) {
             if (hb.terminator == InvalidValue) continue;
             const Inst &tm = f.inst(hb.terminator);
@@ -2399,7 +2540,7 @@ bool LlvmModuleEmitter::emit_function(
                             for (ValueId ev : in.operands) {
                                 if (!val_fits_i32(ev, 0)) { ok = false; break; }
                             }
-                        } else if (in.op == Op::CallMethod && in.imm_u32 == push_method_idx && in.imm_int == 1 &&
+                        } else if (in.op == Op::CallMethod && in.imm_u32 == methods.push_idx && in.imm_int == 1 &&
                                    in.operands.size() == 2 && f.inst(in.operands[0]).op == Op::LoadSlot &&
                                    f.inst(in.operands[0]).imm_u32 == s) {
                             if (!val_fits_i32(in.operands[1], 0)) ok = false;
@@ -2438,9 +2579,9 @@ bool LlvmModuleEmitter::emit_function(
     std::vector<bool> slot_stack_str(orig_slots, false);
     std::unordered_map<ValueId, uint32_t> strconcat_stack_slot;
     std::vector<bool> slot_stack_split(orig_slots, false);
-    std::unordered_map<ValueId, uint32_t> split_stack_slot;
+    std::unordered_map<ValueId, uint32_t> split_stack_slot; // CallMethod(split) vid -> split slot
     std::vector<bool> slot_str_slice(orig_slots, false);
-    std::unordered_map<ValueId, uint32_t> loadidx_slice_slot;
+    std::unordered_map<ValueId, uint32_t> loadidx_slice_slot; // LoadIndex vid -> slice slot
     {
         auto unwrap_dup = [&](ValueId v) -> ValueId {
             for (int d = 0; d < 8 && v != InvalidValue; ++d) {
@@ -2506,7 +2647,7 @@ bool LlvmModuleEmitter::emit_function(
                 } else if (in.op == Op::StoreSlot && in.imm_u32 < orig_slots) {
                     ValueId rhs = unwrap_dup(in.operands[0]);
                     const Inst &ri = f.inst(rhs);
-                    if (ri.op == Op::CallMethod && ri.imm_u32 == split_idx && ri.imm_int == 1 &&
+                    if (ri.op == Op::CallMethod && ri.imm_u32 == methods.split_idx && ri.imm_int == 1 &&
                         ri.operands.size() == 2 && is_const_str_len(ri.operands[1], 1, 1)) {
                         split_defs[in.imm_u32].push_back(rhs);
                     } else if (!(ri.op == Op::LoadSlot && ri.imm_u32 == in.imm_u32)) {
@@ -2518,6 +2659,7 @@ bool LlvmModuleEmitter::emit_function(
                         slice_bad[in.imm_u32] = true;
                     }
                 } else if (in.op == Op::Pop || in.op == Op::Dup) {
+                    // benign
                 } else if (in.op == Op::LoadIndex && in.operands.size() == 2) {
                     ValueId u0 = unwrap_dup(in.operands[0]);
                     if (u0 != InvalidValue && f.inst(u0).op == Op::LoadSlot && f.inst(u0).imm_u32 < orig_slots) {
@@ -2529,9 +2671,9 @@ bool LlvmModuleEmitter::emit_function(
                         slice_bad[f.inst(u1).imm_u32] = true;
                     }
                 } else if (in.op == Op::CallMethod && !in.operands.empty()) {
-                    const bool ok_split_m = (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1);
-                    const bool ok_slice_m = (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) ||
-                                            (in.imm_u32 == starts_with_idx && in.imm_int == 1 && in.operands.size() == 2 &&
+                    const bool ok_split_m = (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1);
+                    const bool ok_slice_m = (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1) ||
+                                            (in.imm_u32 == methods.starts_with_idx && in.imm_int == 1 && in.operands.size() == 2 &&
                                              is_const_str_len(in.operands[1], 1, 8));
                     for (size_t oi = 0; oi < in.operands.size(); ++oi) {
                         ValueId u = unwrap_dup(in.operands[oi]);
@@ -2584,8 +2726,8 @@ bool LlvmModuleEmitter::emit_function(
                         if (uin.op == Op::Pop) continue;
                         if (uin.op == Op::StoreSlot && uin.imm_u32 == kv) continue;
                         if (uin.op == Op::CallMethod && !uin.operands.empty() && uin.operands[0] == lv &&
-                            ((uin.imm_u32 == length_method_idx && uin.imm_int == 0) ||
-                             (uin.imm_u32 == starts_with_idx && uin.imm_int == 1 && is_const_str_len(uin.operands[1], 1, 8)))) continue;
+                            ((uin.imm_u32 == methods.length_method_idx && uin.imm_int == 0) ||
+                             (uin.imm_u32 == methods.starts_with_idx && uin.imm_int == 1 && is_const_str_len(uin.operands[1], 1, 8)))) continue;
                         if (uin.op == Op::SubstrToNumber && uin.operands.size() == 2 && uin.operands[0] == lv) continue;
                         ok = false; break;
                     }
@@ -2614,11 +2756,12 @@ bool LlvmModuleEmitter::emit_function(
                     if (uin.op == Op::Pop) continue;
                     if (uin.op == Op::StoreSlot && uin.imm_u32 == p) continue;
                     if (uin.op == Op::CallMethod && !uin.operands.empty() && uin.operands[0] == sv &&
-                        uin.imm_u32 == length_method_idx && uin.imm_int == 0) continue;
+                        uin.imm_u32 == methods.length_method_idx && uin.imm_int == 0) continue;
                     ok = false; break;
                 }
             }
             if (!ok) continue;
+            // Every LoadIndex(p, idx) must be in cand_loadidx_to_slice.
             for (const Block &b : f.blocks) {
                 for (ValueId vid : b.insts) {
                     const Inst &in = f.inst(vid);
@@ -2670,10 +2813,11 @@ bool LlvmModuleEmitter::emit_function(
                         slot_bad[in.imm_u32] = true;
                     }
                 } else if (in.op == Op::Pop || in.op == Op::Dup) {
+                    // benign
                 } else if (in.op == Op::CallMethod && !in.operands.empty()) {
-                    const bool ok_m = (in.imm_u32 == length_method_idx && in.imm_int == 0 && in.operands.size() == 1) ||
-                                      (in.imm_u32 == char_code_at_idx && in.imm_int == 1 && in.operands.size() == 2) ||
-                                      (in.imm_u32 == starts_with_idx && in.imm_int == 1 && in.operands.size() == 2 &&
+                    const bool ok_m = (in.imm_u32 == methods.length_method_idx && in.imm_int == 0 && in.operands.size() == 1) ||
+                                      (in.imm_u32 == methods.char_code_at_idx && in.imm_int == 1 && in.operands.size() == 2) ||
+                                      (in.imm_u32 == methods.starts_with_idx && in.imm_int == 1 && in.operands.size() == 2 &&
                                        is_const_str_len(in.operands[1], 1, 8)) ||
                                       (cand_split_to_slot.count(vid) != 0);
                     for (size_t oi = 0; oi < in.operands.size(); ++oi) {
@@ -2684,7 +2828,7 @@ bool LlvmModuleEmitter::emit_function(
                         }
                     }
                 } else if (in.op == Op::LoadProperty && !in.operands.empty()) {
-                    const bool ok_p = (in.imm_u32 == length_method_idx && in.operands.size() == 1);
+                    const bool ok_p = (in.imm_u32 == methods.length_method_idx && in.operands.size() == 1);
                     if (!ok_p) {
                         ValueId u = unwrap_dup(in.operands[0]);
                         if (u != InvalidValue && f.inst(u).op == Op::LoadSlot && f.inst(u).imm_u32 < orig_slots) {
@@ -2721,12 +2865,12 @@ bool LlvmModuleEmitter::emit_function(
                         if (uin.op == Op::Pop) continue;
                         if (uin.op == Op::StoreSlot && uin.imm_u32 == s) continue;
                         if (uin.op == Op::CallMethod && !uin.operands.empty() && uin.operands[0] == sv &&
-                            ((uin.imm_u32 == length_method_idx && uin.imm_int == 0) ||
-                             (uin.imm_u32 == char_code_at_idx && uin.imm_int == 1) ||
-                             (uin.imm_u32 == starts_with_idx && uin.imm_int == 1 && is_const_str_len(uin.operands[1], 1, 8)) ||
+                            ((uin.imm_u32 == methods.length_method_idx && uin.imm_int == 0) ||
+                             (uin.imm_u32 == methods.char_code_at_idx && uin.imm_int == 1) ||
+                             (uin.imm_u32 == methods.starts_with_idx && uin.imm_int == 1 && is_const_str_len(uin.operands[1], 1, 8)) ||
                              cand_split_to_slot.count(uid) != 0)) continue;
                         if (uin.op == Op::LoadProperty && !uin.operands.empty() && uin.operands[0] == sv &&
-                            uin.imm_u32 == length_method_idx) continue;
+                            uin.imm_u32 == methods.length_method_idx) continue;
                         ok = false;
                         break;
                     }
@@ -2907,7 +3051,7 @@ bool LlvmModuleEmitter::emit_function(
                     const Inst &ci = f.inst(vid);
                     if (ci.op == Op::StoreSlot && ci.imm_u32 == rhs.imm_u32) {
                         const Inst &sv = f.inst(ci.operands[0]);
-                        if (sv.op == Op::CallMethod && sv.imm_u32 == length_method_idx && sv.imm_int == 0 && !sv.operands.empty()) {
+                        if (sv.op == Op::CallMethod && sv.imm_u32 == methods.length_method_idx && sv.imm_int == 0 && !sv.operands.empty()) {
                             int uas = ua_slot_of(sv.operands[0]);
                             if (uas >= 0 && const_int_arr_global.count(static_cast<uint32_t>(uas))) {
                                 int64_t cl = static_cast<int64_t>(const_int_arr_global.at(static_cast<uint32_t>(uas)).second);
@@ -2977,7 +3121,7 @@ bool LlvmModuleEmitter::emit_function(
                     auto lmit = leaf_methods_by_name.find(ci.imm_u32);
                     if (lmit != leaf_methods_by_name.end()) {
                         if (lmit->second.size() >= 2) has_poly_leaf = true;
-                    } else if (ci.imm_u32 != length_method_idx && ci.imm_u32 != char_code_at_idx) {
+                    } else if (ci.imm_u32 != methods.length_method_idx && ci.imm_u32 != methods.char_code_at_idx) {
                         body_ok = false;
                         break;
                     }
@@ -3086,49 +3230,10 @@ bool LlvmModuleEmitter::emit_function(
         }
     }
 
-
-    // skip global cache loads for callees used only by a direct fast call
-    std::vector<bool> skip_load_global(f.insts.size(), false);
-    {
-        std::vector<uint32_t> total_uses(f.insts.size(), 0);
-        std::vector<uint32_t> fast_call_uses(f.insts.size(), 0);
-        for (const Block &b : f.blocks) {
-            auto count_inst = [&](ValueId vid) {
-                const Inst &in = f.inst(vid);
-                if (in.op == Op::Pop) return;
-                for (size_t i = 0; i < in.operands.size(); ++i) {
-                    ValueId opv = in.operands[i];
-                    if (opv < 0 || static_cast<size_t>(opv) >= total_uses.size()) continue;
-                    total_uses[opv]++;
-                    if (i == 0 && in.op == Op::Call && in.operands.size() == in.imm_u32 + 1) {
-                        const Inst &cin = f.inst(opv);
-                        if (cin.op == Op::LoadGlobal) {
-                            auto fit = immutable_global_funcs.find(cin.imm_u32);
-                            if (fit != immutable_global_funcs.end() &&
-                                fast_call_funcs.count(fit->second) &&
-                                fit->second < chunk.functions.size() &&
-                                chunk.functions[fit->second].param_count == in.imm_u32) {
-                                fast_call_uses[opv]++;
-                            }
-                        }
-                    }
-                }
-            };
-            for (ValueId pvid : b.phis) count_inst(pvid);
-            for (ValueId vid : b.insts) count_inst(vid);
-            if (b.terminator != InvalidValue) count_inst(b.terminator);
-        }
-        for (size_t v = 0; v < f.insts.size(); ++v) {
-            if (total_uses[v] > 0 && total_uses[v] == fast_call_uses[v]) {
-                skip_load_global[v] = true;
-            } else if (total_uses[v] == 0 && f.inst(v).op == Op::LoadGlobal &&
-                       immutable_global_funcs.count(f.inst(v).imm_u32)) {
-                skip_load_global[v] = true;
-            }
-        }
-    }
-
-    // map IR values to their LLVM names
+    std::vector<bool> skip_load_global = find_skippable_load_globals(
+        chunk, f, immutable_global_funcs, fast_call_funcs, methods.frozen_global_builtins
+    );
+    // Track LLVM value name for each ValueId.
     std::vector<std::string> vname(f.insts.size());
     std::vector<std::string> ua_raw_i64(f.insts.size());
     std::unordered_map<uint32_t, std::string> block_ua_raw;
@@ -3358,10 +3463,10 @@ bool LlvmModuleEmitter::emit_function(
                     break;
                 }
                 case Op::CallMethod: {
-                    if (in.imm_u32 == length_method_idx || in.imm_u32 == char_code_at_idx) {
+                    if (in.imm_u32 == methods.length_method_idx || in.imm_u32 == methods.char_code_at_idx) {
                         break;
                     }
-                    if (in.imm_u32 == has_key_idx && num_slots == orig_slots) {
+                    if (in.imm_u32 == methods.has_key_idx && num_slots == orig_slots) {
                         bool tail_safe = false;
                         for (const Block &tb : f.blocks) {
                             for (size_t ti = 0; ti < tb.insts.size(); ++ti) {
@@ -3598,7 +3703,8 @@ bool LlvmModuleEmitter::emit_function(
             }
         }
     }
-    const bool cold_entry_optsize = !is_fast_call && !has_back_edge && f.insts.size() > 64;
+    const bool cold_entry_optsize = !is_fast_call && (f.insts.size() > 64 || fm.name == "<main>") &&
+        (!has_back_edge || fm.name == "<main>");
 
     // emit function header and prologue
     if (!is_fast_call) {
@@ -4582,6 +4688,10 @@ bool LlvmModuleEmitter::emit_function(
         std::unordered_set<ValueId> skipped_json_make_obj;
         std::unordered_set<ValueId> skipped_json_make_arr;
         std::unordered_set<ValueId> skipped_json_store_slot;
+        // Transparent CheckType/Dup wrappers around specialized JSON values
+        // (e.g. `let o: Tp = {...}`). Elide them on the fast path since they
+        // alias the wrapped value.
+        std::unordered_set<ValueId> skipped_json_transparent;
         if (!fused_json_unwrap.empty()) {
             auto is_clean_json_key = [](const std::string &s) -> bool {
                 if (s.size() > 64) return false;
@@ -4638,16 +4748,34 @@ bool LlvmModuleEmitter::emit_function(
                 const ValueId arg_vid = pin.operands[1];
                 ValueId mk_vid = InvalidValue;
                 ValueId store_vid = InvalidValue;
+                std::vector<ValueId> obj_wrappers;
                 if (f.inst(arg_vid).op == Op::MakeObject && v_use_cnt_j[arg_vid] == 1 && vid_block[arg_vid] == use_blk) {
                     mk_vid = arg_vid;
                 } else if (f.inst(arg_vid).op == Op::LoadSlot && f.inst(arg_vid).imm_u32 < orig_slots) {
                     const uint32_t s = f.inst(arg_vid).imm_u32;
                     const bool is_cap = s < f.captured_local_slots.size() && f.captured_local_slots[s] != 0;
                     if (!is_cap && slot_writes_j[s] == 1 && slot_reads_j[s] == 1 && slot_store_blk_j[s] == use_blk) {
-                        const ValueId cand = slot_val_vid_j[s];
-                        if (cand != InvalidValue && f.inst(cand).op == Op::MakeObject && v_use_cnt_j[cand] == 1 && vid_block[cand] == use_blk) {
+                        ValueId cand = slot_val_vid_j[s];
+                        std::vector<ValueId> wrappers;
+                        bool chain_ok = true;
+                        for (int d = 0; cand != InvalidValue && d < 8; ++d) {
+                            const Inst &ci = f.inst(cand);
+                            if ((ci.op == Op::CheckType || ci.op == Op::Dup) && ci.operands.size() == 1) {
+                                if (v_use_cnt_j[cand] != 1 || vid_block[cand] != use_blk) {
+                                    chain_ok = false;
+                                    break;
+                                }
+                                wrappers.push_back(cand);
+                                cand = ci.operands[0];
+                            } else {
+                                break;
+                            }
+                        }
+                        if (chain_ok && cand != InvalidValue && f.inst(cand).op == Op::MakeObject &&
+                            v_use_cnt_j[cand] == 1 && vid_block[cand] == use_blk) {
                             mk_vid = cand;
                             store_vid = slot_store_vid_j[s];
+                            obj_wrappers = std::move(wrappers);
                         }
                     }
                 }
@@ -4700,13 +4828,14 @@ bool LlvmModuleEmitter::emit_function(
                 if (!ok) continue;
                 spec_json_stringify[unwrap_vid] = std::move(spec);
                 skipped_json_make_obj.insert(mk_vid);
+                for (ValueId ov : obj_wrappers) skipped_json_transparent.insert(ov);
                 if (store_vid != InvalidValue) skipped_json_store_slot.insert(store_vid);
                 for (ValueId av : local_skipped_arrs) skipped_json_make_arr.insert(av);
             }
         }
 
         struct ScalarJsonFieldInfo {
-            uint8_t kind = 0; // field kind
+            uint8_t kind = 0; // 0=Int, 1=Bool, 2=SkipStr, 3=IntArray
             uint8_t arr_len = 0;
             uint16_t out_offset = 0;
         };
@@ -4714,23 +4843,17 @@ bool LlvmModuleEmitter::emit_function(
             uint32_t p_slot = UINT32_MAX;
             std::string desc_global;
             uint32_t n_fields = 0;
-            uint32_t n_out = 0;
             std::unordered_map<std::string, ScalarJsonFieldInfo> field_map;
-            std::unordered_set<ValueId> scalar_props;
-            std::unordered_set<ValueId> scalar_arr_props;
-            std::unordered_map<ValueId, uint16_t> scalar_arr_loads;
         };
         std::unordered_map<ValueId, ScalarJsonParse> spec_json_parse;
         std::unordered_map<ValueId, std::pair<uint32_t, ScalarJsonFieldInfo>> scalar_json_prop_read;
         std::unordered_set<ValueId> scalar_json_arr_prop_skip;
-        std::unordered_map<ValueId, std::tuple<uint32_t, uint16_t, ValueId>> scalar_json_arr_idx_read;
-        std::unordered_map<uint32_t, uint32_t> scalar_json_slot_nout;
+        std::unordered_map<ValueId, std::tuple<uint32_t, uint16_t, ValueId>> scalar_json_arr_idx_read; // LoadIndex -> (p_slot, off, arr_prop_vid)
         if (!spec_json_stringify.empty()) {
             // map string result slots
             std::unordered_map<uint32_t, ValueId> str_slot_to_spec;
             std::vector<uint32_t> s_writes(orig_slots, 0);
             std::vector<ValueId> s_write_val(orig_slots, InvalidValue);
-            std::vector<BlockId> s_write_blk(orig_slots, InvalidBlock);
             for (const Block &jb : f.blocks) {
                 for (ValueId jv : jb.insts) {
                     const Inst &ji = f.inst(jv);
@@ -4739,18 +4862,12 @@ bool LlvmModuleEmitter::emit_function(
                          ji.op == Op::StrAppendSlot) && ji.imm_u32 < orig_slots) {
                         s_writes[ji.imm_u32]++;
                         s_write_val[ji.imm_u32] = (ji.op == Op::StoreSlot && ji.operands.size() == 1) ? ji.operands[0] : InvalidValue;
-                        s_write_blk[ji.imm_u32] = jb.id;
                     }
                 }
             }
             std::vector<BlockId> v_blk(f.insts.size(), InvalidBlock);
             for (const Block &jb : f.blocks) for (ValueId jv : jb.insts) if (jv >= 0 && jv < (ValueId)v_blk.size()) v_blk[jv] = jb.id;
-            for (uint32_t s = 0; s < orig_slots; ++s) {
-                if (s_writes[s] == 1 && s_write_val[s] != InvalidValue && spec_json_stringify.count(s_write_val[s])) {
-                    str_slot_to_spec[s] = s_write_val[s];
-                }
-            }
-            // build value user lists
+            // Build user lists for each ValueId (ignoring Pop).
             std::vector<std::vector<ValueId>> v_users(f.insts.size());
             for (const Block &jb : f.blocks) {
                 for (ValueId p : jb.phis) for (ValueId op : f.inst(p).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(p);
@@ -4759,6 +4876,28 @@ bool LlvmModuleEmitter::emit_function(
                     for (ValueId op : f.inst(jv).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(jv);
                 }
                 if (jb.terminator != InvalidValue) for (ValueId op : f.inst(jb.terminator).operands) if (op >= 0 && op < (ValueId)v_users.size()) v_users[op].push_back(jb.terminator);
+            }
+            for (uint32_t s = 0; s < orig_slots; ++s) {
+                if (s_writes[s] != 1 || s_write_val[s] == InvalidValue) continue;
+                ValueId stored = s_write_val[s];
+                bool chain_ok = true;
+                for (int d = 0; stored != InvalidValue && d < 8; ++d) {
+                    const Inst &si = f.inst(stored);
+                    if ((si.op == Op::CheckType || si.op == Op::Dup) && si.operands.size() == 1) {
+                        if (v_users[stored].size() != 1) {
+                            chain_ok = false;
+                            break;
+                        }
+                        stored = si.operands[0];
+                    } else {
+                        break;
+                    }
+                }
+                if (chain_ok && stored != InvalidValue && spec_json_stringify.count(stored)) {
+                    // Keep the wrapper emitted for runtime-checked slow paths.
+                    // Trace through it only to find the producing schema.
+                    str_slot_to_spec[s] = stored;
+                }
             }
             for (const auto &kv : fused_json_unwrap) {
                 if (kv.second.is_stringify) continue;
@@ -4772,13 +4911,28 @@ bool LlvmModuleEmitter::emit_function(
                 const SpecJsonStringify &sspec = spec_json_stringify[sit->second];
                 // find the single write local slot receiving the unwrapped value
                 uint32_t p_slot = UINT32_MAX;
-                for (ValueId u : v_users[unwrap_vid]) {
-                    const Inst &ui = f.inst(u);
-                    if (ui.op == Op::StoreSlot && ui.operands.size() == 1 && ui.operands[0] == unwrap_vid &&
-                        ui.imm_u32 < orig_slots && s_writes[ui.imm_u32] == 1 &&
-                        !(ui.imm_u32 < f.captured_local_slots.size() && f.captured_local_slots[ui.imm_u32] != 0) &&
-                        v_users[unwrap_vid].size() == 1 && v_blk[u] == v_blk[unwrap_vid]) {
-                        p_slot = ui.imm_u32;
+                std::vector<ValueId> p_wrappers;
+                {
+                    ValueId cur = unwrap_vid;
+                    std::vector<ValueId> wrappers;
+                    for (int d = 0; cur != InvalidValue && d < 8; ++d) {
+                        if (v_users[cur].size() != 1) break;
+                        const ValueId u = v_users[cur][0];
+                        const Inst &ui = f.inst(u);
+                        if ((ui.op == Op::CheckType || ui.op == Op::Dup) && ui.operands.size() == 1 &&
+                            ui.operands[0] == cur && v_blk[u] == v_blk[unwrap_vid]) {
+                            wrappers.push_back(u);
+                            cur = u;
+                            continue;
+                        }
+                        if (ui.op == Op::StoreSlot && ui.operands.size() == 1 && ui.operands[0] == cur &&
+                            ui.imm_u32 < orig_slots && s_writes[ui.imm_u32] == 1 &&
+                            !(ui.imm_u32 < f.captured_local_slots.size() && f.captured_local_slots[ui.imm_u32] != 0) &&
+                            v_blk[u] == v_blk[unwrap_vid]) {
+                            p_slot = ui.imm_u32;
+                            p_wrappers = std::move(wrappers);
+                        }
+                        break;
                     }
                 }
                 if (p_slot == UINT32_MAX) continue;
@@ -4795,8 +4949,7 @@ bool LlvmModuleEmitter::emit_function(
                     else { fi.kind = 3; fi.arr_len = static_cast<uint8_t>(sf.arr_elems.size()); out_off += fi.arr_len; }
                     ps.field_map[sf.key] = fi;
                 }
-                ps.n_out = out_off > 0 ? out_off : 1;
-                // verify only scalar or int array field reads use this slot
+                // Verify every use of p_slot is a non-escaping LoadProperty on a known scalar/int-array field.
                 bool ok = true;
                 std::vector<std::pair<ValueId, ScalarJsonFieldInfo>> prop_reads;
                 std::vector<ValueId> arr_props;
@@ -4816,7 +4969,7 @@ bool LlvmModuleEmitter::emit_function(
                             auto fit = ps.field_map.find(pname);
                             if (fit == ps.field_map.end()) { ok = false; break; }
                             const ScalarJsonFieldInfo &fi = fit->second;
-                            if (fi.kind == 2) { ok = false; break; }
+                            if (fi.kind == 2) { ok = false; break; } // string field read not scalarized
                             if (fi.kind == 0 || fi.kind == 1) {
                                 prop_reads.push_back({ u, fi });
                             } else {
@@ -4873,8 +5026,8 @@ bool LlvmModuleEmitter::emit_function(
                 module_globals_.push_back(tbl);
                 ps.desc_global = tbl_name;
                 ps.n_fields = static_cast<uint32_t>(sspec.fields.size());
-                scalar_json_slot_nout[p_slot] = ps.n_out;
                 spec_json_parse[unwrap_vid] = std::move(ps);
+                for (ValueId pw : p_wrappers) skipped_json_transparent.insert(pw);
                 for (const auto &pr : prop_reads) scalar_json_prop_read[pr.first] = { p_slot, pr.second };
                 for (ValueId ap : arr_props) scalar_json_arr_prop_skip.insert(ap);
                 for (const auto &ar : arr_idx_reads) scalar_json_arr_idx_read[std::get<0>(ar)] = { p_slot, std::get<1>(ar), std::get<2>(ar) };
@@ -5077,7 +5230,7 @@ bool LlvmModuleEmitter::emit_function(
                                 : std::to_string(Value::make_float(c.as_float).raw_bits());
                             break;
                         }
-                        if (c.type == Constant::Type::NONE) {
+                        if (c.type == Constant::Type::NONE || c.type == Constant::Type::FUNCTION) {
                             vname[vid] = std::to_string(nb.none_tag);
                             break;
                         }
@@ -6262,8 +6415,6 @@ bool LlvmModuleEmitter::emit_function(
                         }
                         const std::string slot = "%tmp_i64";
                         std::string l_fast = "ualf_" + std::to_string(tmp_id_++);
-                        std::string l_slow = "uals_" + std::to_string(tmp_id_++);
-                        std::string l_neg = "ualn_" + std::to_string(tmp_id_++);
                         std::string l_oob = "ualo_" + std::to_string(tmp_id_++);
                         std::string l_done = "uald_" + std::to_string(tmp_id_++);
                         std::string idx;
@@ -6271,22 +6422,21 @@ bool LlvmModuleEmitter::emit_function(
                             idx = as_i64(in.operands[1]);
                         } else {
                             std::string ib = as_boxed(in.operands[1]);
+                            std::string cb = tmp("uacb");
                             std::string ii = tmp("uaii");
                             std::string l_oki = "uaoki_" + std::to_string(tmp_id_++);
-                            line("  " + ii + " = call i1 @nb_is_int(i64 " + ib + ")");
+                            line("  " + cb + " = call i64 @aot_coerce_index_raw(i64 " + ib + ")");
+                            line("  " + ii + " = call i1 @nb_is_int(i64 " + cb + ")");
                             line("  br i1 " + ii + ", label %" + l_oki + ", label %" + l_oob + ", !prof !7");
                             line(l_oki + ":");
                             idx = tmp("uaui");
-                            line("  " + idx + " = call i64 @nb_unbox_int(i64 " + ib + ")");
+                            line("  " + idx + " = call i64 @nb_unbox_int(i64 " + cb + ")");
                         }
-                        const bool idx_nonneg = idx_is_i48 && f.inst(in.operands[1]).op == Op::LoadSlot &&
-                                                f.inst(in.operands[1]).imm_u32 < orig_slots &&
-                                                slot_nonneg[f.inst(in.operands[1]).imm_u32];
                         std::string p = tmp("uap"), ln = tmp("ual"), inb = tmp("uab");
                         line("  " + p + " = load ptr, ptr %uap_" + ss_id);
                         line("  " + ln + " = load i64, ptr %ual_" + ss_id);
                         line("  " + inb + " = icmp ult i64 " + idx + ", " + ln);
-                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + (idx_nonneg ? l_oob : l_slow) + ", !prof !7");
+                        line("  br i1 " + inb + ", label %" + l_fast + ", label %" + l_oob + ", !prof !7");
                         line(l_fast + ":");
                         std::string ep = tmp("uaep"), v = tmp("uav");
                         if (is_i32_ua) {
@@ -6310,42 +6460,13 @@ bool LlvmModuleEmitter::emit_function(
                             line("  store i64 " + sel + ", ptr " + slot);
                         }
                         line("  br label %" + l_done);
-                        line(l_slow + ":");
-                        std::string nidx = tmp("uan"), ninb = tmp("uanb");
-                        line("  " + nidx + " = add i64 " + idx + ", " + ln);
-                        line("  " + ninb + " = icmp ult i64 " + nidx + ", " + ln);
-                        line("  br i1 " + ninb + ", label %" + l_neg + ", label %" + l_oob);
-                        line(l_neg + ":");
-                        std::string nep = tmp("uanep"), nv = tmp("uanv");
-                        if (is_i32_ua) {
-                            std::string nv32 = tmp("uanv32");
-                            line("  " + nep + " = getelementptr inbounds i32, ptr " + p + ", i64 " + nidx);
-                            line("  " + nv32 + " = load i32, ptr " + nep);
-                            line("  " + nv + " = sext i32 " + nv32 + " to i64");
-                        } else {
-                            line("  " + nep + " = getelementptr inbounds i64, ptr " + p + ", i64 " + nidx);
-                            line("  " + nv + " = load i64, ptr " + nep);
-                        }
-                        if (is_boxed_ua) {
-                            line("  store i64 " + nv + ", ptr " + slot);
-                        } else if (in.type == Ty::Int48) {
-                            line("  store i64 " + nv + ", ptr " + slot);
-                        } else {
-                            std::string is_hole = tmp("uanh"), bx = tmp("uanbx"), sel = tmp("uansel");
-                            line("  " + is_hole + " = icmp eq i64 " + nv + ", " + (is_i32_ua ? "-2147483648" : "-9223372036854775808"));
-                            line("  " + bx + " = call i64 @nb_box_int(i64 " + nv + ")");
-                            line("  " + sel + " = select i1 " + is_hole + ", i64 " + std::to_string(nb.none_tag) + ", i64 " + bx);
-                            line("  store i64 " + sel + ", ptr " + slot);
-                        }
-                        line("  br label %" + l_done);
                         line(l_oob + ":");
                         line("  store i64 " + std::to_string((!is_boxed_ua && in.type == Ty::Int48) ? 0ULL : nb.none_tag) + ", ptr " + slot);
                         line("  br label %" + l_done);
                         line(l_done + ":");
                         if (!is_boxed_ua && in.type != Ty::Int48) {
                             std::string ur = tmp("uaraw");
-                            line("  " + ur + " = phi i64 [ " + v + ", %" + l_fast + " ], [ " + nv + ", %" + l_neg +
-                                 " ], [ -9223372036854775808, %" + l_oob + " ]");
+                            line("  " + ur + " = phi i64 [ " + v + ", %" + l_fast + " ], [ -9223372036854775808, %" + l_oob + " ]");
                             ua_raw_i64[vid] = ur;
                         }
                         std::string raw = tmp("ualr");
@@ -6551,13 +6672,15 @@ bool LlvmModuleEmitter::emit_function(
                             idx = as_i64(in.operands[1]);
                         } else {
                             std::string ib = as_boxed(in.operands[1]);
+                            std::string cb = tmp("uascb");
                             std::string ii = tmp("uasii");
                             std::string l_oki = "uasoki_" + std::to_string(tmp_id_++);
-                            line("  " + ii + " = call i1 @nb_is_int(i64 " + ib + ")");
+                            line("  " + cb + " = call i64 @aot_coerce_index_raw(i64 " + ib + ")");
+                            line("  " + ii + " = call i1 @nb_is_int(i64 " + cb + ")");
                             line("  br i1 " + ii + ", label %" + l_oki + ", label %" + l_done + ", !prof !7");
                             line(l_oki + ":");
                             idx = tmp("uasui");
-                            line("  " + idx + " = call i64 @nb_unbox_int(i64 " + ib + ")");
+                            line("  " + idx + " = call i64 @nb_unbox_int(i64 " + cb + ")");
                         }
                         std::string p = tmp("uap"), ln = tmp("ual"), inb = tmp("uab");
                         std::string l_append = "uasa_" + std::to_string(tmp_id_++);
@@ -6725,8 +6848,8 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::CallMethod: {
                     const uint32_t midx = in.imm_u32;
                     const uint32_t argc = static_cast<uint32_t>(in.imm_int);
-                    // inline length calls
-                    if (midx == length_method_idx && argc == 0 && in.operands.size() == 1) {
+                    // Inline arr.length() / str.length()
+                    if (midx == methods.length_method_idx && argc == 0 && in.operands.size() == 1) {
                         const Inst &recv_i = f.inst(in.operands[0]);
                         if (recv_i.op == Op::LoadSlot && flat2d_adj_map.count(recv_i.imm_u32)) {
                             std::string ln = tmp("f2len");
@@ -6896,8 +7019,8 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
-                    // inline unboxed array push
-                    if (midx == push_method_idx && argc == 1 && in.operands.size() == 2) {
+                    // Inline arr.push(val)
+                    if (midx == methods.push_idx && argc == 1 && in.operands.size() == 2) {
                         const Inst &recv_i = f.inst(in.operands[0]);
                         if (recv_i.op == Op::LoadSlot && flat2d_row_map.count(recv_i.imm_u32)) {
                             const auto &fi = flat2d_infos[flat2d_row_map[recv_i.imm_u32]];
@@ -7038,8 +7161,8 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
-                    // inline char_code_at
-                    if (midx == char_code_at_idx && argc == 1 && in.operands.size() == 2) {
+                    // Inline str.char_code_at(i)
+                    if (midx == methods.char_code_at_idx && argc == 1 && in.operands.size() == 2) {
                         int ss_s = sstr_slot_of(in.operands[0]);
                         if (ss_s >= 0) {
                             std::string ss_id = std::to_string(ss_s);
@@ -7151,8 +7274,8 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
-                    // inline array push when capacity allows
-                    if (midx == push_method_idx && argc == 1 && in.operands.size() == 2) {
+                    // Inline arr.push(val) fast path when capacity allows
+                    if (midx == methods.push_idx && argc == 1 && in.operands.size() == 2) {
                         std::string rb = as_boxed(in.operands[0]);
                         std::string vb = as_boxed(in.operands[1]);
                         std::string ih = tmp("ph");
@@ -7294,7 +7417,7 @@ bool LlvmModuleEmitter::emit_function(
                                     line("  br i1 " + sok + ", label %" + l_sok + ", label %" + l_slow + ", !prof !7");
                                     line(l_sok + ":");
                                     cur = ncur;
-                                } else { // int array
+                                } else { // IntArray
                                     emit_put_lit("[");
                                     for (size_t ei = 0; ei < sf.arr_elems.size(); ++ei) {
                                         if (ei > 0) emit_put_lit(",");
@@ -7347,7 +7470,9 @@ bool LlvmModuleEmitter::emit_function(
                                 line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(slow_obj_vals.size()));
                                 line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
                                 line("  store ptr " + ne + ", ptr " + epp);
-                                line("  call void @jit_make_object_site_aot(ptr %vm, i32 " + std::to_string(mk.imm_u32) + ", i32 " + std::to_string(static_cast<uint32_t>(mk.bytecode_pc)) + ") #0");
+                                std::string site_name = "@aot_obj_site_" + std::to_string(obj_site_id_++);
+                                module_globals_.push_back(site_name + " = internal global i8 0, align 1");
+                                line("  call void @aot_make_object_site(ptr %vm, i32 " + std::to_string(mk.imm_u32) + ", ptr " + site_name + ") #0");
                                 emit_check_bail();
                                 std::string rp = tmp("jmrp"), tp = tmp("jmtp");
                                 line("  " + rp + " = load ptr, ptr " + epp);
@@ -7536,9 +7661,9 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(raw, in.type);
                         break;
                     }
-                    // direct helpers for common string and dict methods
-                    if (midx == starts_with_idx && argc == 1 && in.operands.size() == 2) {
-                        // inline starts_with for short string literals
+                    // Direct fast-path helpers for common string/dict methods
+                    if (midx == methods.starts_with_idx && argc == 1 && in.operands.size() == 2) {
+                        // Inline str.starts_with("const_lit") for 1..8 byte literals.
                         const Inst &parg = f.inst(in.operands[1]);
                         std::string lit;
                         bool has_lit = false;
@@ -7701,11 +7826,11 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_method_starts_with", in.operands, "", true, in.type);
                         break;
                     }
-                    if (midx == substr_idx && (argc == 1 || argc == 2) && in.operands.size() == argc + 1) {
+                    if (midx == methods.substr_idx && (argc == 1 || argc == 2) && in.operands.size() == argc + 1) {
                         vname[vid] = emit_stack_helper("jit_method_substr", in.operands, ", i32 " + std::to_string(argc), true, in.type);
                         break;
                     }
-                    if (midx == split_idx && argc == 1 && in.operands.size() == 2) {
+                    if (midx == methods.split_idx && argc == 1 && in.operands.size() == 2) {
                         auto spit = split_stack_slot.find(vid);
                         if (spit != split_stack_slot.end()) {
                             int ss_s = sstr_slot_of(in.operands[0]);
@@ -7748,7 +7873,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_method_split", in.operands, "", true, in.type);
                         break;
                     }
-                    if (midx == has_key_idx && argc == 1 && in.operands.size() == 2) {
+                    if (midx == methods.has_key_idx && argc == 1 && in.operands.size() == 2) {
                         std::string ob = as_boxed(in.operands[0]);
                         std::string kb = as_boxed(in.operands[1]);
                         std::string ih = tmp("hkih"), hp = tmp("hkhp"), ttp = tmp("hkttp"), tt = tmp("hktt"), isd = tmp("hkisd");
@@ -7936,13 +8061,64 @@ bool LlvmModuleEmitter::emit_function(
                     const uint32_t callee_lbl = static_cast<uint32_t>(in.imm_int);
                     if (argc == 1 && in.operands.size() == 2) {
                         const Inst &cin = f.inst(in.operands[0]);
-                        if (cin.op == Op::LoadGlobal && typeof_idx != UINT32_MAX && cin.imm_u32 == typeof_idx) {
+                        if (cin.op == Op::LoadGlobal && methods.typeof_idx != UINT32_MAX && cin.imm_u32 == methods.typeof_idx) {
                             vname[vid] = emit_stack_helper("jit_call_typeof", { in.operands[1] }, "", true, in.type);
                             break;
                         }
-                        if (cin.op == Op::LoadGlobal && to_number_idx != UINT32_MAX && cin.imm_u32 == to_number_idx) {
+                        if (cin.op == Op::LoadGlobal && methods.to_number_idx != UINT32_MAX && cin.imm_u32 == methods.to_number_idx) {
                             vname[vid] = emit_stack_helper("jit_call_to_number", { in.operands[1] }, "", true, in.type);
                             break;
+                        }
+                    }
+                    // Direct call to an unshadowable global builtin via its C thunk.
+                    if (!in.operands.empty() && in.operands.size() == argc + 1 && methods.frozen_global_builtins) {
+                        const Inst &cin = f.inst(in.operands[0]);
+                        if (cin.op == Op::LoadGlobal) {
+                            auto bit = methods.frozen_global_builtins->find(cin.imm_u32);
+                            if (bit != methods.frozen_global_builtins->end()) {
+                                const std::string thunk = bit->second;
+                                direct_builtin_decls_.insert(thunk);
+                                std::string base;
+                                std::string saved_sb = "%sb_idx";
+                                if (fast_no_stack || lazy_1slot_gc) {
+                                    std::string bgp = tmp("bbgp"), edp = tmp("bedp"), bg = tmp("bbg"), ed = tmp("bed");
+                                    std::string bgi = tmp("bbgi"), edi = tmp("bedi"), df = tmp("bdf");
+                                    line("  " + bgp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackStartOff));
+                                    line("  " + edp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                                    line("  " + bg + " = load ptr, ptr " + bgp);
+                                    line("  " + ed + " = load ptr, ptr " + edp);
+                                    line("  " + bgi + " = ptrtoint ptr " + bg + " to i64");
+                                    line("  " + edi + " = ptrtoint ptr " + ed + " to i64");
+                                    line("  " + df + " = sub i64 " + edi + ", " + bgi);
+                                    saved_sb = tmp("bsb");
+                                    line("  " + saved_sb + " = lshr i64 " + df + ", 3");
+                                    base = ed;
+                                } else {
+                                    base = tmp("bsp");
+                                    line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                                }
+                                for (uint32_t a = 0; a < argc; ++a) {
+                                    std::string bv = as_boxed(in.operands[1 + a]);
+                                    std::string ep = tmp("bap");
+                                    line("  " + ep + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(a));
+                                    line("  store i64 " + bv + ", ptr " + ep);
+                                }
+                                if (argc > 0) {
+                                    std::string nend = tmp("bne");
+                                    std::string epp = tmp("bepp");
+                                    line("  " + nend + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(argc));
+                                    line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
+                                    line("  store ptr " + nend + ", ptr " + epp);
+                                }
+                                std::string raw = tmp("braw");
+                                const char *helper = thunk == "nari_aot_bg_builtin_panic" ? "aot_call_builtin_throw" : "aot_call_builtin";
+                                line("  " + raw + " = call i64 @" + std::string(helper) + "(ptr %vm, ptr @" + thunk + ", ptr " + base + ", i64 " + std::to_string(argc) + ")");
+                                emit_check_bail();
+                                line("  call ptr @vm_reset_stack_end(ptr %vm, i64 " + saved_sb + ", i64 " +
+                                     std::to_string((fast_no_stack || lazy_1slot_gc) ? 0 : num_slots) + ")");
+                                vname[vid] = convert_from_boxed(raw, in.type);
+                                break;
+                            }
                         }
                     }
                     // direct fast call to immutable global functions
@@ -8004,52 +8180,17 @@ bool LlvmModuleEmitter::emit_function(
                                 line("  store i64 " + rv + ", ptr " + slot);
                                 line("  br label %" + l_done);
                                 line(l_slow + ":");
-                                if (skip_load_global[in.operands[0]]) {
-                                    std::string lgv = emit_stack_helper("jit_load_global", {}, ", i32 " + std::to_string(cin.imm_u32), true, Ty::Unknown, true);
-                                    std::string saved_sb = "%sb_idx";
-                                    std::string base;
-                                    if (fast_no_stack || lazy_1slot_gc) {
-                                        std::string bgp = tmp("fbgp"), edp = tmp("fedp"), bg = tmp("fbg"), ed = tmp("fed");
-                                        std::string bgi = tmp("fbgi"), edi = tmp("fedi"), df = tmp("fdf");
-                                        line("  " + bgp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackStartOff));
-                                        line("  " + edp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
-                                        line("  " + bg + " = load ptr, ptr " + bgp);
-                                        line("  " + ed + " = load ptr, ptr " + edp);
-                                        line("  " + bgi + " = ptrtoint ptr " + bg + " to i64");
-                                        line("  " + edi + " = ptrtoint ptr " + ed + " to i64");
-                                        line("  " + df + " = sub i64 " + edi + ", " + bgi);
-                                        saved_sb = tmp("fsb");
-                                        line("  " + saved_sb + " = lshr i64 " + df + ", 3");
-                                        base = ed;
-                                    } else {
-                                        base = tmp("hsp");
-                                        line("  " + base + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
+                                {
+                                    std::string call_args;
+                                    for (uint32_t a = 0; a < 6; ++a) {
+                                        call_args += ", i64 ";
+                                        if (a < argc) call_args += as_boxed(in.operands[1 + a]);
+                                        else call_args += std::to_string(nb.none_tag);
                                     }
-                                    line("  store i64 " + lgv + ", ptr " + base);
-                                    for (uint32_t a = 0; a < argc; ++a) {
-                                        std::string ba = as_boxed(in.operands[1 + a]);
-                                        std::string ep = tmp("hep");
-                                        line("  " + ep + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(1 + a));
-                                        line("  store i64 " + ba + ", ptr " + ep);
-                                    }
-                                    std::string ne = tmp("hne"), epp = tmp("hepp");
-                                    line("  " + ne + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(1 + argc));
-                                    line("  " + epp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
-                                    line("  store ptr " + ne + ", ptr " + epp);
-                                    line("  call void @jit_call_value(ptr %vm, i32 " + std::to_string(argc) + ", i32 " + std::to_string(callee_lbl) + ") #0");
+                                    std::string sv = tmp("fslow");
+                                    line("  " + sv + " = call i64 @aot_call_user_slow(ptr %vm, i32 " + std::to_string(target_idx) + ", i32 " +
+                                         std::to_string(argc) + call_args + ")");
                                     emit_check_bail();
-                                    std::string hrp = tmp("hrp"), htop = tmp("htop"), hraw = tmp("hraw");
-                                    line("  " + hrp + " = load ptr, ptr " + epp);
-                                    line("  " + htop + " = getelementptr i8, ptr " + hrp + ", i64 -8");
-                                    line("  " + hraw + " = load i64, ptr " + htop);
-                                    line("  call ptr @vm_reset_stack_end(ptr %vm, i64 " + saved_sb + ", i64 " + std::to_string((fast_no_stack || lazy_1slot_gc) ? 0 : num_slots) + ")");
-                                    line("  store i64 " + hraw + ", ptr " + slot);
-                                } else {
-                                    std::string sv = emit_stack_helper(
-                                        "jit_call_value", in.operands,
-                                        ", i32 " + std::to_string(argc) + ", i32 " + std::to_string(callee_lbl),
-                                        true, Ty::Unknown, true
-                                    );
                                     line("  store i64 " + sv + ", ptr " + slot);
                                 }
                                 line("  br label %" + l_done);
@@ -8375,7 +8516,6 @@ bool LlvmModuleEmitter::emit_function(
                         uint64_t site_id = obj_site_id_++;
                         std::string gname = "@aot_obj_shape_" + std::to_string(site_id);
                         module_globals_.push_back(gname + " = internal global ptr null, align 8");
-                        uint64_t pc_and_size = (static_cast<uint64_t>(n_pairs) << 32) | (0x40000000ull + site_id);
                         uint64_t s01 = static_cast<uint64_t>(sidx[0]) | (static_cast<uint64_t>(sidx[1]) << 32);
                         uint64_t s23 = static_cast<uint64_t>(sidx[2]) | (static_cast<uint64_t>(sidx[3]) << 32);
                         uint64_t s45 = static_cast<uint64_t>(sidx[4]) | (static_cast<uint64_t>(sidx[5]) << 32);
@@ -8387,10 +8527,10 @@ bool LlvmModuleEmitter::emit_function(
                         line("  br i1 " + isnull + ", label %" + l_init + ", label %" + l_alloc + ", !prof !8");
                         line(l_init + ":");
                         if (n_pairs <= 4) {
-                            line("  " + sh1 + " = call ptr @jit_aot_object_shape_for_site(ptr %vm, i64 " + std::to_string(pc_and_size) +
+                            line("  " + sh1 + " = call ptr @aot_object_shape_for_site(ptr %vm, ptr " + gname + ", i32 " + std::to_string(n_pairs) +
                                  ", i64 " + std::to_string(s01) + ", i64 " + std::to_string(s23) + ") #0");
                         } else {
-                            line("  " + sh1 + " = call ptr @jit_aot_object_shape_for_site6(ptr %vm, i64 " + std::to_string(pc_and_size) +
+                            line("  " + sh1 + " = call ptr @aot_object_shape_for_site6(ptr %vm, ptr " + gname + ", i32 " + std::to_string(n_pairs) +
                                  ", i64 " + std::to_string(s01) + ", i64 " + std::to_string(s23) + ", i64 " + std::to_string(s45) + ") #0");
                         }
                         line("  store ptr " + sh1 + ", ptr " + gname);
@@ -8442,9 +8582,11 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(objv, in.type);
                         break;
                     }
+                    std::string site_name = "@aot_obj_site_" + std::to_string(obj_site_id_++);
+                    module_globals_.push_back(site_name + " = internal global i8 0, align 1");
                     vname[vid] = emit_stack_helper(
-                        "jit_make_object_site_aot", in.operands,
-                        ", i32 " + std::to_string(in.imm_u32) + ", i32 " + std::to_string(static_cast<uint32_t>(in.bytecode_pc + 1)),
+                        "aot_make_object_site", in.operands,
+                        ", i32 " + std::to_string(in.imm_u32) + ", ptr " + site_name,
                         true, in.type
                     );
                     break;
@@ -8455,13 +8597,21 @@ bool LlvmModuleEmitter::emit_function(
                 case Op::ObjectSet:
                     vname[vid] = emit_stack_helper("jit_object_set", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                     break;
-                case Op::MakeClosure:
-                    vname[vid] = emit_stack_helper(
-                        "jit_make_closure_aot", in.operands,
-                        ", i32 " + std::to_string(static_cast<uint32_t>(in.bytecode_pc)),
-                        true, in.type
-                    );
+                case Op::MakeClosure: {
+                    const uint32_t pc = static_cast<uint32_t>(in.bytecode_pc);
+                    if (pc + 5 > fm.code.size()) {
+                        return false;
+                    }
+                    const uint16_t cap_count = static_cast<uint16_t>((fm.code[pc + 3] << 8) | fm.code[pc + 4]);
+                    const size_t desc_len = 5 + static_cast<size_t>(cap_count) * 3;
+                    if (pc + desc_len > fm.code.size()) {
+                        return false;
+                    }
+                    std::string desc_name = "@aot_closure_site_" + std::to_string(obj_site_id_++);
+                    emit_private_bytes_global(desc_name, fm.code.data() + pc, desc_len, 1);
+                    vname[vid] = emit_stack_helper("jit_make_closure", in.operands, ", ptr " + desc_name, true, in.type);
                     break;
+                }
                 case Op::StrConcat: {
                     if (in.imm_u32 == 0 && in.operands.size() == 2 && f.inst(in.operands[1]).type == Ty::Int48) {
                         std::string sb = as_boxed(in.operands[0]);
@@ -8749,8 +8899,8 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = convert_from_boxed(res, in.type);
                         break;
                     }
-                    // inline length property access
-                    if (in.imm_u32 == length_method_idx && in.operands.size() == 1) {
+                    // Inline arr.length and str.length property reads.
+                    if (in.imm_u32 == methods.length_method_idx && in.operands.size() == 1) {
                         int ua_s = ua_slot_of(in.operands[0]);
                         if (ua_s >= 0) {
                             auto cit = const_int_arr_global.find(static_cast<uint32_t>(ua_s));
@@ -9047,7 +9197,30 @@ bool LlvmModuleEmitter::emit_function(
                     vname[vid] = emit_stack_helper("jit_make_kv_pairs", in.operands, "", true, in.type);
                     break;
                 case Op::CheckType: {
+                    if (skipped_json_transparent.count(vid)) {
+                        const ValueId src = in.operands[0];
+                        if (in.type == f.inst(src).type) {
+                            vname[vid] = get_val(src);
+                        } else if (in.type == Ty::Int48) {
+                            vname[vid] = as_i64(src);
+                        } else if (in.type == Ty::Float) {
+                            vname[vid] = as_f64(src);
+                        } else if (in.type == Ty::Bool) {
+                            vname[vid] = as_i1(src);
+                        } else {
+                            vname[vid] = as_boxed(src);
+                        }
+                        break;
+                    }
                     const std::string tn = (in.imm_u32 < chunk.strings.size()) ? chunk.strings[in.imm_u32] : "";
+                    if (!in.operands.empty()) {
+                        const Inst &src = f.inst(in.operands[0]);
+                        if (src.op == Op::LoadSlot && src.imm_u32 < orig_slots && slot_unboxed_arr[src.imm_u32] &&
+                            ua_check_type_satisfied(in.imm_u32, !slot_ua_is_boxed[src.imm_u32])) {
+                            vname[vid] = "0";
+                            break;
+                        }
+                    }
                     if (tn == "any" || tn == "unknown") {
                         // top types are always satisfied
                         if (in.type == f.inst(in.operands[0]).type) {
@@ -9083,7 +9256,7 @@ bool LlvmModuleEmitter::emit_function(
                         const uint64_t ctx_pc =
                             (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
                         emit_stack_helper(
-                            "jit_check_type", in.operands,
+                            "jit_check_type_aot", in.operands,
                             ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc),
                             true, Ty::Unknown, true
                         );
@@ -9142,8 +9315,9 @@ bool LlvmModuleEmitter::emit_function(
                     }
                     const uint64_t ctx_pc =
                         (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
+                    const char *chk_helper = aot_type_check_is_simple(tn) ? "jit_check_type_aot" : "jit_check_type";
                     vname[vid] = emit_stack_helper(
-                        "jit_check_type", in.operands,
+                        chk_helper, in.operands,
                         ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc),
                         true, in.type
                     );
@@ -9525,42 +9699,354 @@ bool LlvmModuleEmitter::emit_function(
     return true;
 }
 
+void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate) {
+    using namespace nari::bytecode;
+    line("%struct.NariAotString = type { i32, i32 }");
+    line("%struct.NariAotConstant = type { i32, i32, i64 }");
+    line("%struct.NariAotFunctionMeta = type { %struct.NariAotString, i64, i32, i16, i16, i8, i8, i16 }");
+    line("%struct.NariAotTypeField = type { %struct.NariAotString, %struct.NariAotString, i64, i64 }");
+    line("%struct.NariAotTypeDecl = type { %struct.NariAotString, %struct.NariAotString, ptr, i64, i64 }");
+    line("%struct.NariAotClassField = type { %struct.NariAotString, i64, i64 }");
+    line("%struct.NariAotClassMethod = type { %struct.NariAotString, i64, i64, i64, i64, i64 }");
+    line("%struct.NariAotClassDecl = type { %struct.NariAotString, %struct.NariAotString, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 }");
+    line("%struct.NariAotEnumVariant = type { %struct.NariAotString, i64, ptr, i64 }");
+    line("%struct.NariAotEnumDecl = type { %struct.NariAotString, ptr, i64, ptr, i64 }");
+    line("%struct.NariAotMetadata = type { ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr }");
+
+    std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> str_cache;
+    std::string string_blob;
+    size_t meta_id = 0;
+    auto intern_string = [&](const std::string &s) -> std::pair<uint32_t, uint32_t> {
+        auto it = str_cache.find(s);
+        if (it != str_cache.end()) {
+            return it->second;
+        }
+        const uint32_t off = static_cast<uint32_t>(string_blob.size());
+        string_blob.append(s);
+        auto entry = std::make_pair(off, static_cast<uint32_t>(s.size()));
+        str_cache.emplace(s, entry);
+        return entry;
+    };
+    auto str_ref = [&](const std::string &s) -> std::string {
+        auto [off, len] = intern_string(s);
+        return "{ i32 " + std::to_string(off) + ", i32 " + std::to_string(len) + " }";
+    };
+    auto emit_string_array = [&](const std::vector<std::string> &vals) -> std::string {
+        if (vals.empty()) {
+            return {};
+        }
+        std::string name = "@.mstrarr_" + std::to_string(meta_id++);
+        std::string decl = name + " = private unnamed_addr constant [" + std::to_string(vals.size()) +
+                           " x %struct.NariAotString] [\n";
+        for (size_t i = 0; i < vals.size(); ++i) {
+            decl += "  %struct.NariAotString " + str_ref(vals[i]);
+            decl += (i + 1 < vals.size()) ? ",\n" : "\n";
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+        return name;
+    };
+
+    // String table (dense after AOT compaction).
+    {
+        std::string decl = "@nari_aot_metadata_strings = private unnamed_addr constant [" +
+                           std::to_string(chunk.strings.size()) + " x %struct.NariAotString] [" +
+                           (chunk.strings.empty() ? "" : "\n");
+        for (size_t i = 0; i < chunk.strings.size(); ++i) {
+            std::string entry = "  %struct.NariAotString " + str_ref(chunk.strings[i]);
+            entry += (i + 1 < chunk.strings.size()) ? ",\n" : "\n";
+            decl += entry;
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+    }
+
+    // Function metadata pointer table (null for enum-constructor placeholders).
+    std::vector<std::string> fn_ptrs;
+    fn_ptrs.reserve(chunk.functions.size());
+    for (size_t i = 0; i < chunk.functions.size(); ++i) {
+        const FunctionMeta &fm = chunk.functions[i];
+        if (!fm.variant_name.empty()) {
+            fn_ptrs.push_back("null");
+            continue;
+        }
+        // Generated code embeds constants directly, so pure-native FunctionMeta
+        // does not need a constant pool.
+        const InlineClassification cls = jit_classify_inline(fm);
+        std::string fname = "@.mfn_" + std::to_string(meta_id++);
+        std::string decl = fname + " = private unnamed_addr constant %struct.NariAotFunctionMeta {\n";
+        decl += "  %struct.NariAotString " + str_ref(fm.name) + ",\n";
+        decl += "  i64 " + std::to_string(cls.imm) + ",\n";
+        decl += "  i32 " + std::to_string(fm.var_names.size()) + ",\n";
+        decl += "  i16 " + std::to_string(fm.capture_count) + ",\n";
+        decl += "  i16 " + std::to_string(fm.rest_param_index) + ",\n";
+        decl += "  i8 " + std::to_string(fm.param_count) + ",\n";
+        decl += "  i8 " + std::to_string(static_cast<int>(cls.kind)) + ",\n";
+        decl += "  i16 0\n";
+        decl += "}, align 8";
+        module_globals_.push_back(std::move(decl));
+        fn_ptrs.push_back(fname);
+    }
+    {
+        std::string decl = "@nari_aot_metadata_functions = private unnamed_addr constant [" +
+                           std::to_string(fn_ptrs.size()) + " x ptr] [" +
+                           (fn_ptrs.empty() ? "" : "\n");
+        for (size_t i = 0; i < fn_ptrs.size(); ++i) {
+            decl += "  ptr " + fn_ptrs[i];
+            decl += (i + 1 < fn_ptrs.size()) ? ",\n" : "\n";
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+    }
+
+    // Type metadata.
+    std::string types_sym = "null";
+    if (!chunk.types.empty()) {
+        std::vector<std::string> type_entries;
+        type_entries.reserve(chunk.types.size());
+        for (const TypeInfo &ti : chunk.types) {
+            std::string fields_ptr = "null";
+            if (!ti.fields.empty()) {
+                std::string fname = "@.mtypefields_" + std::to_string(meta_id++);
+                std::string decl = fname + " = private unnamed_addr constant [" + std::to_string(ti.fields.size()) +
+                                   " x %struct.NariAotTypeField] [\n";
+                for (size_t i = 0; i < ti.fields.size(); ++i) {
+                    const TypeFieldInfo &fi = ti.fields[i];
+                    decl += "  %struct.NariAotTypeField { %struct.NariAotString " + str_ref(fi.name) +
+                            ", %struct.NariAotString " + str_ref(fi.type_name) + ", i64 " +
+                            std::to_string(fi.fixed_array_count) + ", i64 " + std::to_string(fi.is_array ? 1 : 0) + " }";
+                    decl += (i + 1 < ti.fields.size()) ? ",\n" : "\n";
+                }
+                decl += "], align 8";
+                module_globals_.push_back(std::move(decl));
+                fields_ptr = fname;
+            }
+            std::string entry = "{ %struct.NariAotString " + str_ref(ti.name) +
+                                ", %struct.NariAotString " + str_ref(ti.alias_target) +
+                                ", ptr " + fields_ptr + ", i64 " + std::to_string(ti.fields.size()) +
+                                ", i64 " + std::to_string(ti.is_union ? 1 : 0) + " }";
+            type_entries.push_back(std::move(entry));
+        }
+        types_sym = "@.mtypes_" + std::to_string(meta_id++);
+        std::string decl = types_sym + " = private unnamed_addr constant [" + std::to_string(type_entries.size()) +
+                           " x %struct.NariAotTypeDecl] [\n";
+        for (size_t i = 0; i < type_entries.size(); ++i) {
+            decl += "  %struct.NariAotTypeDecl " + type_entries[i];
+            decl += (i + 1 < type_entries.size()) ? ",\n" : "\n";
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+    }
+
+    // Class metadata (only classes retained by compaction).
+    std::vector<const ClassDecl *> class_decls;
+    class_decls.reserve(chunk.class_init_idx.size());
+    for (const auto &entry : chunk.class_init_idx) {
+        if (entry.first) class_decls.push_back(entry.first);
+    }
+    std::sort(class_decls.begin(), class_decls.end(), [](const ClassDecl *a, const ClassDecl *b) {
+        return a->name < b->name;
+    });
+    std::string classes_sym = "null";
+    if (!class_decls.empty()) {
+        std::vector<std::string> class_entries;
+        for (const ClassDecl *cd : class_decls) {
+            std::string gen_ptr = "null";
+            if (!cd->generic_params.empty()) {
+                gen_ptr = emit_string_array(cd->generic_params);
+            }
+            std::string fields_ptr = "null";
+            if (!cd->fields.empty()) {
+                std::string fname = "@.mclassfields_" + std::to_string(meta_id++);
+                std::string decl = fname + " = private unnamed_addr constant [" + std::to_string(cd->fields.size()) +
+                                   " x %struct.NariAotClassField] [\n";
+                for (size_t i = 0; i < cd->fields.size(); ++i) {
+                    const ClassField &f = cd->fields[i];
+                    decl += "  %struct.NariAotClassField { %struct.NariAotString " + str_ref(f.name) +
+                            ", i64 " + std::to_string(static_cast<int>(f.visibility)) +
+                            ", i64 " + std::to_string(f.is_static ? 1 : 0) + " }";
+                    decl += (i + 1 < cd->fields.size()) ? ",\n" : "\n";
+                }
+                decl += "], align 8";
+                module_globals_.push_back(std::move(decl));
+                fields_ptr = fname;
+            }
+            std::string methods_ptr = "null";
+            if (!cd->methods.empty()) {
+                std::string mname = "@.mclassmethods_" + std::to_string(meta_id++);
+                std::string decl = mname + " = private unnamed_addr constant [" + std::to_string(cd->methods.size()) +
+                                   " x %struct.NariAotClassMethod] [\n";
+                for (size_t i = 0; i < cd->methods.size(); ++i) {
+                    const ClassMethod &m = cd->methods[i];
+                    uint64_t fplus = 0;
+                    auto mit = chunk.method_func_idx.find(&m);
+                    if (mit != chunk.method_func_idx.end()) fplus = mit->second + 1;
+                    uint64_t min_params = 0;
+                    bool has_rest = false;
+                    for (const Param &p : m.params) {
+                        if (p.is_rest) {
+                            has_rest = true;
+                        } else if (!p.default_value && !p.is_optional) {
+                            ++min_params;
+                        }
+                    }
+                    const uint64_t packed_params = static_cast<uint64_t>(m.params.size()) |
+                                                   (min_params << 16) |
+                                                   (has_rest ? (uint64_t{1} << 63) : 0);
+                    decl += "  %struct.NariAotClassMethod { %struct.NariAotString " + str_ref(m.name) +
+                            ", i64 " + std::to_string(static_cast<int>(m.visibility)) +
+                            ", i64 " + std::to_string(m.is_static ? 1 : 0) +
+                            ", i64 " + std::to_string(m.is_constructor ? 1 : 0) +
+                            ", i64 " + std::to_string(packed_params) +
+                            ", i64 " + std::to_string(fplus) + " }";
+                    decl += (i + 1 < cd->methods.size()) ? ",\n" : "\n";
+                }
+                decl += "], align 8";
+                module_globals_.push_back(std::move(decl));
+                methods_ptr = mname;
+            }
+            uint64_t init_idx = UINT64_MAX;
+            auto iit = chunk.class_init_idx.find(cd);
+            if (iit != chunk.class_init_idx.end()) init_idx = iit->second;
+            uint64_t static_idx = 0;
+            uint64_t has_static = 0;
+            auto sit = chunk.class_static_init_idx.find(cd);
+            if (sit != chunk.class_static_init_idx.end()) {
+                has_static = 1;
+                static_idx = sit->second;
+            }
+            std::string entry = "{ %struct.NariAotString " + str_ref(cd->name) +
+                                ", %struct.NariAotString " + str_ref(cd->parent_name) +
+                                ", ptr " + gen_ptr + ", i64 " + std::to_string(cd->generic_params.size()) +
+                                ", ptr " + fields_ptr + ", i64 " + std::to_string(cd->fields.size()) +
+                                ", ptr " + methods_ptr + ", i64 " + std::to_string(cd->methods.size()) +
+                                ", i64 " + (init_idx == UINT64_MAX ? std::string("-1") : std::to_string(init_idx)) +
+                                ", i64 " + std::to_string(has_static) +
+                                ", i64 " + std::to_string(static_idx) + " }";
+            class_entries.push_back(std::move(entry));
+        }
+        classes_sym = "@.mclasses_" + std::to_string(meta_id++);
+        std::string decl = classes_sym + " = private unnamed_addr constant [" + std::to_string(class_entries.size()) +
+                           " x %struct.NariAotClassDecl] [\n";
+        for (size_t i = 0; i < class_entries.size(); ++i) {
+            decl += "  %struct.NariAotClassDecl " + class_entries[i];
+            decl += (i + 1 < class_entries.size()) ? ",\n" : "\n";
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+    }
+
+    // Enum metadata: only enums whose variant names are actually referenced
+    // by live code (or by live enum method bodies) are emitted.
+    std::unordered_set<std::string> used_strings(chunk.strings.begin(), chunk.strings.end());
+    std::vector<const EnumDecl *> used_enums;
+    for (const auto &entry : Parser::get_all_registered_enums()) {
+        const EnumDecl *decl = entry.second;
+        if (!decl) continue;
+        bool used = false;
+        for (const auto &variant : decl->variants) {
+            if (used_strings.count(variant.name) || used_strings.count(decl->name + "::" + variant.name)) {
+                used = true;
+                break;
+            }
+        }
+        if (used) used_enums.push_back(decl);
+    }
+    std::string enums_sym = "null";
+    if (!used_enums.empty()) {
+        std::vector<std::string> enum_entries;
+        for (const EnumDecl *decl : used_enums) {
+            std::string gen_ptr = "null";
+            if (!decl->generic_params.empty()) gen_ptr = emit_string_array(decl->generic_params);
+            std::vector<std::string> var_entries;
+            for (const auto &variant : decl->variants) {
+                uint64_t kind = 0;
+                std::vector<std::string> field_names;
+                if (variant.is_struct()) {
+                    kind = 3;
+                    for (const auto &tf : variant.named_fields) field_names.push_back(tf.name);
+                } else if (variant.is_tuple()) {
+                    kind = variant.tuple_fields.size() == 1 ? 1 : 2;
+                }
+                std::string fptr = "null";
+                if (!field_names.empty()) fptr = emit_string_array(field_names);
+                var_entries.push_back("{ %struct.NariAotString " + str_ref(variant.name) +
+                                      ", i64 " + std::to_string(kind) + ", ptr " + fptr +
+                                      ", i64 " + std::to_string(field_names.size()) + " }");
+            }
+            std::string vname = "@.menumvars_" + std::to_string(meta_id++);
+            std::string vdecl = vname + " = private unnamed_addr constant [" + std::to_string(var_entries.size()) +
+                                " x %struct.NariAotEnumVariant] [\n";
+            for (size_t i = 0; i < var_entries.size(); ++i) {
+                vdecl += "  %struct.NariAotEnumVariant " + var_entries[i];
+                vdecl += (i + 1 < var_entries.size()) ? ",\n" : "\n";
+            }
+            vdecl += "], align 8";
+            module_globals_.push_back(std::move(vdecl));
+            enum_entries.push_back("{ %struct.NariAotString " + str_ref(decl->name) +
+                                   ", ptr " + gen_ptr + ", i64 " + std::to_string(decl->generic_params.size()) +
+                                   ", ptr " + vname + ", i64 " + std::to_string(var_entries.size()) + " }");
+        }
+        enums_sym = "@.menums_" + std::to_string(meta_id++);
+        std::string decl = enums_sym + " = private unnamed_addr constant [" + std::to_string(enum_entries.size()) +
+                           " x %struct.NariAotEnumDecl] [\n";
+        for (size_t i = 0; i < enum_entries.size(); ++i) {
+            decl += "  %struct.NariAotEnumDecl " + enum_entries[i];
+            decl += (i + 1 < enum_entries.size()) ? ",\n" : "\n";
+        }
+        decl += "], align 8";
+        module_globals_.push_back(std::move(decl));
+    }
+
+    if (string_blob.empty()) string_blob.push_back('\0');
+    emit_private_bytes_global("@nari_aot_metadata_string_blob", reinterpret_cast<const uint8_t *>(string_blob.data()), string_blob.size(), 1);
+    line("@nari_aot_metadata = private unnamed_addr constant %struct.NariAotMetadata {");
+    line("  ptr @nari_aot_metadata_strings,");
+    line("  i64 " + std::to_string(chunk.strings.size()) + ",");
+    line("  ptr @nari_aot_metadata_functions,");
+    line("  i64 " + std::to_string(chunk.functions.size()) + ",");
+    line("  ptr " + types_sym + ",");
+    line("  i64 " + std::to_string(chunk.types.size()) + ",");
+    line("  ptr " + classes_sym + ",");
+    line("  i64 " + std::to_string(class_decls.size()) + ",");
+    line("  ptr " + enums_sym + ",");
+    line("  i64 " + std::to_string(used_enums.size()) + ",");
+    line("  i64 " + std::to_string(chunk.main_func_idx) + ",");
+    line(std::string("  ptr ") + (chunk.types.empty() ? "null" : "@nari_aot_load_types") + ",");
+    line(std::string("  ptr ") + (class_decls.empty() ? "null" : "@nari_aot_load_classes") + ",");
+    line(std::string("  ptr ") + (used_enums.empty() ? "null" : "@nari_aot_load_enums") + ",");
+    line(std::string("  ptr ") + (class_decls.empty() ? "null" : "@nari_aot_instantiate_class") + ",");
+    line(std::string("  ptr ") + (used_enums.empty() ? "null" : "@nari_aot_register_enums") + ",");
+    line(std::string("  ptr ") + (class_decls.empty() ? "null" : "@nari_aot_static_fields") + ",");
+    line(std::string("  ptr ") + (has_async ? "@nari_aot_run_event_loop" : "null") + ",");
+    line(std::string("  ptr ") + (used_enums.empty() ? "null" : "@nari_aot_make_variant") + ",");
+    line(std::string("  ptr ") + (has_delegate ? "@nari_aot_delegate_call" : "null") + ",");
+    line("  ptr @nari_aot_metadata_string_blob");
+    line("}, align 8");
+}
+
 void LlvmModuleEmitter::emit_module_entry(
     const nari::bytecode::Chunk &chunk,
     const std::vector<uint8_t> &chunk_bytes,
+    bool static_metadata,
+    bool has_async,
+    bool has_delegate,
     const std::string &source_path,
     const std::vector<LlvmFunctionDesc> &functions,
     const std::vector<LlvmLeafDesc> &leaves
 ) {
-    // emit serialized chunk bytes
-    auto emit_bytes_const = [&](const char *name, const uint8_t *data, size_t len) {
-        out_.append("@");
-        out_.append(name);
-        out_.append(" = private unnamed_addr constant [");
-        out_.append(std::to_string(len));
-        out_.append(" x i8] c\"");
-        char hex[4];
-        for (size_t i = 0; i < len; ++i) {
-            uint8_t c = data[i];
-            if (c >= 32 && c < 127 && c != '"' && c != '\\') {
-                out_.push_back(static_cast<char>(c));
-            } else {
-                std::snprintf(hex, sizeof(hex), "\\%02X", c);
-                out_.append(hex);
-            }
-        }
-        out_.append("\", align 8\n");
-    };
-
-    if (chunk_bytes.empty()) {
-        line("@nari_aot_chunk_data = private unnamed_addr constant [1 x i8] zeroinitializer, align 8");
+    // Emit chunk_bytes (hybrid builds) or static metadata (pure native builds).
+    if (static_metadata) {
+        emit_static_metadata(chunk, has_async, has_delegate);
+    } else if (chunk_bytes.empty()) {
+        module_globals_.push_back("@nari_aot_chunk_data = private unnamed_addr constant [1 x i8] zeroinitializer, align 8");
     } else {
-        emit_bytes_const("nari_aot_chunk_data", chunk_bytes.data(), chunk_bytes.size());
+        emit_private_bytes_global("@nari_aot_chunk_data", chunk_bytes.data(), chunk_bytes.size(), 8);
     }
 
     std::vector<uint8_t> src_bytes(source_path.begin(), source_path.end());
     src_bytes.push_back(0);
-    emit_bytes_const("nari_aot_source_path", src_bytes.data(), src_bytes.size());
+    emit_private_bytes_global("@nari_aot_source_path", src_bytes.data(), src_bytes.size(), 8);
 
     // NariAotFunction layout
     line("%struct.NariAotFunction = type { i32, i32, ptr, ptr }");
@@ -9606,19 +10092,22 @@ void LlvmModuleEmitter::emit_module_entry(
         out_.append("], align 8\n");
     }
 
-    // NariAotModule layout
-    line("%struct.NariAotModule = type { i32, i32, ptr, i64, ptr, i64, ptr, ptr, i64 }");
+    // struct NariAotModule { i32 abi_version, i32 flags, ptr chunk_data, i64 chunk_size,
+    //                        ptr functions, i64 function_count, ptr source_path,
+    //                        ptr leaf_functions, i64 leaf_function_count, ptr metadata }
+    line("%struct.NariAotModule = type { i32, i32, ptr, i64, ptr, i64, ptr, ptr, i64, ptr }");
     std::ostringstream ms;
     ms << "@nari_aot_module = private unnamed_addr constant %struct.NariAotModule {\n"
        << "  i32 " << NARI_AOT_ABI_VERSION << ",\n"
-       << "  i32 0,\n"
-       << "  ptr @nari_aot_chunk_data,\n"
-       << "  i64 " << chunk_bytes.size() << ",\n"
+       << "  i32 " << (static_metadata ? NARI_AOT_MODULE_FLAG_STATIC_METADATA : 0u) << ",\n"
+       << "  ptr " << (static_metadata ? "null" : "@nari_aot_chunk_data") << ",\n"
+       << "  i64 " << (static_metadata ? 0u : chunk_bytes.size()) << ",\n"
        << "  ptr @nari_aot_fn_table,\n"
        << "  i64 " << functions.size() << ",\n"
        << "  ptr @nari_aot_source_path,\n"
        << "  ptr @nari_aot_leaf_table,\n"
-       << "  i64 " << leaves.size() << "\n"
+       << "  i64 " << leaves.size() << ",\n"
+       << "  ptr " << (static_metadata ? "@nari_aot_metadata" : "null") << "\n"
        << "}, align 8\n\n";
     ms << "define i32 @main(i32 %argc, ptr %argv) {\n"
        << "  %rc = call i32 @nari_aot_run(ptr @nari_aot_module, i32 %argc, ptr %argv)\n"
@@ -9627,13 +10116,17 @@ void LlvmModuleEmitter::emit_module_entry(
 
     // emit builtin tables for only the builtins this program uses
     std::unordered_set<std::string> used_names;
-    used_names.insert("__format_value");
     std::unordered_set<uint16_t> used_internal_ids;
     auto add_str_idx = [&](uint16_t sidx) {
         if (sidx < chunk.strings.size()) {
             const std::string &s = chunk.strings[sidx];
             used_names.insert(s);
             if (s.rfind("<std>/", 0) == 0) {
+                if (s == "<std>/process") {
+                    // builtin_process_stdin resolves these two public builtins by name.
+                    used_names.insert("read_all");
+                    used_names.insert("read_line");
+                }
                 const auto &native = native_module_exports(nari::module_origin_for_std_name(s.substr(6)));
                 for (const auto &e : native) {
                     used_internal_ids.insert(e.builtin_id);
@@ -9641,7 +10134,14 @@ void LlvmModuleEmitter::emit_module_entry(
             }
         }
     };
-    for (const FunctionMeta &fn : chunk.functions) {
+    std::unordered_set<uint32_t> live_func_indices;
+    live_func_indices.reserve(functions.size());
+    for (const auto &fd : functions) {
+        live_func_indices.insert(fd.func_index);
+    }
+    for (uint32_t fn_idx = 0; fn_idx < chunk.functions.size(); ++fn_idx) {
+        if (!live_func_indices.count(fn_idx)) continue;
+        const FunctionMeta &fn = chunk.functions[fn_idx];
         const ByteArray &code = fn.code;
         if (code.empty()) continue;
         for (size_t pc = 0; pc < code.size();) {
@@ -9656,8 +10156,24 @@ void LlvmModuleEmitter::emit_module_entry(
                         break;
                     case OpCode::OP_LOAD_CONST:
                         if (op16 < fn.constants.size() && fn.constants[op16].type == Constant::Type::STRING) {
-                            add_str_idx(static_cast<uint16_t>(fn.constants[op16].string_idx));
+                            const uint32_t sidx = fn.constants[op16].string_idx;
+                            if (sidx < chunk.strings.size()) {
+                                const std::string &s = chunk.strings[sidx];
+                                if (s.rfind("<std>/", 0) == 0) {
+                                    if (s == "<std>/process") {
+                                        used_names.insert("read_all");
+                                        used_names.insert("read_line");
+                                    }
+                                    const auto &native = native_module_exports(nari::module_origin_for_std_name(s.substr(6)));
+                                    for (const auto &e : native) {
+                                        used_internal_ids.insert(e.builtin_id);
+                                    }
+                                }
+                            }
                         }
+                        break;
+                    case OpCode::OP_FORMAT_VALUE:
+                        if (op16 != 0xFFFF) used_names.insert("__format_value");
                         break;
                     case OpCode::OP_LOAD_GLOBAL:
                     case OpCode::OP_STORE_GLOBAL:
@@ -9665,9 +10181,6 @@ void LlvmModuleEmitter::emit_module_entry(
                     case OpCode::OP_GET_PROPERTY:
                     case OpCode::OP_SET_PROPERTY:
                     case OpCode::OP_CALL_METHOD:
-                    case OpCode::OP_OBJECT_SET:
-                    case OpCode::OP_NEW_INSTANCE:
-                    case OpCode::OP_CHECK_TYPE:
                         add_str_idx(op16);
                         break;
                     default:
@@ -9714,6 +10227,7 @@ void LlvmModuleEmitter::emit_module_entry(
 #undef COLLECT_AOT_INTERNAL
 
     auto declare_thunk = [&](const char *sym) {
+        if (direct_builtin_decls_.count(sym)) return;
         if (declared_thunks.insert(sym).second) {
             line(std::string("declare i64 @") + sym + "(ptr, ptr, i64, ptr)");
         }
@@ -9810,6 +10324,46 @@ void LlvmModuleEmitter::emit_module_entry(
     emit_cross_shard_fast_decls();
     emit_common_metadata();
     out_.append(ms.str());
+    prune_unused_declarations();
+}
+
+void LlvmModuleEmitter::prune_unused_declarations() {
+    auto is_ident_char = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' || c == '-';
+    };
+    std::unordered_map<std::string, uint32_t> uses;
+    for (size_t i = 0; i < out_.size(); ++i) {
+        if (out_[i] != '@') continue;
+        size_t j = i + 1;
+        while (j < out_.size() && is_ident_char(static_cast<unsigned char>(out_[j]))) ++j;
+        if (j > i + 1) {
+            uses[out_.substr(i, j - i)]++;
+            i = j - 1;
+        }
+    }
+    std::string kept;
+    kept.reserve(out_.size());
+    for (size_t pos = 0; pos < out_.size();) {
+        size_t nl = out_.find('\n', pos);
+        size_t end = (nl == std::string::npos) ? out_.size() : nl;
+        bool drop = false;
+        if (end - pos >= 8 && out_.compare(pos, 8, "declare ") == 0) {
+            size_t at = out_.find('@', pos);
+            if (at != std::string::npos && at < end) {
+                size_t j = at + 1;
+                while (j < end && is_ident_char(static_cast<unsigned char>(out_[j]))) ++j;
+                if (j > at + 1) {
+                    auto it = uses.find(out_.substr(at, j - at));
+                    drop = (it == uses.end() || it->second <= 1);
+                }
+            }
+        }
+        if (!drop) {
+            kept.append(out_, pos, (nl == std::string::npos ? out_.size() : nl + 1) - pos);
+        }
+        pos = (nl == std::string::npos) ? out_.size() : nl + 1;
+    }
+    out_.swap(kept);
 }
 
 void LlvmModuleEmitter::emit_cross_shard_fast_decls() {
@@ -9832,6 +10386,9 @@ void LlvmModuleEmitter::emit_common_metadata() {
     for (const std::string &g : module_globals_) {
         line(g);
     }
+    for (const std::string &sym : direct_builtin_decls_) {
+        line("declare i64 @" + sym + "(ptr, ptr, i64, ptr)");
+    }
     line("attributes #0 = { cold }");
     line("!0 = !{!\"nari_tbaa\"}");
     line("!1 = !{!\"vm_meta\", !0, i64 0}");
@@ -9850,6 +10407,7 @@ void LlvmModuleEmitter::emit_common_metadata() {
 void LlvmModuleEmitter::emit_shard_footer() {
     emit_cross_shard_fast_decls();
     emit_common_metadata();
+    prune_unused_declarations();
 }
 
 } // namespace aot

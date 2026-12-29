@@ -37,6 +37,24 @@ struct LlvmLeafMethodInfo {
     uint64_t aos_fast_max = 0;
 };
 
+// String pool indices for method/builtin names the emitter recognizes.
+struct AotMethodIndices {
+    uint32_t length_method_idx = UINT32_MAX;
+    uint32_t push_idx = UINT32_MAX;
+    uint32_t char_code_at_idx = UINT32_MAX;
+    uint32_t starts_with_idx = UINT32_MAX;
+    uint32_t substr_idx = UINT32_MAX;
+    uint32_t split_idx = UINT32_MAX;
+    uint32_t has_key_idx = UINT32_MAX;
+    uint32_t typeof_idx = UINT32_MAX;
+    uint32_t to_number_idx = UINT32_MAX;
+    // Frozen global builtin names (LoadGlobal string index -> C thunk symbol).
+    const std::unordered_map<uint32_t, const char *> *frozen_global_builtins = nullptr;
+};
+
+// Map a public global builtin name to its AOT C thunk symbol, or nullptr.
+const char *aot_global_builtin_thunk_for_name(const std::string &name);
+
 class LlvmModuleEmitter {
   public:
     explicit LlvmModuleEmitter(const std::string &source_name = "nari_aot_module", bool sharded = false);
@@ -65,15 +83,7 @@ class LlvmModuleEmitter {
         const std::unordered_set<uint32_t> &int48_param_fast_funcs,
         const nari::jit::ir::Func *fast_ir_override,
         const std::vector<nari::jit::ir::Ty> *fast_slot_types_override,
-        uint32_t length_method_idx,
-        uint32_t push_method_idx,
-        uint32_t char_code_at_idx,
-        uint32_t starts_with_idx,
-        uint32_t substr_idx,
-        uint32_t split_idx,
-        uint32_t has_key_idx,
-        uint32_t typeof_idx,
-        uint32_t to_number_idx,
+        const AotMethodIndices &methods,
         const std::string &symbol,
         uint32_t *out_required_slots = nullptr
     );
@@ -82,6 +92,9 @@ class LlvmModuleEmitter {
     void emit_module_entry(
         const nari::bytecode::Chunk &chunk,
         const std::vector<uint8_t> &chunk_bytes,
+        bool static_metadata,
+        bool has_async,
+        bool has_delegate,
         const std::string &source_path,
         const std::vector<LlvmFunctionDesc> &functions,
         const std::vector<LlvmLeafDesc> &leaves
@@ -104,12 +117,16 @@ class LlvmModuleEmitter {
     std::unordered_set<uint32_t> defined_fn_funcs_;
     std::unordered_set<uint32_t> defined_fast_funcs_;
     std::unordered_map<uint32_t, uint32_t> called_fast_funcs_;
+    std::unordered_set<std::string> direct_builtin_decls_;
 
     void emit_preamble();
     void emit_cross_shard_fast_decls();
     void emit_common_metadata();
+    void prune_unused_declarations();
     std::string tmp(const char *prefix = "t");
     void line(const std::string &s);
+    void emit_private_bytes_global(const std::string &symbol, const uint8_t *data, size_t len, int align = 1);
+    void emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate);
 };
 
 } // namespace aot
