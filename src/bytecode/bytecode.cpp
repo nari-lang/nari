@@ -6,7 +6,7 @@
 #include "int_overflow.h"
 #include "parser_api.h"
 #include "runtime.h"
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
 #include "jit/runtime/session.h"
 #endif
 #include <algorithm>
@@ -187,7 +187,7 @@ VM::VM(int argc, char **argv, bool enable_jit)
     aot_shutdown_flag = reinterpret_cast<const uint8_t *>(&Runtime::g_shutdown_requested);
     aot_gc_trigger = reinterpret_cast<const uint8_t *>(GarbageCollector::instance().trigger_collection_ptr());
 
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     if (enable_jit) {
         jit_session = jit::create_session();
     }

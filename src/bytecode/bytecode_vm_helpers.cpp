@@ -8,9 +8,11 @@
 #include "parser_api.h"
 #include "runtime.h"
 #ifndef DISABLE_JIT
-#include "jit/runtime/session.h"
 #include "jit_helpers.h"
 #include "jit_tls.h"
+#endif
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
+#include "jit/runtime/session.h"
 #endif
 #include <algorithm>
 #include <cassert>
@@ -250,7 +252,7 @@ Value VM::make_object_cached(const uint8_t *site, uint32_t size) {
 }
 
 VM::~VM() {
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     jit_session.reset();
 #endif
     // Stop I/O workers before the final sweep: in-flight ops can still
@@ -266,7 +268,9 @@ VM::~VM() {
     globals.clear();
     builtins.clear();
     frames.clear();
+#ifndef NARI_AOT_NO_INTERPRETER
     try_stack.clear();
+#endif
     global_cache.clear();
     global_cache_valid.clear();
     // The chunk (caller-owned) and Parser static fields outlive this VM,
@@ -691,7 +695,7 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
 }
 
 void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout *layout) {
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     if (!layout || method_name_idx >= class_method_ic.size()) {
         return;
     }
@@ -715,6 +719,9 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
             ic.leaf1 = &nari::bytecode::leaf_method_deopt_stub;
         }
     }
+#else
+    (void)method_name_idx;
+    (void)layout;
 #endif
 }
 
@@ -777,8 +784,8 @@ bool VM::push_builtin_result(Value result) {
     return true;
 }
 
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
 void VM::note_jit_callee(uint32_t func_idx) {
-#ifndef DISABLE_JIT
     // Once compiled, stop touching the call_counts hash map on every call, saves a map lookup
     if (jit_session.get() && !jit_session.get()->method_compiled(func_idx) && ++call_counts[func_idx] == JIT_THRESHOLD &&
         !jit_session->has_profitable_trace(func_idx)) {
@@ -786,8 +793,8 @@ void VM::note_jit_callee(uint32_t func_idx) {
         // (see jit_call_value_impl), letting the compiler resolve LoadCapture callees.
         jit_session.get()->compile_method(*chunk, func_idx, this, true);
     }
-#endif
 }
+#endif
 
 void VM::call_user_function(
     uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures, const CapturesList &cell_captures, const Value *receiver

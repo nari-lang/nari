@@ -16,7 +16,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
 #include "trace_jit.h"
 #endif
 
@@ -869,7 +869,9 @@ class VM {
 
   private:
     ValuesList globals;
+#ifndef NARI_AOT_NO_INTERPRETER
     std::vector<TryHandler> try_stack;
+#endif
 
     // Static class fields initialization helper
     void ensure_static_fields_inited(const std::string &class_name, const nari::ClassDecl *class_decl);
@@ -1016,8 +1018,10 @@ class VM {
     // return the ObjectShape for a constant-key literal site
     const ObjectShape *aot_object_shape_for_site(const uint8_t *site, uint32_t size, const uint32_t *string_indices);
 
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     // Count a call to `func_idx` made from JIT-compiled code and compile it once it crosses JIT_THRESHOLD.
     void note_jit_callee(uint32_t func_idx);
+#endif
 
   private:
     // Property inline cache
@@ -1034,34 +1038,9 @@ class VM {
     PropIC prop_ic[PROP_IC_SIZE] = {};
 
 #ifndef DISABLE_JIT
-    // Method JIT compilation tracking
-    std::unique_ptr<jit::JitSession> jit_session;
-    std::unordered_map<uint32_t, uint32_t> call_counts;
-    // Tuned on the tsc workload (1280 JITted functions, startup-dominated):
-    // interpretation is far more expensive per call than compilation, so compiling
-    // earlier than the old 200 is a net win. Measured instruction counts, 3
-    // interleaved rounds each: T=20 48.35B, T=35 47.84B, T=50 47.88B, T=75 47.90B,
-    // T=120 48.25B, T=200 48.80B, T=1000 56.6B, T=5000 79.7B, T=20000 122.6B.
-    // 35..75 is a flat optimum; 50 sits mid-plateau rather than on its edge.
-    static constexpr uint32_t JIT_THRESHOLD = 50;
     using JitMethodEntry = void (*)(VM *);
     JitMethodEntry resolve_jit_method(uint32_t func_idx, const CapturesList &cell_captures);
     bool invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_captures);
-    // Recording observes interpreter values and property/index scratch state.
-    jit::TraceRecording trace_recorder;
-    // A compiled trace writes the number of loop iterations it ran here.
-  public:
-    uint64_t trace_last_iters = 0;
-
-  private:
-    // scratch populated during OP_GET_PROPERTY / OP_SET_PROPERTY execution while a trace is recording.
-    uint32_t trace_prop_slot = 0;
-    bool trace_prop_recordable = false;
-    // scratch populated during OP_GET_INDEX / OP_SET_INDEX while a trace is recording.
-    void *trace_arr_ptr = nullptr;
-    size_t trace_arr_size_bytes = 0;
-    bool trace_arr_recordable = false;
-    void trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, uint32_t func_idx);
 #endif
 
   public:
@@ -1180,8 +1159,10 @@ class VM {
         overflow_jmp = saved_jmp;
         return jmp_val;
     }
+#ifndef NARI_AOT_NO_INTERPRETER
     bool dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread = false);
     bool dispatch_callable_value(const Value &func, std::vector<Value> &&args, const Value *receiver, const std::string *fatal_method_name);
+#endif
     void handle_call_stack_overflow();
     void pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed);
     NARI_ALWAYS_INLINE void finish_call_frame(
@@ -1217,7 +1198,7 @@ class VM {
   public:
     VM(int argc = 0, char **argv = nullptr, bool enable_jit = true);
     ~VM();
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     jit::JitSession *jit() const {
         return jit_session.get();
     }
@@ -1232,12 +1213,14 @@ class VM {
     Value call_function_value_span(const Value &func_val, const Value *args, size_t argc, const Value *receiver = nullptr);
     // synchronously run a compiled class function (field/ctor init, method, static init) to completion
     Value call_class_function_sync(uint32_t func_idx, const Value *args, size_t argc, const Value *receiver = nullptr);
+#ifndef NARI_AOT_NO_INTERPRETER
     // compile `funcs` into the running chunk and run `entry_name` (backs the eval() builtin)
     Value eval_compile_run(const FuncList &funcs, const std::string &entry_name);
     // Run one REPL line: append its top-level code and run it. False if it errored.
     bool run_repl_line(const FuncList &funcs);
     // Clear frames/stack/error flags so the next REPL line starts clean.
     void reset_execution_state();
+#endif
     // name -> index registration for chunk functions [from, size); also seeds JIT metadata
     void register_chunk_functions(size_t from);
 
@@ -1274,6 +1257,30 @@ class VM {
     AotMakeVariantFn aot_make_variant = nullptr;
     AotDelegateCallFn aot_delegate_call = nullptr;
     void register_aot_enum_constructors();
+#endif
+
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
+  private:
+    // Method JIT compilation tracking
+    std::unique_ptr<jit::JitSession> jit_session;
+    std::unordered_map<uint32_t, uint32_t> call_counts;
+    static constexpr uint32_t JIT_THRESHOLD = 50;
+    // Recording observes interpreter values and property/index scratch state.
+    jit::TraceRecording trace_recorder;
+
+  public:
+    // A compiled trace writes the number of loop iterations it ran here.
+    uint64_t trace_last_iters = 0;
+
+  private:
+    // scratch populated during OP_GET_PROPERTY / OP_SET_PROPERTY execution while a trace is recording.
+    uint32_t trace_prop_slot = 0;
+    bool trace_prop_recordable = false;
+    // scratch populated during OP_GET_INDEX / OP_SET_INDEX while a trace is recording.
+    void *trace_arr_ptr = nullptr;
+    size_t trace_arr_size_bytes = 0;
+    bool trace_arr_recordable = false;
+    void trace_record_step(OpCode op, const uint8_t *insn_base, size_t insn_pc, uint32_t func_idx);
 #endif
 };
 

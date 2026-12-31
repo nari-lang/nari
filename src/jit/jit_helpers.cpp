@@ -1370,6 +1370,7 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
         CallFrame &frame = vm->push_jit_frame(func, slot_base, closure_root);
 
         auto compiled = func->jit_entry;
+#if !defined(NARI_AOT_NO_INTERPRETER)
         if (NARI_UNLIKELY(!compiled)) {
             if (auto *jsession = vm->jit()) {
                 auto *prev_captures = vm->jit_captures_raw;
@@ -1379,6 +1380,7 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
                 compiled = jsession->method_entry(static_cast<uint32_t>(fidx));
             }
         }
+#endif
         if (compiled) {
             func->jit_entry = compiled;
         }

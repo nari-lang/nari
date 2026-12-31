@@ -9,6 +9,8 @@
 #ifndef DISABLE_JIT
 #include "jit_helpers.h"
 #include "jit_tls.h"
+#endif
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
 #include "runtime/session.h"
 #include "trace_jit.h"
 #endif
@@ -117,12 +119,14 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     // skips TempRootScope, std::vector arg staging, frames.size() division, and resolve_jit_method lookup.
     FunctionMeta *fast_func = &chunk->functions[func_idx];
     auto fast_compiled = fast_func->jit_entry;
+#if !defined(NARI_AOT_NO_INTERPRETER)
     if (NARI_UNLIKELY(fast_compiled == nullptr) && jit_session) {
         fast_compiled = jit_session->method_entry(func_idx);
         if (fast_compiled != nullptr) {
             fast_func->jit_entry = fast_compiled;
         }
     }
+#endif
     if (NARI_LIKELY(
             fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver && !gdb_nari_active &&
             ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH &&
@@ -228,6 +232,7 @@ bool VM::dispatch_throw(Value error) {
         }
         trace.push_back(std::move(entry));
     }
+#ifndef NARI_AOT_NO_INTERPRETER
     while (!try_stack.empty()) {
         TryHandler handler = try_stack.back();
         try_stack.pop_back();
@@ -275,6 +280,7 @@ bool VM::dispatch_throw(Value error) {
 
     // flush any remaining stale handlers so they cannot cause issues for a top level panic
     try_stack.clear();
+#endif
 
     last_runtime_error = error.to_string();
     fprintf(stderr, "panic: %s\n", last_runtime_error.c_str());
@@ -287,7 +293,9 @@ bool VM::dispatch_throw(Value error) {
 
 void VM::runtime_panic(Value error) {
     // Runtime panics are fatal even inside script try/catch blocks.
+#ifndef NARI_AOT_NO_INTERPRETER
     try_stack.clear();
+#endif
     dispatch_throw(std::move(error));
 }
 
@@ -384,7 +392,8 @@ void VM::register_chunk_functions(size_t from) {
 
 // Backs the eval() builtin: compile into the live chunk, register the new names so
 // calls (and later evals) resolve them, run any eval'd module top-levels, then the entry.
-#if defined(NARI_BYTECODE_ONLY) || defined(NARI_AOT_NO_INTERPRETER)
+#ifndef NARI_AOT_NO_INTERPRETER
+#if defined(NARI_BYTECODE_ONLY)
 Value VM::eval_compile_run(const FuncList &, const std::string &) {
     return Value::none();
 }
@@ -452,6 +461,7 @@ bool VM::run_repl_line(const FuncList &funcs) {
     }
     return ok;
 }
+#endif
 
 } // namespace bytecode
 } // namespace nari

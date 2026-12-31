@@ -10,8 +10,10 @@
 #include "runtime.h"
 #include "util.h"
 #ifndef DISABLE_JIT
-#include "jit/runtime/session.h"
 #include "jit_helpers.h"
+#endif
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
+#include "jit/runtime/session.h"
 #endif
 #include <algorithm>
 #include <cassert>
@@ -931,6 +933,7 @@ bool value_matches_runtime_type(const ScriptRuntime *runtime, const Value &val, 
     return runtime_type_matches(runtime, val, t);
 }
 
+#ifndef NARI_AOT_NO_INTERPRETER
 bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread) {
     const Value &func_ref = stack[args_base - 1];
     if (!func_ref.is_function()) {
@@ -1040,6 +1043,7 @@ bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, c
     VM::push(Value::none());
     return true;
 }
+#endif
 
 void VM::drain_frames() {
     while (!frames.empty()) {
@@ -2408,7 +2412,7 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 
     chunk = compiled_chunk;
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     // The trace JIT has no chunk identity in its cache key (uses (func_idx, anchor_pc))
     // cached traces also bake absolute bytecode IPs from chunk.functions[i].code.data().
     // Invalidate cached traces before a new run because compiled exits embed bytecode addresses.
@@ -2439,12 +2443,6 @@ bool VM::run(Chunk *compiled_chunk) {
         this
     };
     runtime->external_global_lookup = {+[](void *ctx, const std::string &name) -> Value { return static_cast<VM *>(ctx)->get_global(name); }, this};
-#ifndef NARI_BYTECODE_ONLY
-    runtime->external_eval_source = {
-        +[](void *ctx, const FuncList &funcs, const std::string &entry_name) -> Value { return static_cast<VM *>(ctx)->eval_compile_run(funcs, entry_name); },
-        this
-    };
-#endif
 #else
     // set up FFI callback dispatch so native callbacks can re-enter the VM
     runtime->external_call_function_value = [&](const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
@@ -2493,7 +2491,7 @@ bool VM::run(Chunk *compiled_chunk) {
         stack.push_back(Value::none());
     }
 
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     if (jit_session.get()) {
 #ifndef NARI_DISABLE_GDB_JIT
         nari_jit_initial_load_complete();

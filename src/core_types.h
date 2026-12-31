@@ -26,6 +26,10 @@
 #include "compiler_support.h"
 #include "gc.h"
 
+#ifdef NARI_AOT_NO_INTERPRETER
+#define VM AotContext
+#endif
+
 namespace chrono = std::chrono;
 
 using StringMap = std::map<std::string, std::string>;
