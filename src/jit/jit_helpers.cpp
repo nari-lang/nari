@@ -730,12 +730,12 @@ void jit_str_concat_inplace(VM *vm) {
     Value &b = vm->peek(0);
     Value &a = vm->peek(1);
     if (NARI_LIKELY(a.is_mutable_heap_string())) {
-        auto *string_obj = static_cast<StringObj *>(a.heap_ptr());
-        string_obj->invalidate_field_cache();
-        append_concat_rhs(string_obj->s, b);
-        string_obj->cached_data = string_obj->s.data();
-        string_obj->cached_len = string_obj->s.size();
-        // `a` keeps its existing StringObj, which is already rooted on the stack
+        auto *so = static_cast<StringObj *>(a.heap_ptr());
+        so->invalidate_field_cache();
+        append_concat_rhs(so->s, b);
+        so->cached_data = so->s.data();
+        so->cached_len = so->s.size();
+        // `a` keeps its rooted StringObj, so no allocation or safepoint is needed.
         vm->stack.pop_back();
         return;
     }
@@ -793,11 +793,11 @@ static inline int64_t jit_value_as_int(const Value &v) noexcept {
     return v.is_int() ? v.get_int() : safe_double_to_i64(v.as_number());
 }
 
-#define DEFINE_BIT_BINOP(name, op, rhs_expr)                                                                                                                   \
-    void name(VM *vm) {                                                                                                                                        \
-        int64_t val = jit_value_as_int(vm->peek(0));                                                                                                           \
-        vm->stack.pop_back();                                                                                                                                  \
-        vm->peek(0).set_int(jit_value_as_int(vm->peek(0)) op(rhs_expr));                                                                                       \
+#define DEFINE_BIT_BINOP(name, op, rhs_expr)                             \
+    void name(VM *vm) {                                                  \
+        int64_t val = jit_value_as_int(vm->peek(0));                     \
+        vm->stack.pop_back();                                            \
+        vm->peek(0).set_int(jit_value_as_int(vm->peek(0)) op(rhs_expr)); \
     }
 
 DEFINE_BIT_BINOP(jit_bit_and, &, val)
@@ -873,14 +873,14 @@ static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) 
         if (a_heap->type_tag == ValueTag::Bytes || b_heap->type_tag == ValueTag::Bytes) {
             return Value::values_equal(a, b);
         }
-        if (a_heap->type_tag == ValueTag::Object || b_heap->type_tag == ValueTag::Object) {
-            return Value::values_equal(a, b);
-        }
         if (NARI_LIKELY(a_heap->type_tag == ValueTag::String)) {
             if (NARI_UNLIKELY(b_heap->type_tag != ValueTag::String)) {
                 return false;
             }
             return jit_strict_strings_equal(static_cast<StringObj *>(a_heap), static_cast<StringObj *>(b_heap));
+        }
+        if (a_heap->type_tag == ValueTag::Object || b_heap->type_tag == ValueTag::Object) {
+            return Value::values_equal(a, b);
         }
         return false;
     }
@@ -935,13 +935,13 @@ static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Val
     return a_tag == b_tag && a._raw == b._raw;
 }
 
-#define DEFINE_CMP_HELPER(name, expr)                                                                                                                          \
-    void name(VM *vm) {                                                                                                                                        \
-        Value &b = vm->peek(0);                                                                                                                                \
-        Value &a = vm->peek(1);                                                                                                                                \
-        bool r = (expr);                                                                                                                                       \
-        vm->stack.pop_back();                                                                                                                                  \
-        a.set_bool(r);                                                                                                                                         \
+#define DEFINE_CMP_HELPER(name, expr) \
+    void name(VM *vm) {               \
+        Value &b = vm->peek(0);       \
+        Value &a = vm->peek(1);       \
+        bool r = (expr);              \
+        vm->stack.pop_back();         \
+        a.set_bool(r);                \
     }
 
 DEFINE_CMP_HELPER(jit_eq, jit_values_equal(a, b))
@@ -1204,7 +1204,20 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
 
     Value &func_val = vm->stack[slot_base];
     if (!func_val.is_function()) {
-        // Calling a class name string constructs an instance (matches OP_CALL).
+        // A class name string constructs an instance.
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (func_val.is_string() && vm->aot_instantiate_class) {
+            const std::string &class_name = func_val.get_string();
+            uint64_t out = 0;
+            if (vm->aot_instantiate_class(vm, class_name.data(), class_name.size(), vm->stack.data() + args_base, argc, &out)) {
+                vm->stack.resize(slot_base);
+                vm->push(Value::from_raw(out));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#else
         if (func_val.is_string()) {
             std::string class_name = func_val.get_string();
             if (Parser::get_registered_class(class_name)) {
@@ -1217,6 +1230,7 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
                 return;
             }
         }
+#endif
         jit_call_non_function(vm, argc, callee_label_idx, slot_base);
         return;
     }
@@ -1510,7 +1524,20 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
     Value func = vm->stack[args_base - 1]; // func_val sits just below the args
 
     if (!func.is_function()) {
-        // Calling a class name string constructs an instance
+        // A class name string constructs an instance.
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (func.is_string() && vm->aot_instantiate_class) {
+            const std::string &class_name = func.get_string();
+            uint64_t out = 0;
+            if (vm->aot_instantiate_class(vm, class_name.data(), class_name.size(), vm->stack.data() + args_base, argc, &out)) {
+                vm->stack.resize(args_base - 1);
+                vm->push(Value::from_raw(out));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#else
         if (func.is_string()) {
             std::string class_name = func.get_string();
             if (Parser::get_registered_class(class_name)) {
@@ -1523,9 +1550,11 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
                 return;
             }
         }
+#endif
         // Delegate call trap: d(args) -> handler.call(target, [args]).
         // After the is_function() fast path so ordinary calls are untouched
         if (func.is_delegate()) {
+#ifndef NARI_AOT_NO_INTERPRETER
             DelegateData *d = func.get_delegate();
             Value result;
             Value arr = Value::make_array(vm->stack.data() + args_base, argc);
@@ -1536,6 +1565,14 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
             vm->stack[args_base - 1] = std::move(result);
             vm->stack.storage_end = vm->stack.storage_begin + args_base;
             return;
+#else
+            if (vm->aot_delegate_call) {
+                uint64_t bits = vm->aot_delegate_call(vm, func.raw_bits(), vm->stack.data() + args_base, argc);
+                vm->stack[args_base - 1] = Value::from_raw(bits);
+                vm->stack.storage_end = vm->stack.storage_begin + args_base;
+                return;
+            }
+#endif
         }
         vm->stack.resize(args_base - 1); // pop args + func
         vm->runtime_panic(Value::make_string("attempt to call non-function value: " + func.to_string()));
@@ -1548,10 +1585,19 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
 
     // Enum variant ctor: build a variant value directly (no call overhead).
     if (fdata.variant_id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (vm->aot_make_variant) {
+            Value *argv = (argc > 0) ? &vm->stack[args_base] : nullptr;
+            uint64_t bits = vm->aot_make_variant(vm, fdata.variant_id, argv, argc);
+            vm->stack.resize(args_base - 1); // pop args + func
+            vm->push(Value::from_raw(bits));
+        }
+#else
         Value *argv = (argc > 0) ? &vm->stack[args_base] : nullptr;
         Value result = vm->runtime->make_variant_value(fdata.variant_id, argv, argc);
         vm->stack.resize(args_base - 1); // pop args + func
         vm->push(result);
+#endif
         return;
     }
 
@@ -2049,6 +2095,7 @@ void jit_call_to_number(VM *vm) {
     vm->stack.pop_back();
 }
 
+// AOT object and delegate helpers.
 __attribute__((always_inline)) int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     Value recv = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
@@ -2300,7 +2347,8 @@ void jit_method_has_key(VM *vm) {
     if (recv.is_object() && key.is_string() && !key.is_sso()) {
         auto *sk = static_cast<StringObj *>(key.heap_ptr());
         const ObjectObj *o = recv.get_obj_ptr();
-        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot) : o->has_field_by_id(jit_string_field_id(sk));
+        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot)
+                                              : o->has_field_by_id(jit_string_field_id(sk));
         vm->peek(1) = Value::make_bool(has);
         vm->stack.pop_back();
         return;
@@ -3104,60 +3152,13 @@ void jit_set_property(VM *vm, uint32_t name_idx) {
     vm->push(val);
 }
 
+
 void jit_add_op(VM *vm) { jit_add(vm); }
 void jit_sub_op(VM *vm) { jit_sub(vm); }
 void jit_mul_op(VM *vm) { jit_mul(vm); }
 void jit_div_op(VM *vm) { jit_div(vm); }
 void jit_mod_op(VM *vm) { jit_mod(vm); }
 void jit_neg_op(VM *vm) { jit_neg(vm); }
-
-// in aot the bytecode stream lives in the runtime chunk, 
-// so pass a pc offset and get the site pointer from the curr frame's FunctionMeta.
-void jit_make_object_site_aot(VM *vm, uint32_t size, uint32_t pc_offset) {
-    FunctionMeta *fn = vm->current_frame().function;
-    jit_make_object_site(vm, size, const_cast<uint8_t *>(fn->code.data() + pc_offset));
-}
-
-void jit_make_closure_aot(VM *vm, uint32_t pc_offset) {
-    FunctionMeta *fn = vm->current_frame().function;
-    jit_make_closure(vm, const_cast<uint8_t *>(fn->code.data() + pc_offset));
-}
-
-// The GC's safepoint trigger byte lives in the runtime's GC singleton. 
-// AOT code cannot bake the address, so we ask the runtime for it.
-const void *jit_aot_gc_trigger_ptr() {
-    return GarbageCollector::instance().trigger_collection_ptr();
-}
-
-const void *jit_aot_object_shape_for_site(void *vm_ptr, uint64_t pc_and_size, uint64_t s01, uint64_t s23) {
-    VM *vm = static_cast<VM *>(vm_ptr);
-    FunctionMeta *fn = vm->current_frame().function;
-    const uint8_t *site = fn->code.data() + static_cast<uint32_t>(pc_and_size & 0xFFFFFFFFu);
-    const uint32_t size = static_cast<uint32_t>(pc_and_size >> 32);
-    uint32_t sidx[4] = {
-        static_cast<uint32_t>(s01 & 0xFFFFFFFFu),
-        static_cast<uint32_t>(s01 >> 32),
-        static_cast<uint32_t>(s23 & 0xFFFFFFFFu),
-        static_cast<uint32_t>(s23 >> 32),
-    };
-    return vm->aot_object_shape_for_site(site, size, sidx);
-}
-
-const void *jit_aot_object_shape_for_site6(void *vm_ptr, uint64_t pc_and_size, uint64_t s01, uint64_t s23, uint64_t s45) {
-    VM *vm = static_cast<VM *>(vm_ptr);
-    FunctionMeta *fn = vm->current_frame().function;
-    const uint8_t *site = fn->code.data() + static_cast<uint32_t>(pc_and_size & 0xFFFFFFFFu);
-    const uint32_t size = static_cast<uint32_t>(pc_and_size >> 32);
-    uint32_t sidx[6] = {
-        static_cast<uint32_t>(s01 & 0xFFFFFFFFu),
-        static_cast<uint32_t>(s01 >> 32),
-        static_cast<uint32_t>(s23 & 0xFFFFFFFFu),
-        static_cast<uint32_t>(s23 >> 32),
-        static_cast<uint32_t>(s45 & 0xFFFFFFFFu),
-        static_cast<uint32_t>(s45 >> 32),
-    };
-    return vm->aot_object_shape_for_site(site, size, sidx);
-}
 
 } // extern "C"
 

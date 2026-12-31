@@ -102,11 +102,6 @@ void jit_mul_op(VM *);
 void jit_div_op(VM *);
 void jit_mod_op(VM *);
 void jit_neg_op(VM *);
-void jit_make_object_site_aot(VM *, uint32_t, uint32_t);
-void jit_make_closure_aot(VM *, uint32_t);
-const void *jit_aot_gc_trigger_ptr();
-const void *jit_aot_object_shape_for_site(void *, uint64_t, uint64_t, uint64_t);
-const void *jit_aot_object_shape_for_site6(void *, uint64_t, uint64_t, uint64_t, uint64_t);
 }
 
 extern "C" {} // extern "C"

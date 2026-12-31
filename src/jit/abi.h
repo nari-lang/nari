@@ -27,7 +27,6 @@ static_assert(sizeof(Value) == 8, "JIT requires eight-byte Values");
 inline const int64_t ValSize = static_cast<int64_t>(sizeof(Value));
 inline const int64_t VMRuntimeOff = NARI_JIT_ABI_OFF(bytecode::VM, runtime);
 inline const int64_t VMJitBailOff = NARI_JIT_ABI_OFF(bytecode::VM, jit_bail);
-inline const int64_t VMAotFunctionMetaOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_function_meta);
 inline const int64_t VMAotStringConstsOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_string_consts);
 inline const int64_t VMAotShutdownFlagOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_shutdown_flag);
 inline const int64_t VMAotGcTriggerOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_gc_trigger);

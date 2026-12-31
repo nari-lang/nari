@@ -158,8 +158,8 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
     return u;
 }
 
-// conservative whole-program reachability for AOT dead function elimination
-static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk &chunk, bool uses_eval) {
+// Find functions reachable from AOT entry points.
+static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk &chunk, bool uses_eval, bool include_stdlib_init = true) {
     using namespace nari::bytecode;
     const size_t nfuncs = chunk.functions.size();
     std::vector<bool> reachable(nfuncs, uses_eval);
@@ -259,7 +259,7 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
     };
 
     mark(main_idx);
-    if (stdlib_init_idx != UINT32_MAX) mark(stdlib_init_idx);
+    if (stdlib_init_idx != UINT32_MAX && include_stdlib_init) mark(stdlib_init_idx);
     if (auto sit = funcs_by_name.find("start"); sit != funcs_by_name.end()) {
         for (uint32_t fidx : sit->second) mark(fidx);
     }
@@ -523,7 +523,7 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
     return any_changed;
 }
 
-static int run_process(const std::vector<std::string> &args) {
+static pid_t spawn_process(const std::vector<std::string> &args) {
     std::vector<char *> argv;
     argv.reserve(args.size() + 1);
     for (const auto &a : args) {
@@ -532,16 +532,23 @@ static int run_process(const std::vector<std::string> &args) {
     argv.push_back(nullptr);
 
     pid_t pid = ::fork();
-    if (pid < 0) return -1;
     if (pid == 0) {
         ::execvp(argv[0], argv.data());
         _exit(127);
     }
+    return pid;
+}
+
+static int wait_process(pid_t pid) {
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0) {
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return 1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+static int run_process(const std::vector<std::string> &args) {
+    pid_t pid = spawn_process(args);
+    return pid < 0 ? -1 : wait_process(pid);
 }
 
 static std::string find_conan_lib(const char *rel_path) {
@@ -571,21 +578,10 @@ static int run_processes_parallel(const std::vector<std::vector<std::string>> &c
     int first_err = 0;
     while (next < cmds.size() || active > 0) {
         while (next < cmds.size() && active < max_jobs && first_err == 0) {
-            const auto &args = cmds[next++];
-            pid_t pid = ::fork();
+            pid_t pid = spawn_process(cmds[next++]);
             if (pid < 0) {
                 first_err = -1;
                 break;
-            }
-            if (pid == 0) {
-                std::vector<char *> argv;
-                argv.reserve(args.size() + 1);
-                for (const std::string &a : args) {
-                    argv.push_back(const_cast<char *>(a.c_str()));
-                }
-                argv.push_back(nullptr);
-                ::execvp(argv[0], argv.data());
-                _exit(127);
             }
             ++active;
         }
@@ -606,25 +602,571 @@ static int run_processes_parallel(const std::vector<std::vector<std::string>> &c
     return first_err;
 }
 
+// Prune unused prelude setup from straight-line __stdlib_init__ code.
+static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::Chunk &dst, const std::vector<bool> &prelim_reachable) {
+    using namespace nari::bytecode;
+    uint32_t init_idx = UINT32_MAX;
+    for (uint32_t i = 0; i < src.functions.size(); ++i) {
+        if (src.functions[i].name == "__stdlib_init__") {
+            init_idx = i;
+            break;
+        }
+    }
+    if (init_idx == UINT32_MAX || init_idx >= prelim_reachable.size()) {
+        return false;
+    }
+
+    // Globals referenced by live code outside __stdlib_init__.
+    std::unordered_set<std::string> needed_globals;
+    std::unordered_set<std::string> used_strings;
+    auto add_sid = [&](uint16_t sidx) {
+        if (sidx < src.strings.size()) used_strings.insert(src.strings[sidx]);
+    };
+    for (uint32_t fi = 0; fi < src.functions.size(); ++fi) {
+        if (fi == init_idx) continue;
+        if (fi >= prelim_reachable.size() || !prelim_reachable[fi]) continue;
+        const FunctionMeta &fn = src.functions[fi];
+        for (const Constant &c : fn.constants) {
+            if (c.type == Constant::Type::STRING) add_sid(static_cast<uint16_t>(c.string_idx));
+        }
+        const ByteArray &code = fn.code;
+        for (size_t pc = 0; pc < code.size();) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t sz = decoded_instruction_size(code, pc);
+            if (sz == 0) break;
+            if (pc + 3 <= code.size()) {
+                const uint16_t op16 = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
+                switch (op) {
+                    case OpCode::OP_LOAD_GLOBAL:
+                    case OpCode::OP_STORE_GLOBAL:
+                    case OpCode::OP_STR_APPEND_GLOBAL:
+                        add_sid(op16);
+                        if (op16 < src.strings.size()) needed_globals.insert(src.strings[op16]);
+                        break;
+                    case OpCode::OP_GET_PROPERTY:
+                    case OpCode::OP_SET_PROPERTY:
+                    case OpCode::OP_CALL_METHOD:
+                    case OpCode::OP_NEW_INSTANCE:
+                    case OpCode::OP_CHECK_TYPE:
+                    case OpCode::OP_OBJECT_SET:
+                        add_sid(op16);
+                        break;
+                    case OpCode::OP_MAKE_REGEX:
+                        add_sid(op16);
+                        if (pc + 5 <= code.size()) {
+                            add_sid(static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 3]) << 8) | code[pc + 4]));
+                        }
+                        break;
+                    case OpCode::OP_CALL:
+                        if (pc + 4 <= code.size()) {
+                            add_sid(static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 2]) << 8) | code[pc + 3]));
+                        }
+                        break;
+                    case OpCode::OP_FORMAT_VALUE:
+                        if (op16 != 0xFFFF) add_sid(op16);
+                        break;
+                    case OpCode::OP_LOAD_CONST:
+                        if (op16 < fn.constants.size() && fn.constants[op16].type == Constant::Type::STRING) {
+                            add_sid(static_cast<uint16_t>(fn.constants[op16].string_idx));
+                        }
+                        break;
+                    case OpCode::OP_MAKE_CLOSURE: {
+                        // capture names use string operands too
+                        if (pc + 5 <= code.size()) {
+                            const uint16_t cap_count = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 3]) << 8) | code[pc + 4]);
+                            for (uint16_t ci = 0; ci < cap_count && pc + 5 + ci * 3 + 3 <= code.size(); ++ci) {
+                                const size_t cpos = pc + 5 + ci * 3;
+                                if (code[cpos] == 2) {
+                                    add_sid(static_cast<uint16_t>((static_cast<uint16_t>(code[cpos + 1]) << 8) | code[cpos + 2]));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+            pc += sz;
+        }
+    }
+
+    std::unordered_set<const EnumDecl *> needed_enums;
+    for (const auto &entry : Parser::get_all_registered_enums()) {
+        const EnumDecl *decl = entry.second;
+        if (!decl) continue;
+        for (const auto &variant : decl->variants) {
+            if (used_strings.count(variant.name) || used_strings.count(decl->name + "::" + variant.name)) {
+                needed_enums.insert(decl);
+                break;
+            }
+        }
+    }
+
+    const FunctionMeta &init_fn = src.functions[init_idx];
+    const ByteArray &code = init_fn.code;
+    // Bail out on control flow.
+    for (size_t pc = 0; pc < code.size();) {
+        const OpCode op = static_cast<OpCode>(code[pc]);
+        switch (op) {
+            case OpCode::OP_JUMP:
+            case OpCode::OP_JUMP_IF_FALSE:
+            case OpCode::OP_JUMP_IF_TRUE:
+            case OpCode::OP_JUMP_IF_NONE:
+            case OpCode::OP_SETUP_TRY:
+            case OpCode::OP_POP_TRY:
+            case OpCode::OP_BEGIN_CATCH:
+            case OpCode::OP_BEGIN_FINALLY:
+            case OpCode::OP_SELF_TAIL_CALL:
+                return false;
+            default:
+                break;
+        }
+        const size_t sz = decoded_instruction_size(code, pc);
+        if (sz == 0) return false;
+        pc += sz;
+    }
+    (void)init_idx;
+    bool has_load_var = false;
+    for (size_t pc = 0; pc < code.size();) {
+        const OpCode op = static_cast<OpCode>(code[pc]);
+        const size_t sz = decoded_instruction_size(code, pc);
+        if (sz == 0) return false;
+        if (op == OpCode::OP_LOAD_VAR) has_load_var = true;
+        pc += sz;
+    }
+
+    struct Stmt {
+        size_t begin = 0;
+        size_t end = 0;
+    };
+    std::vector<Stmt> stmts;
+    size_t stmt_begin = 0;
+    for (size_t pc = 0; pc < code.size();) {
+        const OpCode op = static_cast<OpCode>(code[pc]);
+        const size_t sz = decoded_instruction_size(code, pc);
+        if (sz == 0) return false;
+        if (op == OpCode::OP_POP) {
+            stmts.push_back({ stmt_begin, pc + sz });
+            stmt_begin = pc + sz;
+        }
+        pc += sz;
+    }
+    if (stmt_begin < code.size()) stmts.push_back({ stmt_begin, code.size() });
+
+    auto read_u16 = [&](size_t p) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(code[p]) << 8) | code[p + 1]);
+    };
+
+    ByteArray kept;
+    for (const Stmt &st : stmts) {
+        bool has_store_global = false;
+        bool keep = false;
+        bool drops_local_cache = false;
+        std::string enum_arg;
+        bool saw_builtin_reg = false;
+        bool saw_first_const = false;
+        for (size_t pc = st.begin; pc < st.end;) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t sz = decoded_instruction_size(code, pc);
+            if (pc + 3 <= code.size()) {
+                const uint16_t op16 = read_u16(pc + 1);
+                switch (op) {
+                    case OpCode::OP_STORE_GLOBAL:
+                    case OpCode::OP_STR_APPEND_GLOBAL:
+                        has_store_global = true;
+                        if (op16 >= src.strings.size() || needed_globals.count(src.strings[op16])) {
+                            keep = true;
+                        }
+                        break;
+                    case OpCode::OP_LOAD_BUILTIN: {
+                        const char *bname = ScriptRuntime::internal_builtin_name(op16);
+                        if (bname && std::string(bname) == "__register_variant_methods") {
+                            saw_builtin_reg = true;
+                        }
+                        break;
+                    }
+                    case OpCode::OP_LOAD_CONST:
+                        if (!saw_first_const && op16 < init_fn.constants.size() &&
+                            init_fn.constants[op16].type == Constant::Type::STRING &&
+                            init_fn.constants[op16].string_idx < src.strings.size()) {
+                            enum_arg = src.strings[init_fn.constants[op16].string_idx];
+                            saw_first_const = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+            if (op == OpCode::OP_STORE_VAR) drops_local_cache = true;
+            pc += sz;
+        }
+        if (saw_builtin_reg) {
+            const bool synthesized_native =
+                enum_arg == "Result" || enum_arg == "Option" || enum_arg == "Error";
+            bool enum_needed = false;
+            if (!synthesized_native) {
+                for (const auto &entry : Parser::get_all_registered_enums()) {
+                    if (entry.second && entry.second->name == enum_arg && needed_enums.count(entry.second)) {
+                        enum_needed = true;
+                        break;
+                    }
+                }
+            }
+            keep = synthesized_native ? false : enum_needed;
+        } else if (has_store_global) {
+            // Keep only if a written global is referenced.
+        } else if (drops_local_cache && !has_load_var) {
+            keep = false; // unused local cache store
+        } else {
+            keep = true; // return or unknown side effect
+        }
+        if (keep) {
+            kept.insert(kept.end(), code.begin() + static_cast<std::ptrdiff_t>(st.begin), code.begin() + static_cast<std::ptrdiff_t>(st.end));
+        }
+    }
+    if (kept.empty() || (kept.size() == code.size() && std::memcmp(kept.data(), code.data(), code.size()) == 0)) {
+        return false;
+    }
+    dst = src;
+    dst.functions[init_idx].code = std::move(kept);
+    return true;
+}
+
+// Build a dense AOT chunk with only reachable functions and referenced data.
+// Remaps function, string, and constant indices to match emitted native code.
+static bool compact_chunk_for_aot(
+    const nari::bytecode::Chunk &src,
+    const std::vector<bool> &reachable,
+    nari::bytecode::Chunk &out,
+    size_t &pruned_count,
+    std::string &error
+) {
+    using namespace nari::bytecode;
+    pruned_count = 0;
+    const size_t nfuncs = src.functions.size();
+    std::vector<uint32_t> func_remap(nfuncs, UINT32_MAX);
+    for (size_t i = 0; i < nfuncs; ++i) {
+        // Enum variant constructors are synthesized by the runtime.
+        const bool is_enum_ctor = !src.functions[i].variant_name.empty();
+        if (!is_enum_ctor && i < reachable.size() && reachable[i]) {
+            func_remap[i] = static_cast<uint32_t>(out.functions.size());
+            out.functions.push_back(src.functions[i]);
+        } else {
+            if (!is_enum_ctor) ++pruned_count;
+        }
+    }
+    if (out.functions.empty()) {
+        error = "all functions were pruned";
+        return false;
+    }
+    if (src.main_func_idx >= nfuncs || func_remap[src.main_func_idx] == UINT32_MAX) {
+        error = "main function was pruned";
+        return false;
+    }
+    out.main_func_idx = func_remap[src.main_func_idx];
+
+    auto used_constants = [](const FunctionMeta &fn) {
+        std::vector<uint8_t> used(fn.constants.size(), 0);
+        const ByteArray &code = fn.code;
+        for (size_t pc = 0; pc < code.size();) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t sz = decoded_instruction_size(code, pc);
+            if (sz == 0) break;
+            if (op == OpCode::OP_LOAD_CONST && pc + 3 <= code.size()) {
+                const uint16_t cidx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
+                if (cidx < used.size()) used[cidx] = 1;
+            }
+            pc += sz;
+        }
+        return used;
+    };
+
+    // Mark strings referenced by live code and constants.
+    std::vector<uint8_t> str_used(src.strings.size(), 0);
+    auto mark_str = [&](uint32_t idx) {
+        if (idx < str_used.size()) str_used[idx] = 1;
+    };
+    for (size_t fi = 0; fi < nfuncs; ++fi) {
+        if (func_remap[fi] == UINT32_MAX) continue;
+        const FunctionMeta &fn = src.functions[fi];
+        if (!fn.variant_name.empty()) continue; // enum constructor metadata only
+        const std::vector<uint8_t> used_c = used_constants(fn);
+        for (size_t ci = 0; ci < used_c.size(); ++ci) {
+            if (used_c[ci] && fn.constants[ci].type == Constant::Type::STRING) {
+                mark_str(fn.constants[ci].string_idx);
+            }
+        }
+        const ByteArray &code = fn.code;
+        for (size_t pc = 0; pc < code.size();) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t sz = decoded_instruction_size(code, pc);
+            if (sz == 0) break;
+            auto rd16 = [&](size_t off) -> uint16_t {
+                return static_cast<uint16_t>((static_cast<uint16_t>(code[pc + off]) << 8) | code[pc + off + 1]);
+            };
+            switch (op) {
+                case OpCode::OP_FORMAT_VALUE: {
+                    uint16_t idx = rd16(1);
+                    if (idx != 0xFFFF) mark_str(idx);
+                    break;
+                }
+                case OpCode::OP_CALL:
+                    if (pc + 4 <= code.size()) mark_str(rd16(2));
+                    break;
+                case OpCode::OP_CALL_SPREAD:
+                case OpCode::OP_LOAD_GLOBAL:
+                case OpCode::OP_STORE_GLOBAL:
+                case OpCode::OP_MODULE_ENTRY:
+                case OpCode::OP_GET_PROPERTY:
+                case OpCode::OP_SET_PROPERTY:
+                case OpCode::OP_OBJECT_SET:
+                case OpCode::OP_STR_APPEND_GLOBAL:
+                    if (pc + 3 <= code.size()) mark_str(rd16(1));
+                    break;
+                case OpCode::OP_MAKE_CLOSURE: {
+                    if (pc + 5 > code.size()) break;
+                    const uint16_t cap_count = rd16(3);
+                    const size_t cap_base = pc + 5;
+                    for (uint16_t ci = 0; ci < cap_count && cap_base + ci * 3 + 3 <= code.size(); ++ci) {
+                        const size_t cpos = cap_base + ci * 3;
+                        if (code[cpos] == 2) {
+                            mark_str(static_cast<uint16_t>((code[cpos + 1] << 8) | code[cpos + 2]));
+                        }
+                    }
+                    break;
+                }
+                case OpCode::OP_NEW_INSTANCE:
+                case OpCode::OP_CHECK_TYPE:
+                case OpCode::OP_CALL_METHOD:
+                    if (pc + 3 <= code.size()) mark_str(rd16(1));
+                    break;
+                case OpCode::OP_MAKE_REGEX:
+                    if (pc + 3 <= code.size()) mark_str(rd16(1));
+                    if (pc + 5 <= code.size()) mark_str(rd16(3));
+                    break;
+                default:
+                    break;
+            }
+            pc += sz;
+        }
+    }
+
+    std::vector<uint32_t> str_remap(src.strings.size(), UINT32_MAX);
+    out.strings.reserve(src.strings.size());
+    for (size_t i = 0; i < src.strings.size(); ++i) {
+        if (str_used[i]) {
+            str_remap[i] = static_cast<uint32_t>(out.strings.size());
+            out.strings.push_back(src.strings[i]);
+        }
+    }
+
+    auto remap_string_idx = [&](uint32_t old, uint32_t &out_idx) -> bool {
+        if (old >= str_remap.size() || str_remap[old] == UINT32_MAX) {
+            error = "compact: string index was not retained";
+            return false;
+        }
+        out_idx = str_remap[old];
+        return true;
+    };
+
+    for (size_t i = 0; i < out.functions.size(); ++i) {
+        FunctionMeta &fn = out.functions[i];
+        fn.self_idx = static_cast<uint32_t>(i);
+        if (!fn.variant_name.empty()) {
+            // Runtime only needs enum constructor metadata.
+            fn.code.clear();
+            fn.constants.clear();
+            fn.var_names.clear();
+            continue;
+        }
+        const std::vector<uint8_t> used_c = used_constants(fn);
+        std::vector<uint32_t> const_remap(fn.constants.size(), UINT32_MAX);
+        std::vector<Constant> new_consts;
+        new_consts.reserve(fn.constants.size());
+        for (size_t ci = 0; ci < fn.constants.size(); ++ci) {
+            if (!used_c[ci]) continue;
+            Constant c = fn.constants[ci];
+            if (c.type == Constant::Type::STRING) {
+                uint32_t nidx = 0;
+                if (!remap_string_idx(c.string_idx, nidx)) return false;
+                c.string_idx = nidx;
+            } else if (c.type == Constant::Type::FUNCTION) {
+                if (c.func_idx >= func_remap.size() || func_remap[c.func_idx] == UINT32_MAX) {
+                    error = "compact: constant function index is unreachable";
+                    return false;
+                }
+                c.func_idx = func_remap[c.func_idx];
+            }
+            const_remap[ci] = static_cast<uint32_t>(new_consts.size());
+            new_consts.push_back(c);
+        }
+        fn.constants = std::move(new_consts);
+
+        ByteArray &code = fn.code;
+        auto patch16 = [&](size_t p, uint16_t v) {
+            code[p] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            code[p + 1] = static_cast<uint8_t>(v & 0xFF);
+        };
+        auto remap_string_at = [&](size_t p) -> bool {
+            uint16_t old = static_cast<uint16_t>((static_cast<uint16_t>(code[p]) << 8) | code[p + 1]);
+            uint32_t nidx = 0;
+            if (!remap_string_idx(old, nidx)) return false;
+            patch16(p, static_cast<uint16_t>(nidx));
+            return true;
+        };
+        for (size_t pc = 0; pc < code.size();) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t sz = decoded_instruction_size(code, pc);
+            if (sz == 0) {
+                error = "compact: malformed bytecode instruction";
+                return false;
+            }
+            switch (op) {
+                case OpCode::OP_LOAD_CONST: {
+                    uint16_t old = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
+                    if (old >= const_remap.size() || const_remap[old] == UINT32_MAX) {
+                        error = "compact: constant index was not retained";
+                        return false;
+                    }
+                    patch16(pc + 1, static_cast<uint16_t>(const_remap[old]));
+                    break;
+                }
+                case OpCode::OP_FORMAT_VALUE: {
+                    uint16_t idx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
+                    if (idx != 0xFFFF && !remap_string_at(pc + 1)) return false;
+                    break;
+                }
+                case OpCode::OP_CALL:
+                    if (!remap_string_at(pc + 2)) return false;
+                    break;
+                case OpCode::OP_CALL_SPREAD:
+                case OpCode::OP_LOAD_GLOBAL:
+                case OpCode::OP_STORE_GLOBAL:
+                case OpCode::OP_MODULE_ENTRY:
+                case OpCode::OP_GET_PROPERTY:
+                case OpCode::OP_SET_PROPERTY:
+                case OpCode::OP_OBJECT_SET:
+                case OpCode::OP_STR_APPEND_GLOBAL:
+                    if (!remap_string_at(pc + 1)) return false;
+                    break;
+                case OpCode::OP_MAKE_CLOSURE: {
+                    uint16_t old_fidx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
+                    if (old_fidx >= func_remap.size() || func_remap[old_fidx] == UINT32_MAX) {
+                        error = "compact: closure function index is unreachable";
+                        return false;
+                    }
+                    patch16(pc + 1, static_cast<uint16_t>(func_remap[old_fidx]));
+                    const uint16_t cap_count = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 3]) << 8) | code[pc + 4]);
+                    const size_t cap_base = pc + 5;
+                    for (uint16_t ci = 0; ci < cap_count; ++ci) {
+                        const size_t cpos = cap_base + ci * 3;
+                        if (code[cpos] == 2 && !remap_string_at(cpos + 1)) return false;
+                    }
+                    break;
+                }
+                case OpCode::OP_NEW_INSTANCE:
+                case OpCode::OP_CHECK_TYPE:
+                case OpCode::OP_CALL_METHOD:
+                    if (!remap_string_at(pc + 1)) return false;
+                    break;
+                case OpCode::OP_MAKE_REGEX:
+                    if (!remap_string_at(pc + 1)) return false;
+                    if (!remap_string_at(pc + 3)) return false;
+                    break;
+                default:
+                    break;
+            }
+            pc += sz;
+        }
+    }
+
+    out.types = src.types;
+
+    // Keep metadata for live classes and their ancestor chain.
+    std::unordered_set<const ClassDecl *> included_classes;
+    auto include_class = [&](const ClassDecl *cd) {
+        while (cd) {
+            if (!included_classes.insert(cd).second) break;
+            if (cd->parent_name.empty()) break;
+            cd = Parser::get_registered_class(cd->parent_name);
+        }
+    };
+    for (const auto &entry : src.class_init_idx) {
+        const ClassDecl *cd = entry.first;
+        if (!cd) continue;
+        bool used = entry.second < reachable.size() && reachable[entry.second];
+        if (!used) {
+            auto sit = src.class_static_init_idx.find(cd);
+            if (sit != src.class_static_init_idx.end() && sit->second < reachable.size() && reachable[sit->second]) used = true;
+        }
+        if (!used) {
+            for (const auto &method : cd->methods) {
+                auto mit = src.method_func_idx.find(&method);
+                if (mit != src.method_func_idx.end() && mit->second < reachable.size() && reachable[mit->second]) {
+                    used = true;
+                    break;
+                }
+            }
+        }
+        if (used) include_class(cd);
+    }
+    for (const ClassDecl *cd : included_classes) {
+        auto iit = src.class_init_idx.find(cd);
+        if (iit != src.class_init_idx.end() && iit->second < func_remap.size() && func_remap[iit->second] != UINT32_MAX) {
+            out.class_init_idx[cd] = func_remap[iit->second];
+        }
+        auto sit = src.class_static_init_idx.find(cd);
+        if (sit != src.class_static_init_idx.end() && sit->second < func_remap.size() && func_remap[sit->second] != UINT32_MAX) {
+            out.class_static_init_idx[cd] = func_remap[sit->second];
+        }
+        for (const auto &method : cd->methods) {
+            auto mit = src.method_func_idx.find(&method);
+            if (mit != src.method_func_idx.end() && mit->second < func_remap.size() && func_remap[mit->second] != UINT32_MAX) {
+                out.method_func_idx[&method] = func_remap[mit->second];
+            }
+        }
+    }
+    return true;
+}
+
 bool compile_chunk_to_elf(
-    const nari::bytecode::Chunk &chunk,
+    const nari::bytecode::Chunk &orig_chunk,
     const AotCompileOptions &options,
     AotCompileStats &stats,
     std::string &error
 ) {
     using namespace nari::jit;
     stats = AotCompileStats{};
-    stats.total_functions = chunk.functions.size();
+    stats.total_functions = orig_chunk.functions.size();
 
     if (options.output_path.empty()) {
         error = "no output path specified";
         return false;
     }
 
-    nari::bytecode::Chunk out_chunk = chunk;
+    const SubsystemUsage orig_usage = analyze_subsystems(orig_chunk);
+    nari::bytecode::Chunk pruned_source;
+    const nari::bytecode::Chunk *source_chunk = &orig_chunk;
+    if (!orig_usage.uses_eval) {
+        const std::vector<bool> prelim = compute_reachable_functions(orig_chunk, false, false);
+        if (prune_stdlib_init(orig_chunk, pruned_source, prelim)) {
+            source_chunk = &pruned_source;
+        }
+    }
+    const SubsystemUsage source_usage = analyze_subsystems(*source_chunk);
+    const std::vector<bool> reachable = compute_reachable_functions(*source_chunk, source_usage.uses_eval);
+
+    nari::bytecode::Chunk compact_chunk;
+    size_t pruned_count = 0;
+    if (!compact_chunk_for_aot(*source_chunk, reachable, compact_chunk, pruned_count, error)) {
+        return false;
+    }
+    stats.pruned_functions = pruned_count;
+    const nari::bytecode::Chunk &chunk = compact_chunk;
     const SubsystemUsage usage = analyze_subsystems(chunk);
 
-    const std::vector<bool> reachable = compute_reachable_functions(chunk, usage.uses_eval);
+    nari::bytecode::Chunk out_chunk = chunk;
 
     // whole-program IR analysis
     const ir::GlobalTypeMap global_const_types = ir::analyze_const_globals(chunk);
@@ -686,7 +1228,6 @@ bool compile_chunk_to_elf(
             if (method.visibility != nari::Visibility::Public || method.is_static) continue;
             auto fit = chunk.method_func_idx.find(&method);
             if (fit == chunk.method_func_idx.end() || fit->second >= chunk.functions.size()) continue;
-            if (!reachable[fit->second]) continue;
             auto nit = str_name_idx.find(method.name);
             if (nit == str_name_idx.end()) continue;
             std::string leaf_sym = "nari_aot_leaf_" + std::to_string(fit->second);
@@ -908,11 +1449,10 @@ bool compile_chunk_to_elf(
     };
 
     for (uint32_t idx = 0; idx < chunk.functions.size(); ++idx) {
-        if (!reachable[idx]) {
-            stats.pruned_functions++;
-            continue;
-        }
         const auto &fm = chunk.functions[idx];
+        if (!fm.variant_name.empty()) {
+            continue; // synthesized by the runtime
+        }
         if (options.verbose) {
             fprintf(stderr, "[aot-llvm] compiling #%u %s ...\n", idx, fm.name.c_str());
         }
@@ -1202,17 +1742,20 @@ bool compile_chunk_to_elf(
         return false;
     }
 
-    std::vector<uint8_t> chunk_bytes = nari::bytecode::BytecodeSerializer::serialize(out_chunk);
+    // Pure-native builds use static metadata. Hybrid builds keep a chunk.
+    const bool emit_static_metadata = !needs_interpreter;
+    std::vector<uint8_t> chunk_bytes;
+    if (!emit_static_metadata) {
+        chunk_bytes = nari::bytecode::BytecodeSerializer::serialize(out_chunk, true);
+    }
     std::vector<LlvmLeafDesc> leaves;
     if (is_sharded) {
         for (size_t k = 0; k < num_code_shards; ++k) {
             shards[k]->emit_shard_footer();
         }
-        shards[num_code_shards]->emit_module_entry(
-            out_chunk, chunk_bytes, false, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves
-        );
+        shards[num_code_shards]->emit_module_entry(out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
     } else {
-        shards[0]->emit_module_entry(out_chunk, chunk_bytes, false, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
+        shards[0]->emit_module_entry(out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
     }
 
     // resolve the persistent cache directory
@@ -1446,8 +1989,7 @@ bool compile_chunk_to_elf(
     }
 
     if (!needs_interpreter) {
-        // The minimal runtime replaces the few libc++ out-of-line symbols it
-        // uses, so pure-native AOT binaries do not link libc++
+        // The minimal runtime replaces its libc++ symbols, so skip libc++ here.
 #ifdef __linux__
         cmd.push_back("-nostdlib++");
         cmd.push_back("-Wl,--as-needed");

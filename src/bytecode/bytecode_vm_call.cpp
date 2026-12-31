@@ -82,7 +82,14 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     const auto &fn = func_val.get_function();
 
     if (fn.variant_id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (aot_make_variant) {
+            return Value::from_raw(aot_make_variant(this, fn.variant_id, args, argc));
+        }
+        return Value::none();
+#else
         return runtime->make_variant_value(fn.variant_id, args, argc);
+#endif
     }
     if (fn.variant_method_fn) {
         return fn.variant_method_fn(this, fn.variant_method_id, receiver ? *receiver : Value::none(), args, argc);
@@ -284,17 +291,56 @@ void VM::runtime_panic(Value error) {
     dispatch_throw(std::move(error));
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+void VM::register_aot_enum_constructors() {
+    runtime->build_variant_descriptors();
+    for (const auto &[enum_name, decl] : Parser::get_all_registered_enums()) {
+        if (!decl) {
+            continue;
+        }
+        for (const auto &variant : decl->variants) {
+            uint8_t kind = 0;
+            std::vector<std::string> fields;
+            if (variant.is_struct()) {
+                kind = 3;
+                for (const auto &tf : variant.named_fields) {
+                    fields.push_back(tf.name);
+                }
+            } else if (variant.is_tuple()) {
+                kind = variant.tuple_fields.size() == 1 ? 1 : 2;
+            }
+            uint16_t desc_id = runtime->find_or_create_variant_descriptor(enum_name, variant.name, kind, fields);
+            Value ctor = Value::make_function(variant.name);
+            ctor.get_function().variant_id = desc_id;
+            globals[enum_name + "::" + variant.name] = ctor;
+            globals[variant.name] = ctor;
+        }
+    }
+}
+#endif
+
 void VM::register_chunk_functions(size_t from) {
     if (from == 0) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (aot_register_enums) {
+            aot_register_enums(this);
+        }
+#else
         runtime->build_variant_descriptors();
+#endif
     }
     for (size_t i = from; i < chunk->functions.size(); i++) {
         FunctionMeta &fmeta = chunk->functions[i];
         fmeta.self_idx = static_cast<uint32_t>(i);
-        auto cls = jit_classify_inline(fmeta);
-        fmeta.jit_inline_kind = cls.kind;
-        fmeta.jit_inline_imm = cls.imm;
+#ifndef NARI_AOT_NO_INTERPRETER
+        if (!fmeta.code.empty()) {
+            auto cls = jit_classify_inline(fmeta);
+            fmeta.jit_inline_kind = cls.kind;
+            fmeta.jit_inline_imm = cls.imm;
+        }
+#endif
         const std::string &name = fmeta.name;
+#ifndef NARI_AOT_NO_INTERPRETER
         if (name != "<main>" && !name.empty() && !fmeta.variant_name.empty()) {
             // Enum ctor: register a native variant constructor instead of
             // the generated AST function (which stays in the chunk, unused).
@@ -313,6 +359,7 @@ void VM::register_chunk_functions(size_t from) {
             }
             continue;
         }
+#endif
         if (name != "<main>" && !name.empty()) {
             func_indices[name] = i;
             // also register as global so OP_LOAD_GLOBAL can find them

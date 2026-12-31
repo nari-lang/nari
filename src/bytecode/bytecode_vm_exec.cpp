@@ -2453,6 +2453,7 @@ bool VM::run(Chunk *compiled_chunk) {
     };
 #endif
 #else
+    // set up FFI callback dispatch so native callbacks can re-enter the VM
     runtime->external_call_function_value = [&](const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
         return call_function_value_sync(func_val, args, receiver);
     };
@@ -2576,7 +2577,13 @@ bool VM::run(Chunk *compiled_chunk) {
         }
     }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_run_event_loop) {
+        aot_run_event_loop(this);
+    }
+#else
     run_event_loop();
+#endif
 
     return !has_error;
 }

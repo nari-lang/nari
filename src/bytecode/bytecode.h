@@ -279,6 +279,21 @@ struct FunctionMeta {
     // pointer arithmetic off functions.data(), which a deque cannot provide.
     uint32_t self_idx = 0;
     std::string name;
+#ifdef NARI_AOT_NO_INTERPRETER
+    // Metadata used by the pure-native runtime and GC.
+    ByteArray code;
+    std::vector<Constant> constants;
+    std::vector<std::string> var_names;
+    uint8_t param_count = 0;
+    uint16_t capture_count = 0;
+    int8_t rest_param_index = -1;
+    JitInlineKind jit_inline_kind = JitInlineKind::None;
+    int64_t jit_inline_imm = 0;
+    mutable void (*jit_entry)(VM *) = nullptr;
+    mutable LeafMethodFn leaf_method = nullptr;
+    mutable AotFastFn aot_fast_entry = nullptr;
+    mutable bool param1_no_escape = false;
+#else
     std::string trace_name;   // shown in traces when set (lambdas from vars)
     std::string enum_name;    // owning enum for enum ctor functions, else empty
     std::string variant_name; // variant name for enum ctor functions, else empty
@@ -308,9 +323,15 @@ struct FunctionMeta {
     // Module ranges inside merged <main>, built lazily by source_file_for_pc.
     mutable bool module_ranges_built_ = false;
     mutable std::vector<std::pair<size_t, std::string>> module_ranges_;
+#endif
 
     // File containing pc_offset, via OP_MODULE_ENTRY markers
     std::string source_file_for_pc(const std::vector<std::string> &strings, size_t pc_offset) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        (void)strings;
+        (void)pc_offset;
+        return {};
+#else
         if (!module_ranges_built_) {
             module_ranges_built_ = true;
             for (size_t pc = 0; pc + 2 < code.size();) {
@@ -338,13 +359,16 @@ struct FunctionMeta {
             file = range_file;
         }
         return file;
+#endif
     }
 
     // strip the "__module_export_N__" alias prefix from display names
     std::string display_name() const {
+#ifndef NARI_AOT_NO_INTERPRETER
         if (!trace_name.empty()) {
             return trace_name;
         }
+#endif
         if (starts_with(name, top_level_pfx)) {
             return "<top level>";
         }
@@ -357,6 +381,10 @@ struct FunctionMeta {
     // Return the source line number for a given bytecode offset.
     // Returns the line of the last entry whose pc_offset <= the given offset.
     int resolve_line(size_t pc_offset) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        (void)pc_offset;
+        return 0;
+#else
         if (line_map.empty()) {
             return 0;
         }
@@ -368,6 +396,7 @@ struct FunctionMeta {
             line = e.line;
         }
         return line;
+#endif
     }
 };
 
@@ -534,23 +563,76 @@ struct TypeInfo {
 
 typedef std::vector<Parser::ModuleExportBinding> ModExportBindingList;
 
+#ifdef NARI_AOT_NO_INTERPRETER
+// Small pointer-keyed map for pure-native AOT metadata.
+template <typename K, typename V>
+class AotFlatPtrMap {
+  public:
+    using value_type = std::pair<K, V>;
+    using iterator = typename std::vector<value_type>::iterator;
+    using const_iterator = typename std::vector<value_type>::const_iterator;
+    iterator begin() { return items_.begin(); }
+    iterator end() { return items_.end(); }
+    const_iterator begin() const { return items_.begin(); }
+    const_iterator end() const { return items_.end(); }
+    bool empty() const { return items_.empty(); }
+    size_t size() const { return items_.size(); }
+    void clear() { items_.clear(); }
+    void reserve(size_t n) { items_.reserve(n); }
+    void emplace(const K &key, const V &val) { items_.emplace_back(key, val); }
+    iterator find(const K &key) {
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (it->first == key) return it;
+        }
+        return items_.end();
+    }
+    const_iterator find(const K &key) const {
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (it->first == key) return it;
+        }
+        return items_.end();
+    }
+    V &operator[](const K &key) {
+        auto it = find(key);
+        if (it != items_.end()) return it->second;
+        items_.emplace_back(key, V{});
+        return items_.back().second;
+    }
+
+  private:
+    std::vector<value_type> items_;
+};
+#endif
+
 // bytecode chunk (compilation unit, script, or module)
 struct Chunk {
     // deque because eval() appends functions to a chunk that is already running,
     // and live CallFrames hold FunctionMeta* into this container
+#ifdef NARI_AOT_NO_INTERPRETER
+    std::vector<FunctionMeta> functions; // fixed size in pure-native AOT
+#else
     std::deque<FunctionMeta> functions; // all functions in this chunk
+#endif
     std::vector<std::string> strings;
     std::vector<TypeInfo> types; // FFI type decls
-    // Module export LUT
+    // Module export LUT for parser-compiled chunks.
+#ifndef NARI_AOT_NO_INTERPRETER
     ModExportBindingList module_exports;
     std::string module_namespace_global;
+#endif
     uint32_t main_func_idx;
 
     // Compiled class methods and initializers, keyed by AST pointer.
     // TODO: not yet serialized
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFlatPtrMap<const nari::ClassMethod *, uint32_t> method_func_idx;
+    AotFlatPtrMap<const nari::ClassDecl *, uint32_t> class_init_idx;
+    AotFlatPtrMap<const nari::ClassDecl *, uint32_t> class_static_init_idx;
+#else
     std::unordered_map<const nari::ClassMethod *, uint32_t> method_func_idx;
     std::unordered_map<const nari::ClassDecl *, uint32_t> class_init_idx;        // field defaults + ctor forward
     std::unordered_map<const nari::ClassDecl *, uint32_t> class_static_init_idx; // static field defaults
+#endif
 
     // Lazy init shared immutable Value for each string-table entry
     mutable std::vector<Value> const_string_cache;
@@ -593,7 +675,11 @@ struct Chunk {
     }
 
   private:
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFlatPtrMap<std::string, uint32_t> string_index; // string dedup index
+#else
     std::unordered_map<std::string, uint32_t> string_index; // dedup index
+#endif
 };
 
 struct TryHandler {
@@ -701,9 +787,7 @@ class VM {
     Array stack;
     FrameArray frames;
     Chunk *chunk;
-    // flat function-index -> FunctionMeta* table, nullptr outside of AOT
-    FunctionMeta **aot_function_meta = nullptr;
-    // flat raw Value table for chunk string constants, nullptr outside of AOT
+    // flat string constant Values for AOT code
     const uint64_t *aot_string_consts = nullptr;
     // AOT runtime flag pointers
     const uint8_t *aot_shutdown_flag = nullptr;
@@ -1151,6 +1235,20 @@ class VM {
     // builtin registration
     void register_builtin(const std::string &name);
     void register_all_builtins();
+
+    // Optional AOT hooks, kept after layout-sensitive fields.
+#ifdef NARI_AOT_NO_INTERPRETER
+    using AotInstantiateClassFn = int (*)(void *, const char *, uint64_t, const void *, uint64_t, uint64_t *);
+    using AotVoidHookFn = void (*)(void *);
+    using AotMakeVariantFn = uint64_t (*)(void *, uint64_t, const void *, uint64_t);
+    using AotDelegateCallFn = uint64_t (*)(void *, uint64_t, const void *, uint64_t);
+    AotInstantiateClassFn aot_instantiate_class = nullptr;
+    AotVoidHookFn aot_register_enums = nullptr;
+    AotVoidHookFn aot_run_event_loop = nullptr;
+    AotMakeVariantFn aot_make_variant = nullptr;
+    AotDelegateCallFn aot_delegate_call = nullptr;
+    void register_aot_enum_constructors();
+#endif
 };
 
 // compile AST to bytecode
