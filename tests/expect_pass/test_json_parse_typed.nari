@@ -22,6 +22,19 @@ if (total != 148) {
     panic("unexpected total: " + to_string(total))
 }
 
+let typed_obj: JsonItem = {
+    id: 9,
+    name: "typed",
+    score: 11,
+    tags: [4, 5, 6],
+    active: true,
+}
+let encoded = JSON.stringify(typed_obj).unwrap()
+let typed_round = JSON.parse<JsonItem>(encoded).unwrap()
+if (typed_round.id != 9 || typed_round.score != 11 || typed_round.tags[2] != 6 || !typed_round.active) {
+    panic("unexpected typed roundtrip")
+}
+
 let inline_obj = JSON.parse<{ a: int, b: string }>("{\"a\":7,\"b\":\"ok\"}").unwrap()
 if (inline_obj.a != 7 || inline_obj.b != "ok") {
     panic("unexpected inline_obj")

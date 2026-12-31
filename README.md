@@ -62,11 +62,14 @@ naric --aot script.nari -o script
 ./script
 ```
 
-The executable links against the AOT runtime shared library installed next to
-`naric` (or `NARI_AOT_RUNTIME=` / `--runtime-lib`). 
-Fully native programs that do not reference runtime `eval()` link the smaller interpreter-free
-`libnari_aot_runtime_min.so`, but programs with interpreter fallbacks or `eval()` link `libnari_aot_runtime.so`. 
-Use `--verbose` or `NARI_AOT_REPORT=1` to list fallbacks and the selected runtime.
+The executable statically links the AOT runtime archives installed next to
+`naric`. Fully native programs that do not reference runtime `eval()` link the
+smaller interpreter-free runtime, while programs with interpreter fallbacks or
+`eval()` link the full runtime. Use `--strict-aot` to reject interpreter
+fallbacks and `--verbose` to list them.
+Pure-native AOT binaries embed compact static metadata, delete unreachable stdlib
+and prelude code, and link only the builtins the program uses. 
+On Linux they also link without libc++ or libc++abi, depending only on libc and libm if used.
 
 ## Editor Support
 

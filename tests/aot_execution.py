@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,19 @@ cs = mix(cs, sum_and_mod(2.5))
 
 let add = func(a: int, b: int) -> int { return a + b }
 cs = mix(cs, add(40, 2))
+
+// Exercise closure captures and wide object literals.
+func make_counter(start: int) -> any {
+    let n = start
+    return func() -> int {
+        n = n + 1
+        return n
+    }
+}
+let counter = make_counter(40)
+cs = mix(cs, counter() + counter())
+let wide = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+cs = mix(cs, wide.g + wide.h)
 print(cs, text, padded, by, byte_sum, spread[0])
 """
 
@@ -142,7 +156,6 @@ def runtime_library_candidates(naric: Path):
     yield naric.parent / "libnari_runtime_min.a"
     yield naric.parent.parent / "lib" / "libnari_runtime_min.a"
     yield naric.parent.parent / "lib64" / "libnari_runtime_min.a"
-    yield naric.parent / ("libnari_aot_runtime.so" if os.name != "nt" else "nari_aot_runtime.dll")
 
 
 def main() -> int:
@@ -161,14 +174,14 @@ def main() -> int:
         print("AOT test skipped: naric not found next to interpreter")
         return 0
     if not any(path.is_file() for path in runtime_library_candidates(naric)):
-        print("AOT test skipped: libnari_aot_runtime.so is not built for this platform")
+        print("AOT test skipped: AOT runtime archives are not built for this platform")
         return 0
 
     failures = []
     with tempfile.TemporaryDirectory(prefix="nari-aot-test-") as tmp:
         work = Path(tmp)
 
-        def check_case(name: str, source: Path):
+        def check_case(name: str, source: Path, extra_args=()):
             ref = subprocess.run(
                 [str(interpreter), str(source)],
                 cwd=root,
@@ -182,7 +195,7 @@ def main() -> int:
                 return
             exe = work / name
             comp = subprocess.run(
-                [str(naric), "--aot", str(source), "-o", str(exe)],
+                [str(naric), "--aot", *extra_args, str(source), "-o", str(exe)],
                 cwd=root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -243,6 +256,25 @@ def main() -> int:
             'print(flag_select(false, 7, 9));\n'
         )
         check_case("aot_strict_typed", strict_ok)
+        check_case("aot_strict_native", strict_ok, ("--strict-aot",))
+
+        strict_eval = work / "aot_strict_eval.nari"
+        strict_eval.write_text('print(eval("1 + 2"))\n')
+        strict_eval_exe = work / "aot_strict_eval"
+        comp = subprocess.run(
+            [str(naric), "--aot", "--strict-aot", str(strict_eval), "-o", str(strict_eval_exe)],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=120,
+        )
+        if comp.returncode == 0 or strict_eval_exe.exists():
+            failures.append(f"aot_strict_eval: --strict-aot should reject eval fallback (rc={comp.returncode})")
+        elif "strict AOT" not in comp.stderr or "eval" not in comp.stderr:
+            failures.append(f"aot_strict_eval: missing strict AOT diagnostic: {comp.stderr[-300:]}")
+        else:
+            print("[pass] aot_strict_eval")
 
         strict_bad = work / "aot_strict_bad.nari"
         strict_bad.write_text(
@@ -268,6 +300,74 @@ def main() -> int:
                 failures.append(f"aot_strict_bad: expected TypeError exit, got rc={got.returncode}, stderr={got.stderr[-200:]}")
             else:
                 print("[pass] aot_strict_bad")
+
+        # Verify compact LLVM IR and typed JSON specializations.
+        lint_src = work / "aot_ir_lint.nari"
+        lint_src.write_text(
+            'import { JSON } from "std/serialization"\n'
+            'type Tp { id: int, name: string, score: int, tags: int[], active: bool }\n'
+            'func run() -> int {\n'
+            '    let n = 64\n'
+            '    let cs = 0\n'
+            '    for (let i = 0; i < n; i++) {\n'
+            '        let o: Tp = { id: i, name: "user-" + to_string(i), score: (i * 131) % 10000, tags: [i % 5, i % 7, i % 11], active: i % 2 == 0 }\n'
+            '        let s = JSON.stringify(o).unwrap()\n'
+            '        let p = JSON.parse<Tp>(s).unwrap()\n'
+            '        cs = (cs * 31 + (p.id + p.score + p.tags[0] + p.tags[1] + p.tags[2] + s.length())) % 2147483647\n'
+            '        if (p.active) cs = (cs * 31 + 1) % 2147483647\n'
+            '    }\n'
+            '    return cs\n'
+            '}\n'
+            'print(run())\n'
+        )
+        lint_exe = work / "aot_ir_lint"
+        lint_env = dict(os.environ)
+        lint_env["NARI_AOT_KEEP_LL"] = "1"
+        lint_env["NARI_AOT_NO_SHARD"] = "1"
+        lint_env["NARI_AOT_CACHE_DIR"] = "none"
+        proc = subprocess.Popen(
+            [str(naric), "--aot", str(lint_src), "-o", str(lint_exe)],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=lint_env,
+        )
+        ll_path = Path(f"/tmp/nari_aot_{proc.pid}_s0.ll")
+        try:
+            out, err = proc.communicate(timeout=120)
+            if proc.returncode != 0 or not lint_exe.is_file():
+                failures.append(f"aot_ir_lint: AOT compile failed (rc={proc.returncode}): {err[-300:]}")
+            elif not ll_path.is_file():
+                failures.append(f"aot_ir_lint: expected LLVM IR file was not emitted: {ll_path}")
+            else:
+                ir = ll_path.read_text()
+                declared = set(re.findall(r"^declare\s+[^@]+@([A-Za-z0-9_.$-]+)\(", ir, re.M))
+                dead = sorted(name for name in declared if len(re.findall(r"@" + re.escape(name) + r"\b", ir)) <= 1)
+                missing_specializations = []
+                if not re.search(r"call\s+i32\s+@aot_json_parse_scalar_raw\(", ir):
+                    missing_specializations.append("aot_json_parse_scalar_raw")
+                if not re.search(r"call\s+ptr\s+@aot_json_buf_put_int\(", ir):
+                    missing_specializations.append("aot_json_buf_put_int")
+                got = subprocess.run(
+                    [str(lint_exe)],
+                    cwd=work,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=60,
+                )
+                if dead:
+                    failures.append(f"aot_ir_lint: unused external LLVM declarations: {', '.join(dead)}")
+                elif missing_specializations:
+                    failures.append(f"aot_ir_lint: missing JSON specializations: {', '.join(missing_specializations)}")
+                elif got.returncode != 0:
+                    failures.append(f"aot_ir_lint: executable failed (rc={got.returncode}): {got.stderr[-300:]}")
+                else:
+                    print("[pass] aot_ir_lint")
+        finally:
+            if ll_path.exists():
+                ll_path.unlink()
 
         for rel in EXTRA_TESTS:
             check_case(Path(rel).stem, root / rel)
