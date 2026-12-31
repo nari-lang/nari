@@ -1665,10 +1665,9 @@ extern "C" {
 
 char *aot_json_buf_put_int(char *cur, int64_t v) {
     if (NARI_LIKELY(static_cast<uint64_t>(v) < 100000000ULL)) {
-        static constexpr char digits200[201] =
-            "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-            "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-            "8081828384858687888990919293949596979899";
+        static constexpr char digits200[201] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                                               "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                                               "8081828384858687888990919293949596979899";
         uint32_t u = static_cast<uint32_t>(v);
         auto emit_4 = [&](uint32_t x, char *dst) {
             uint32_t q = x / 100;
@@ -1746,7 +1745,9 @@ char *aot_json_buf_put_str(char *cur, char *end, uint64_t str_bits) {
             std::memcpy(cur, &a, 4);
             std::memcpy(cur + sz - 4, &b, 4);
         } else {
-            for (size_t i = 0; i < sz; ++i) cur[i] = data[i];
+            for (size_t i = 0; i < sz; ++i) {
+                cur[i] = data[i];
+            }
         }
     } else {
         std::memcpy(cur, data, sz);
@@ -1770,19 +1771,29 @@ struct AotJsonFieldDesc {
 };
 
 static NARI_ALWAYS_INLINE bool aot_json_parse_u64(const char *&p, const char *end, int64_t &out) noexcept {
-    if (NARI_UNLIKELY(p >= end)) return false;
+    if (NARI_UNLIKELY(p >= end)) {
+        return false;
+    }
     bool neg = false;
     if (*p == '-') {
         neg = true;
         p++;
-        if (NARI_UNLIKELY(p >= end)) return false;
+        if (NARI_UNLIKELY(p >= end)) {
+            return false;
+        }
     }
     unsigned char d = static_cast<unsigned char>(*p - '0');
-    if (NARI_UNLIKELY(d > 9)) return false;
+    if (NARI_UNLIKELY(d > 9)) {
+        return false;
+    }
     if (d == 0) {
         p++;
-        if (NARI_UNLIKELY(p < end && static_cast<unsigned char>(*p - '0') <= 9)) return false;
-        if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) return false;
+        if (NARI_UNLIKELY(p < end && static_cast<unsigned char>(*p - '0') <= 9)) {
+            return false;
+        }
+        if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) {
+            return false;
+        }
         out = 0;
         return true;
     }
@@ -1790,19 +1801,27 @@ static NARI_ALWAYS_INLINE bool aot_json_parse_u64(const char *&p, const char *en
     p++;
     while (p < end) {
         unsigned char c = static_cast<unsigned char>(*p - '0');
-        if (c > 9) break;
-        if (NARI_UNLIKELY(val > 14073748835532ULL)) return false; // keep within Int48
+        if (c > 9) {
+            break;
+        }
+        if (NARI_UNLIKELY(val > 14073748835532ULL)) {
+            return false; // keep within Int48
+        }
         val = val * 10 + c;
         p++;
     }
-    if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) return false;
+    if (NARI_UNLIKELY(p < end && (*p == '.' || *p == 'e' || *p == 'E'))) {
+        return false;
+    }
     out = neg ? -static_cast<int64_t>(val) : static_cast<int64_t>(val);
     return true;
 }
 
 int32_t aot_json_parse_scalar_raw(uint64_t str_bits, const void *descs_ptr, uint32_t n_fields, int64_t *out) {
     Value sv = Value::from_raw(str_bits);
-    if (NARI_UNLIKELY(!sv.is_string())) return 0;
+    if (NARI_UNLIKELY(!sv.is_string())) {
+        return 0;
+    }
     const auto *so = static_cast<const StringObj *>(sv.heap_ptr());
     const char *p = so->cached_data;
     const char *end = p + so->cached_len;
@@ -1816,7 +1835,9 @@ int32_t aot_json_parse_scalar_raw(uint64_t str_bits, const void *descs_ptr, uint
         p += plen;
         switch (fd.kind) {
             case 0: { // Int
-                if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset]))) return 0;
+                if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset]))) {
+                    return 0;
+                }
                 break;
             }
             case 1: { // Bool
@@ -1832,24 +1853,36 @@ int32_t aot_json_parse_scalar_raw(uint64_t str_bits, const void *descs_ptr, uint
                 break;
             }
             case 2: { // validate clean JSON string without allocating StringObj
-                if (NARI_UNLIKELY(p >= end || *p != '"')) return 0;
+                if (NARI_UNLIKELY(p >= end || *p != '"')) {
+                    return 0;
+                }
                 p++;
                 const char *stop = json_scan_clean_simd(p, end);
-                if (NARI_UNLIKELY(stop >= end || *stop != '"')) return 0;
+                if (NARI_UNLIKELY(stop >= end || *stop != '"')) {
+                    return 0;
+                }
                 p = stop + 1;
                 break;
             }
             case 3: { // IntArray
-                if (NARI_UNLIKELY(p >= end || *p != '[')) return 0;
+                if (NARI_UNLIKELY(p >= end || *p != '[')) {
+                    return 0;
+                }
                 p++;
                 for (uint32_t k = 0; k < fd.arr_len; ++k) {
                     if (k > 0) {
-                        if (NARI_UNLIKELY(p >= end || *p != ',')) return 0;
+                        if (NARI_UNLIKELY(p >= end || *p != ',')) {
+                            return 0;
+                        }
                         p++;
                     }
-                    if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset + k]))) return 0;
+                    if (NARI_UNLIKELY(!aot_json_parse_u64(p, end, out[fd.out_offset + k]))) {
+                        return 0;
+                    }
                 }
-                if (NARI_UNLIKELY(p >= end || *p != ']')) return 0;
+                if (NARI_UNLIKELY(p >= end || *p != ']')) {
+                    return 0;
+                }
                 p++;
                 break;
             }
@@ -1857,7 +1890,9 @@ int32_t aot_json_parse_scalar_raw(uint64_t str_bits, const void *descs_ptr, uint
                 return 0;
         }
     }
-    if (NARI_UNLIKELY(p >= end || *p != '}' || p + 1 != end)) return 0;
+    if (NARI_UNLIKELY(p >= end || *p != '}' || p + 1 != end)) {
+        return 0;
+    }
     return 1;
 }
 

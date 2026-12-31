@@ -69,7 +69,7 @@ Class table (present when header flags bit 0 is set):
         init function index, optional static-init function index
 */
 
-static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
+static constexpr uint8_t MAGIC[4] = {'N', 'A', 'R', 'I'};
 static constexpr uint16_t FLAG_AOT_TRUSTED_BUNDLE = 8u;
 // v17: per-function trace names added.
 // v18: per-function enum identity + origin added to metadata.

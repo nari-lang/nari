@@ -18,7 +18,8 @@ class JitSession final {
     JitSession(const JitSession &) = delete;
     JitSession &operator=(const JitSession &) = delete;
 
-    void bind_chunk(const bytecode::Chunk &) {}
+    void bind_chunk(const bytecode::Chunk &) {
+    }
     bool on_backedge(bytecode::VM &, size_t, size_t, bool) {
         return false;
     }

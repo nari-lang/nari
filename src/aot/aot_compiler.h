@@ -27,12 +27,7 @@ struct AotCompileStats {
 
 // compile bytecode to a native ELF executable with LLVM IR and clang
 // functions that cannot compile stay in the embedded chunk and use the interpreter
-bool compile_chunk_to_elf(
-    const nari::bytecode::Chunk &chunk,
-    const AotCompileOptions &options,
-    AotCompileStats &stats,
-    std::string &error
-);
+bool compile_chunk_to_elf(const nari::bytecode::Chunk &chunk, const AotCompileOptions &options, AotCompileStats &stats, std::string &error);
 
 } // namespace aot
 } // namespace nari

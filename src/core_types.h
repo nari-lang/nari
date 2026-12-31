@@ -60,7 +60,7 @@ namespace nari {
 namespace bytecode {
 struct FunctionMeta;
 class VM;
-}
+} // namespace bytecode
 } // namespace nari
 
 using Object = ObjectObj *;

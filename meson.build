@@ -974,7 +974,7 @@ if not meson.is_subproject() and not is_emscripten and not target_mcu
         'src/naric.cpp',
     ]
     if aot_supported
-        naric_sources += ['src/aot/aot_compiler.cpp', 'src/aot/llvm_emitter.cpp']
+        naric_sources += ['src/aot/aot_compiler.cpp', 'src/aot/llvm_emitter.cpp', 'src/aot/llvm_dyn.cpp']
     endif
 
     naric_deps = []

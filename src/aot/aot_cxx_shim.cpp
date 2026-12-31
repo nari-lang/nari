@@ -1,15 +1,15 @@
 // Minimal libc++ runtime replacements for pure-native AOT binaries.
+#include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <condition_variable>
-#include <cerrno>
-#include <climits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -18,14 +18,14 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#include <typeinfo>
 #include <time.h>
+#include <typeinfo>
 #include <unistd.h>
 
 namespace std {
 inline namespace __1 {
 
-template basic_string<char> operator+<char, char_traits<char>, allocator<char>>(const char *, const basic_string<char> &);
+template basic_string<char> operator+ <char, char_traits<char>, allocator<char>>(const char *, const basic_string<char> &);
 
 // string numeric formatting
 
@@ -36,7 +36,9 @@ static void aot_write_uint(char *buf, size_t &pos, uint64_t value) {
         tmp[n++] = static_cast<char>('0' + (value % 10));
         value /= 10;
     } while (value != 0);
-    while (n > 0) buf[pos++] = tmp[--n];
+    while (n > 0) {
+        buf[pos++] = tmp[--n];
+    }
 }
 
 static std::string aot_to_string_u64(uint64_t v) {
@@ -61,26 +63,50 @@ static std::string aot_to_string_i64(int64_t v) {
 static std::string aot_to_string_fixed(double v) {
     char buf[160];
     int n = std::snprintf(buf, sizeof(buf), "%f", v);
-    if (n < 0) return std::string();
-    if (static_cast<size_t>(n) < sizeof(buf)) return std::string(buf, static_cast<size_t>(n));
+    if (n < 0) {
+        return std::string();
+    }
+    if (static_cast<size_t>(n) < sizeof(buf)) {
+        return std::string(buf, static_cast<size_t>(n));
+    }
     std::string out(static_cast<size_t>(n), '\0');
     std::snprintf(out.data(), out.size() + 1, "%f", v);
     return out;
 }
 
-string to_string(int v) { return aot_to_string_i64(v); }
-string to_string(unsigned v) { return aot_to_string_u64(v); }
-string to_string(long v) { return aot_to_string_i64(v); }
-string to_string(unsigned long v) { return aot_to_string_u64(v); }
-string to_string(long long v) { return aot_to_string_i64(v); }
-string to_string(unsigned long long v) { return aot_to_string_u64(v); }
-string to_string(float v) { return aot_to_string_fixed(static_cast<double>(v)); }
-string to_string(double v) { return aot_to_string_fixed(v); }
-string to_string(long double v) { return aot_to_string_fixed(static_cast<double>(v)); }
+string to_string(int v) {
+    return aot_to_string_i64(v);
+}
+string to_string(unsigned v) {
+    return aot_to_string_u64(v);
+}
+string to_string(long v) {
+    return aot_to_string_i64(v);
+}
+string to_string(unsigned long v) {
+    return aot_to_string_u64(v);
+}
+string to_string(long long v) {
+    return aot_to_string_i64(v);
+}
+string to_string(unsigned long long v) {
+    return aot_to_string_u64(v);
+}
+string to_string(float v) {
+    return aot_to_string_fixed(static_cast<double>(v));
+}
+string to_string(double v) {
+    return aot_to_string_fixed(v);
+}
+string to_string(long double v) {
+    return aot_to_string_fixed(static_cast<double>(v));
+}
 
 // Shortest-roundtrip general formatting used by to_chars(double).
 static double aot_parse_double(const char *s, size_t n, char *buf, size_t cap) {
-    if (n + 1 > cap) return 0.0;
+    if (n + 1 > cap) {
+        return 0.0;
+    }
     std::memcpy(buf, s, n);
     buf[n] = '\0';
     return std::strtod(buf, nullptr);
@@ -95,7 +121,9 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
     char parse_buf[80];
     for (int p = 1; p <= 17; ++p) {
         int n = std::snprintf(ebuf, sizeof(ebuf), "%.*e", p - 1, abs_v);
-        if (n <= 0 || static_cast<size_t>(n) >= sizeof(ebuf)) break;
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof(ebuf)) {
+            break;
+        }
         if (aot_parse_double(ebuf, static_cast<size_t>(n), parse_buf, sizeof(parse_buf)) == abs_v) {
             // extract digits and exponent from "d.ddddde+XX".
             ndigits = 0;
@@ -107,20 +135,30 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
                     break;
                 }
                 if (c >= '0' && c <= '9') {
-                    if (ndigits < sizeof(digits)) digits[ndigits++] = c;
+                    if (ndigits < sizeof(digits)) {
+                        digits[ndigits++] = c;
+                    }
                 }
             }
-            if (e) exp10 = std::atoi(e);
-            while (ndigits > 1 && digits[ndigits - 1] == '0') --ndigits;
+            if (e) {
+                exp10 = std::atoi(e);
+            }
+            while (ndigits > 1 && digits[ndigits - 1] == '0') {
+                --ndigits;
+            }
             found = true;
             break;
         }
     }
     if (!found) {
         int n = std::snprintf(ebuf, sizeof(ebuf), "%.17g", abs_v);
-        if (n < 0) n = 0;
+        if (n < 0) {
+            n = 0;
+        }
         char *p = first;
-        for (int i = 0; i < n && p < last; ++i) *p++ = ebuf[i];
+        for (int i = 0; i < n && p < last; ++i) {
+            *p++ = ebuf[i];
+        }
         res.ptr = p;
         res.ec = p == last && n > 0 ? std::errc::value_too_large : std::errc();
         return;
@@ -133,8 +171,12 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
     if (pos <= 0) {
         fixed[flen++] = '0';
         fixed[flen++] = '.';
-        for (int i = 0; i < -pos && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = '0';
-        for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = digits[i];
+        for (int i = 0; i < -pos && flen + 1 < sizeof(fixed); ++i) {
+            fixed[flen++] = '0';
+        }
+        for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) {
+            fixed[flen++] = digits[i];
+        }
     } else if (static_cast<size_t>(pos) >= ndigits) {
         // For integral values, fixed notation prints the exact integer digits
         // of the double rather than zero-padding the shortest rounded digits.
@@ -151,13 +193,21 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
             }
         }
         if (flen == 0) {
-            for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = digits[i];
-            for (size_t i = ndigits; i < static_cast<size_t>(pos) && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = '0';
+            for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) {
+                fixed[flen++] = digits[i];
+            }
+            for (size_t i = ndigits; i < static_cast<size_t>(pos) && flen + 1 < sizeof(fixed); ++i) {
+                fixed[flen++] = '0';
+            }
         }
     } else {
-        for (int i = 0; i < pos && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = digits[i];
+        for (int i = 0; i < pos && flen + 1 < sizeof(fixed); ++i) {
+            fixed[flen++] = digits[i];
+        }
         fixed[flen++] = '.';
-        for (size_t i = static_cast<size_t>(pos); i < ndigits && flen + 1 < sizeof(fixed); ++i) fixed[flen++] = digits[i];
+        for (size_t i = static_cast<size_t>(pos); i < ndigits && flen + 1 < sizeof(fixed); ++i) {
+            fixed[flen++] = digits[i];
+        }
     }
 
     char sci[96];
@@ -165,19 +215,25 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
     sci[slen++] = digits[0];
     if (ndigits > 1) {
         sci[slen++] = '.';
-        for (size_t i = 1; i < ndigits && slen + 8 < sizeof(sci); ++i) sci[slen++] = digits[i];
+        for (size_t i = 1; i < ndigits && slen + 8 < sizeof(sci); ++i) {
+            sci[slen++] = digits[i];
+        }
     }
     sci[slen++] = 'e';
     int ae = exp10 < 0 ? -exp10 : exp10;
     sci[slen++] = exp10 < 0 ? '-' : '+';
-    if (ae < 10) sci[slen++] = '0';
+    if (ae < 10) {
+        sci[slen++] = '0';
+    }
     char eb[8];
     int en = 0;
     do {
         eb[en++] = static_cast<char>('0' + (ae % 10));
         ae /= 10;
     } while (ae != 0);
-    while (en > 0 && slen < sizeof(sci)) sci[slen++] = eb[--en];
+    while (en > 0 && slen < sizeof(sci)) {
+        sci[slen++] = eb[--en];
+    }
 
     const char *src = flen <= slen ? fixed : sci;
     size_t len = flen <= slen ? flen : slen;
@@ -192,25 +248,43 @@ static void aot_format_finite_double(double abs_v, char *first, char *last, to_c
 }
 
 static to_chars_result aot_to_chars_double(char *first, char *last, double value) {
-    to_chars_result res{ first, std::errc() };
+    to_chars_result res{first, std::errc()};
     if (std::isnan(value)) {
-        if (last - first < 3) { res.ptr = last; res.ec = std::errc::value_too_large; return res; }
-        std::memcpy(first, "nan", 3); res.ptr = first + 3; return res;
+        if (last - first < 3) {
+            res.ptr = last;
+            res.ec = std::errc::value_too_large;
+            return res;
+        }
+        std::memcpy(first, "nan", 3);
+        res.ptr = first + 3;
+        return res;
     }
     bool neg = std::signbit(value);
     double av = neg ? -value : value;
     if (neg) {
-        if (first == last) { res.ptr = last; res.ec = std::errc::value_too_large; return res; }
+        if (first == last) {
+            res.ptr = last;
+            res.ec = std::errc::value_too_large;
+            return res;
+        }
         *first++ = '-';
     }
     if (std::isinf(av)) {
-        if (last - first < 3) { res.ptr = last; res.ec = std::errc::value_too_large; return res; }
+        if (last - first < 3) {
+            res.ptr = last;
+            res.ec = std::errc::value_too_large;
+            return res;
+        }
         std::memcpy(first, "inf", 3);
         res.ptr = first + 3;
         return res;
     }
     if (av == 0.0) {
-        if (first == last) { res.ptr = last; res.ec = std::errc::value_too_large; return res; }
+        if (first == last) {
+            res.ptr = last;
+            res.ec = std::errc::value_too_large;
+            return res;
+        }
         *first++ = '0';
         res.ptr = first;
         return res;
@@ -231,7 +305,7 @@ to_chars_result to_chars(char *first, char *last, long double value) {
 
 // hash table helpers
 
-size_t __hash_memory(const void * __attribute__((noescape)) ptr, size_t n) noexcept {
+size_t __hash_memory(const void *__attribute__((noescape)) ptr, size_t n) noexcept {
     const unsigned char *p = static_cast<const unsigned char *>(ptr);
     // FNV-1a 64 -> size_t; consistent within the process.
     uint64_t h = 1469598103934665603ULL;
@@ -243,24 +317,38 @@ size_t __hash_memory(const void * __attribute__((noescape)) ptr, size_t n) noexc
 }
 
 static bool aot_is_prime(size_t n) {
-    if (n < 2) return false;
-    if ((n & 1) == 0) return n == 2;
+    if (n < 2) {
+        return false;
+    }
+    if ((n & 1) == 0) {
+        return n == 2;
+    }
     for (size_t d = 3; d <= n / d; d += 2) {
-        if (n % d == 0) return false;
+        if (n % d == 0) {
+            return false;
+        }
     }
     return true;
 }
 
 size_t __next_prime(size_t n) {
-    if (n <= 2) return 2;
-    if ((n & 1) == 0) ++n;
-    while (!aot_is_prime(n)) n += 2;
+    if (n <= 2) {
+        return 2;
+    }
+    if ((n & 1) == 0) {
+        ++n;
+    }
+    while (!aot_is_prime(n)) {
+        n += 2;
+    }
     return n;
 }
 
 // shared_ptr control block out-of-line methods
-__shared_count::~__shared_count() {}
-__shared_weak_count::~__shared_weak_count() {}
+__shared_count::~__shared_count() {
+}
+__shared_weak_count::~__shared_weak_count() {
+}
 
 void __shared_weak_count::__release_weak() noexcept {
     if (__atomic_sub_fetch(&__shared_weak_owners_, 1, __ATOMIC_ACQ_REL) == -1) {
@@ -294,12 +382,16 @@ steady_clock::time_point steady_clock::now() noexcept {
 namespace this_thread {
 void sleep_for(const chrono::nanoseconds &ns) {
     int64_t count = ns.count();
-    if (count <= 0) return;
+    if (count <= 0) {
+        return;
+    }
     struct timespec req {};
     req.tv_sec = static_cast<time_t>(count / 1000000000LL);
     req.tv_nsec = static_cast<long>(count % 1000000000LL);
     while (nanosleep(&req, &req) != 0) {
-        if (errno != EINTR) break;
+        if (errno != EINTR) {
+            break;
+        }
     }
 }
 } // namespace this_thread
@@ -320,12 +412,16 @@ static uint64_t aot_rng_next() {
     return z ^ (z >> 31);
 }
 
-random_device::random_device(const string &) {}
-random_device::~random_device() {}
+random_device::random_device(const string &) {
+}
+random_device::~random_device() {
+}
 random_device::result_type random_device::operator()() {
     return static_cast<result_type>(aot_rng_next());
 }
-double random_device::entropy() const noexcept { return 32.0; }
+double random_device::entropy() const noexcept {
+    return 32.0;
+}
 
 // system_clock
 namespace chrono {
@@ -344,7 +440,8 @@ system_clock::time_point system_clock::from_time_t(time_t t) noexcept {
 } // namespace chrono
 
 // error categories
-error_category::~error_category() noexcept {}
+error_category::~error_category() noexcept {
+}
 
 error_condition error_category::default_error_condition(int ev) const noexcept {
     return error_condition(ev, *this);
@@ -371,7 +468,9 @@ static const char *aot_strerror_copy(int ev, char *buf, size_t cap) {
 
 class aot_error_category final : public error_category {
   public:
-    const char *name() const noexcept override { return "generic"; }
+    const char *name() const noexcept override {
+        return "generic";
+    }
     string message(int ev) const override {
         char buf[256];
         return string(aot_strerror_copy(ev, buf, sizeof(buf)));
@@ -417,10 +516,11 @@ void __throw_system_error(int ev, const char *what) {
     std::abort();
 }
 
-
 void mutex::lock() {
     int ec = __libcpp_mutex_lock(&__m_);
-    if (ec) __throw_system_error(ec, "mutex lock failed");
+    if (ec) {
+        __throw_system_error(ec, "mutex lock failed");
+    }
 }
 
 bool mutex::try_lock() noexcept {
@@ -448,18 +548,25 @@ void condition_variable::wait(unique_lock<mutex> &lk) noexcept {
 }
 
 void condition_variable::__do_timed_wait(unique_lock<mutex> &lk, chrono::time_point<chrono::system_clock, chrono::nanoseconds> tp) noexcept {
-    if (!lk.owns_lock()) __throw_system_error(EPERM, "condition_variable::timed wait: mutex not locked");
+    if (!lk.owns_lock()) {
+        __throw_system_error(EPERM, "condition_variable::timed wait: mutex not locked");
+    }
     using namespace chrono;
     time_t sec = system_clock::to_time_t(system_clock::time_point(duration_cast<system_clock::duration>(tp.time_since_epoch())));
     long nsec = static_cast<long>(tp.time_since_epoch().count() % 1000000000LL);
-    if (nsec < 0) { nsec += 1000000000L; --sec; }
+    if (nsec < 0) {
+        nsec += 1000000000L;
+        --sec;
+    }
     timespec ts{sec, nsec};
     __libcpp_condvar_timedwait(&__cv_, lk.mutex()->native_handle(), &ts);
 }
 
 // thread
-__thread_struct::__thread_struct() : __p_(nullptr) {}
-__thread_struct::~__thread_struct() {}
+__thread_struct::__thread_struct() : __p_(nullptr) {
+}
+__thread_struct::~__thread_struct() {
+}
 
 __thread_specific_ptr<__thread_struct> &__thread_local_data() {
     static __thread_specific_ptr<__thread_struct> data;
@@ -499,12 +606,14 @@ unsigned thread::hardware_concurrency() noexcept {
     return n > 0 ? static_cast<unsigned>(n) : 1u;
 }
 
-} // inline namespace __1
+} // namespace __1
 } // namespace std
 
 namespace std {
-void terminate() noexcept { std::abort(); }
+void terminate() noexcept {
+    std::abort();
 }
+} // namespace std
 
 // C++ runtime ABI
 static void *aot_alloc_or_abort(size_t n) {
@@ -516,14 +625,30 @@ static void *aot_alloc_or_abort(size_t n) {
     return p;
 }
 
-void *operator new(size_t n) { return aot_alloc_or_abort(n); }
-void *operator new[](size_t n) { return aot_alloc_or_abort(n); }
-void *operator new(size_t n, const std::nothrow_t &) noexcept { return std::malloc(n ? n : 1); }
-void *operator new[](size_t n, const std::nothrow_t &) noexcept { return std::malloc(n ? n : 1); }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete(void *p, size_t) noexcept { std::free(p); }
-void operator delete[](void *p, size_t) noexcept { std::free(p); }
+void *operator new(size_t n) {
+    return aot_alloc_or_abort(n);
+}
+void *operator new[](size_t n) {
+    return aot_alloc_or_abort(n);
+}
+void *operator new(size_t n, const std::nothrow_t &) noexcept {
+    return std::malloc(n ? n : 1);
+}
+void *operator new[](size_t n, const std::nothrow_t &) noexcept {
+    return std::malloc(n ? n : 1);
+}
+void operator delete(void *p) noexcept {
+    std::free(p);
+}
+void operator delete[](void *p) noexcept {
+    std::free(p);
+}
+void operator delete(void *p, size_t) noexcept {
+    std::free(p);
+}
+void operator delete[](void *p, size_t) noexcept {
+    std::free(p);
+}
 
 namespace std {
 static new_handler aot_new_handler = nullptr;
@@ -534,14 +659,18 @@ new_handler set_new_handler(new_handler h) noexcept {
 }
 } // namespace std
 
-extern "C" void __cxa_pure_virtual() { std::abort(); }
+extern "C" void __cxa_pure_virtual() {
+    std::abort();
+}
 
 // Function-local static guard support
 extern "C" int __cxa_guard_acquire(uint64_t *guard) {
     // bit 0: initialized; bit 63: construction in progress
     for (;;) {
         uint64_t v = __atomic_load_n(guard, __ATOMIC_ACQUIRE);
-        if (v & 1) return 0;
+        if (v & 1) {
+            return 0;
+        }
         if (v == 0) {
             uint64_t expected = 0;
             if (__atomic_compare_exchange_n(guard, &expected, (1ULL << 63), false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {

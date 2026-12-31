@@ -46,20 +46,16 @@ uint64_t aot_call_builtin(VM *vm, void *fn_ptr, void *argv, uint64_t argc) {
     return raw;
 }
 
-uint64_t aot_call_user_slow(
-    VM *vm, uint32_t func_idx, uint32_t argc,
-    uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5
-) {
-    Value args[6] = {
-        Value::from_raw(a0), Value::from_raw(a1), Value::from_raw(a2),
-        Value::from_raw(a3), Value::from_raw(a4), Value::from_raw(a5)
-    };
+uint64_t aot_call_user_slow(VM *vm, uint32_t func_idx, uint32_t argc, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    Value args[6] = {Value::from_raw(a0), Value::from_raw(a1), Value::from_raw(a2), Value::from_raw(a3), Value::from_raw(a4), Value::from_raw(a5)};
     size_t saved_frame_depth = vm->frames.size();
     size_t saved_stack_size = vm->stack.size();
     vm->call_user_function_span(func_idx, args, argc, {}, nullptr);
     vm->drain_to_depth(saved_frame_depth);
     Value result = Value::none();
-    if (vm->stack.size() > saved_stack_size) result = vm->pop();
+    if (vm->stack.size() > saved_stack_size) {
+        result = vm->pop();
+    }
     if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
         vm->has_error = true;
     }
@@ -186,7 +182,6 @@ int64_t aot_str_concat_to_buf(const uint64_t *raw_vals, uint32_t count, char *ou
     return static_cast<int64_t>(dst - out_buf);
 }
 
-
 int64_t aot_split_1char_to_slices(const char *data, int64_t len, uint8_t delim, const char **out_ptrs, int64_t *out_lens, int64_t max_parts) {
     int64_t cnt = 0;
     int64_t start = 0;
@@ -257,7 +252,6 @@ uint64_t aot_substr_to_number_raw(uint64_t str_bits, int64_t pos) {
     return UINT64_MAX;
 }
 
-
 uint64_t aot_result_unwrap_raw(VM *vm, uint64_t obj_bits) {
     Value obj = Value::from_raw(obj_bits);
     if (NARI_LIKELY(obj.is_object())) {
@@ -274,9 +268,7 @@ uint64_t aot_result_unwrap_raw(VM *vm, uint64_t obj_bits) {
                 const uint32_t slot = o->shape->slot_of(unwrap_fid);
                 if (NARI_UNLIKELY(slot != ObjectShape::NoSlot)) {
                     const ScriptRuntime::VariantDescriptor *desc = vm->runtime->variant_descriptor(ok_id);
-                    const bool standard = desc && desc->cached_shape == o->shape &&
-                                          slot < desc->cached_method_vals.size() &&
-                                          slot < o->fields.size() &&
+                    const bool standard = desc && desc->cached_shape == o->shape && slot < desc->cached_method_vals.size() && slot < o->fields.size() &&
                                           o->fields[slot].raw_bits() == desc->cached_method_vals[slot].raw_bits();
                     if (!standard) {
                         return UINT64_MAX;
@@ -318,8 +310,7 @@ uint64_t aot_load_prop_slow(VM *vm, uint64_t obj_bits, uint32_t name_idx, const 
 }
 
 static NARI_ALWAYS_INLINE bool aot_json_method_matches(
-    VM *vm, uint64_t recv_bits, uint32_t expected_fn_idx,
-    const char *method_name, const ObjectShape *&cached_sh, uint32_t &cached_slot, uint32_t &cached_fid
+    VM *vm, uint64_t recv_bits, uint32_t expected_fn_idx, const char *method_name, const ObjectShape *&cached_sh, uint32_t &cached_slot, uint32_t &cached_fid
 ) {
     Value recv = Value::from_raw(recv_bits);
     if (NARI_UNLIKELY(!recv.is_object() || !vm->chunk || expected_fn_idx >= vm->chunk->functions.size())) {
@@ -400,15 +391,20 @@ uint64_t aot_make_array_3_raw(uint64_t v0, uint64_t v1, uint64_t v2) {
     return Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
 }
 
-
 void aot_delegate_prepare(VM *vm, uint64_t delegate_bits) {
     Value del = Value::from_raw(delegate_bits);
-    if (!del.is_delegate() || !vm || !vm->chunk) return;
+    if (!del.is_delegate() || !vm || !vm->chunk) {
+        return;
+    }
     DelegateData *d = del.get_delegate();
-    if (!d || !d->handler.is_object()) return;
+    if (!d || !d->handler.is_object()) {
+        return;
+    }
     ObjectObj *h = d->handler.get_obj_ptr();
-    if (!h || h->dict_mode || h->lazy_field_mask != 0) return;
-    static const uint32_t trap_ids[4] = { intern_field("get"), intern_field("set"), intern_field("has"), intern_field("call") };
+    if (!h || h->dict_mode || h->lazy_field_mask != 0) {
+        return;
+    }
+    static const uint32_t trap_ids[4] = {intern_field("get"), intern_field("set"), intern_field("has"), intern_field("call")};
     d->trap_shape = h->shape;
     d->trap_call_no_escape = false;
     for (int i = 0; i < 4; ++i) {
@@ -416,27 +412,37 @@ void aot_delegate_prepare(VM *vm, uint64_t delegate_bits) {
         d->trap_slots[i] = slot != ObjectShape::NoSlot ? static_cast<int32_t>(slot) : -1;
         d->trap_fn_raw[i] = 0;
         d->trap_fast_entry[i] = nullptr;
-        if (d->trap_slots[i] < 0 || static_cast<size_t>(d->trap_slots[i]) >= h->fields.size()) continue;
+        if (d->trap_slots[i] < 0 || static_cast<size_t>(d->trap_slots[i]) >= h->fields.size()) {
+            continue;
+        }
         const Value &trap = h->fields[static_cast<size_t>(d->trap_slots[i])];
-        if (!trap.is_function()) continue;
+        if (!trap.is_function()) {
+            continue;
+        }
         const FunctionData &fd = trap.get_function();
-        if (fd.jit_func_idx < 0 || static_cast<size_t>(fd.jit_func_idx) >= vm->chunk->functions.size() || (fd.captures && !fd.captures->empty())) continue;
+        if (fd.jit_func_idx < 0 || static_cast<size_t>(fd.jit_func_idx) >= vm->chunk->functions.size() || (fd.captures && !fd.captures->empty())) {
+            continue;
+        }
         const FunctionMeta *fast_func = &vm->chunk->functions[static_cast<uint32_t>(fd.jit_func_idx)];
-        if (fast_func->aot_fast_entry == nullptr || fast_func->rest_param_index >= 0) continue;
+        if (fast_func->aot_fast_entry == nullptr || fast_func->rest_param_index >= 0) {
+            continue;
+        }
         d->trap_fn_raw[i] = trap.raw_bits();
         d->trap_fast_entry[i] = reinterpret_cast<void *>(fast_func->aot_fast_entry);
-        if (i == 3) d->trap_call_no_escape = fast_func->param1_no_escape;
+        if (i == 3) {
+            d->trap_call_no_escape = fast_func->param1_no_escape;
+        }
     }
 }
 
 __attribute__((always_inline)) uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
     Value callee = Value::from_raw(callee_bits);
     DelegateData *d = callee.is_delegate() ? callee.get_delegate() : nullptr;
-    if (NARI_LIKELY(d && d->trap_fast_entry[3] != nullptr && d->trap_call_no_escape &&
-                    !vm->gdb_nari_active && vm->jit_call_depth < 512 &&
-                    !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() &&
-                    !Value::from_raw(a2).is_heap())) {
-        Value buf[3] = { Value::from_raw(a0), Value::from_raw(a1), Value::from_raw(a2) };
+    if (NARI_LIKELY(
+            d && d->trap_fast_entry[3] != nullptr && d->trap_call_no_escape && !vm->gdb_nari_active && vm->jit_call_depth < 512 &&
+            !Value::from_raw(a0).is_heap() && !Value::from_raw(a1).is_heap() && !Value::from_raw(a2).is_heap()
+        )) {
+        Value buf[3] = {Value::from_raw(a0), Value::from_raw(a1), Value::from_raw(a2)};
         ArrayObj arr_obj;
         arr_obj.type_tag = ValueTag::Array;
         arr_obj.v.storage_begin = buf;
@@ -444,19 +450,18 @@ __attribute__((always_inline)) uint64_t aot_call_delegate_3_prepared(VM *vm, uin
         arr_obj.v.storage_capacity = buf + 3;
         const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(&arr_obj);
         vm->jit_call_depth++;
-        const uint64_t rbits =
-            reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+        const uint64_t rbits = reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
         vm->jit_call_depth--;
         arr_obj.v.reset_empty_without_free();
-        if (NARI_UNLIKELY(vm->jit_bail)) return UINT64_MAX;
+        if (NARI_UNLIKELY(vm->jit_bail)) {
+            return UINT64_MAX;
+        }
         return rbits;
     }
     return UINT64_MAX;
 }
 
-__attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(
-    const char *pdata, size_t plen, const char *np, size_t nlen
-) {
+__attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(const char *pdata, size_t plen, const char *np, size_t nlen) {
     std::string out;
     out.reserve(plen + nlen);
     out.append(pdata, plen);
@@ -517,13 +522,14 @@ __attribute__((always_inline)) uint64_t aot_str_concat_str_int_raw(uint64_t str_
     const size_t total = plen + nlen;
     if (NARI_LIKELY(total <= 128)) {
         char out[128];
-        if (plen) std::memcpy(out, pdata, plen);
+        if (plen) {
+            std::memcpy(out, pdata, plen);
+        }
         std::memcpy(out + plen, np, nlen);
         return Value::make_string_sv(out, total).raw_bits();
     }
     return aot_str_concat_str_int_long(pdata, plen, np, nlen);
 }
-
 
 // AOT emitters pass stable, site-unique addresses emitted in LLVM IR. Object
 // ICs only use them as identity keys. Closure sites point to emitted capture
@@ -543,9 +549,7 @@ const void *aot_object_shape_for_site(void *vm_ptr, const void *site_ptr, uint32
     return vm->aot_object_shape_for_site(static_cast<const uint8_t *>(site_ptr), size, sidx);
 }
 
-const void *aot_object_shape_for_site6(
-    void *vm_ptr, const void *site_ptr, uint32_t size, uint64_t s01, uint64_t s23, uint64_t s45
-) {
+const void *aot_object_shape_for_site6(void *vm_ptr, const void *site_ptr, uint32_t size, uint64_t s01, uint64_t s23, uint64_t s45) {
     VM *vm = static_cast<VM *>(vm_ptr);
     uint32_t sidx[6] = {
         static_cast<uint32_t>(s01 & 0xFFFFFFFFu),
@@ -646,32 +650,52 @@ __attribute__((noinline)) Value invoke_builtin_variant_method(VM *vm, uint16_t m
         case BuiltinVariantMethod::ResultIsErr:
             return result_err ? Value::make_bool(true) : (result_ok ? Value::make_bool(false) : Value::none());
         case BuiltinVariantMethod::ResultExpect:
-            if (result_ok) return payload;
-            if (result_err) return pending_panic(vm, a0);
+            if (result_ok) {
+                return payload;
+            }
+            if (result_err) {
+                return pending_panic(vm, a0);
+            }
             return Value::none();
         case BuiltinVariantMethod::ResultUnwrap:
-            if (result_ok) return payload;
-            if (result_err) return pending_panic(vm, payload);
+            if (result_ok) {
+                return payload;
+            }
+            if (result_err) {
+                return pending_panic(vm, payload);
+            }
             return Value::none();
         case BuiltinVariantMethod::ResultUnwrapOr:
-            if (result_ok) return payload;
-            if (result_err) return a0;
+            if (result_ok) {
+                return payload;
+            }
+            if (result_err) {
+                return a0;
+            }
             return Value::none();
         case BuiltinVariantMethod::ResultUnwrapErr:
-            if (result_err) return payload;
-            if (result_ok) return pending_panic(vm, Value::make_string("Called unwrap_err on Ok value"));
+            if (result_err) {
+                return payload;
+            }
+            if (result_ok) {
+                return pending_panic(vm, Value::make_string("Called unwrap_err on Ok value"));
+            }
             return Value::none();
         case BuiltinVariantMethod::ResultMap:
             if (result_ok) {
                 result = invoke_method_callable(vm, a0, &payload, 1);
-                if (method_state_failed(vm)) return Value::none();
+                if (method_state_failed(vm)) {
+                    return Value::none();
+                }
                 return construct_named_variant(vm, "Result", "Ok", true, result);
             }
             return result_err ? recv : Value::none();
         case BuiltinVariantMethod::ResultMapErr:
             if (result_err) {
                 result = invoke_method_callable(vm, a0, &payload, 1);
-                if (method_state_failed(vm)) return Value::none();
+                if (method_state_failed(vm)) {
+                    return Value::none();
+                }
                 return construct_named_variant(vm, "Result", "Err", true, result);
             }
             return result_ok ? recv : Value::none();
@@ -690,21 +714,35 @@ __attribute__((noinline)) Value invoke_builtin_variant_method(VM *vm, uint16_t m
         case BuiltinVariantMethod::OptionIsNone:
             return option_none ? Value::make_bool(true) : (option_some ? Value::make_bool(false) : Value::none());
         case BuiltinVariantMethod::OptionExpect:
-            if (option_some) return payload;
-            if (option_none) return pending_panic(vm, a0);
+            if (option_some) {
+                return payload;
+            }
+            if (option_none) {
+                return pending_panic(vm, a0);
+            }
             return Value::none();
         case BuiltinVariantMethod::OptionUnwrap:
-            if (option_some) return payload;
-            if (option_none) return pending_panic(vm, Value::make_string("Called unwrap on None value"));
+            if (option_some) {
+                return payload;
+            }
+            if (option_none) {
+                return pending_panic(vm, Value::make_string("Called unwrap on None value"));
+            }
             return Value::none();
         case BuiltinVariantMethod::OptionUnwrapOr:
-            if (option_some) return payload;
-            if (option_none) return a0;
+            if (option_some) {
+                return payload;
+            }
+            if (option_none) {
+                return a0;
+            }
             return Value::none();
         case BuiltinVariantMethod::OptionMap:
             if (option_some) {
                 result = invoke_method_callable(vm, a0, &payload, 1);
-                if (method_state_failed(vm)) return Value::none();
+                if (method_state_failed(vm)) {
+                    return Value::none();
+                }
                 return construct_named_variant(vm, "Option", "Some", true, result);
             }
             return option_none ? construct_named_variant(vm, "Option", "None", false, Value::none()) : Value::none();
@@ -725,7 +763,9 @@ __attribute__((noinline)) Value invoke_builtin_variant_method(VM *vm, uint16_t m
         case BuiltinVariantMethod::OptionFilter:
             if (option_some) {
                 result = invoke_method_callable(vm, a0, &payload, 1);
-                if (method_state_failed(vm)) return Value::none();
+                if (method_state_failed(vm)) {
+                    return Value::none();
+                }
                 if (is_truthy(result)) {
                     return construct_named_variant(vm, "Option", "Some", true, payload);
                 }

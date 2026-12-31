@@ -132,9 +132,7 @@ struct NariAotEnumDecl {
 
 struct NariAotMetadata;
 typedef void (*NariAotLoadMetaFn)(const struct NariAotMetadata *, void *);
-typedef int (*NariAotInstantiateClassFn)(
-    void *vm, const char *name, uint64_t name_len, const void *args, uint64_t argc, uint64_t *out_bits
-);
+typedef int (*NariAotInstantiateClassFn)(void *vm, const char *name, uint64_t name_len, const void *args, uint64_t argc, uint64_t *out_bits);
 
 struct NariAotMetadata {
     const struct NariAotString *strings;

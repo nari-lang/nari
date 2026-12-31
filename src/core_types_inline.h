@@ -243,14 +243,16 @@ inline StringObj *GarbageCollector::pop_recycled_string_for(size_t len) noexcept
         StringObj *s = bucket[n - 1];
         if (NARI_UNLIKELY(s->cached_len != len && n >= 2)) {
             const size_t min_i = n > 4 ? n - 4 : 0;
-            for (size_t i = n - 2; ; --i) {
+            for (size_t i = n - 2;; --i) {
                 StringObj *cand = bucket[i];
                 if (cand->cached_len == len) {
                     bucket[i] = s;
                     bucket.pop_back();
                     return cand;
                 }
-                if (i == min_i) break;
+                if (i == min_i) {
+                    break;
+                }
             }
         }
         bucket.pop_back();

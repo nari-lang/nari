@@ -648,9 +648,9 @@ TypeAnnotationPtr TypeCheckerImpl::infer_expr(const Expr *expr, const TypeAnnota
                     }
                 }
                 if (!call->type_args.empty()) {
-                    const bool is_json_parse = (mem->member == "parse" && mem->object &&
-                                                mem->object->kind == ExprKind::Ident &&
-                                                static_cast<const IdentExpr *>(mem->object.get())->name == "JSON");
+                    const bool is_json_parse =
+                        (mem->member == "parse" && mem->object && mem->object->kind == ExprKind::Ident &&
+                         static_cast<const IdentExpr *>(mem->object.get())->name == "JSON");
                     if (is_json_parse && call->type_args.size() == 1) {
                         auto resolved_target = resolve_type(call->type_args[0].get());
                         auto res_ty = TypeAnnotation::make_named("Result");

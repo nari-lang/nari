@@ -3,11 +3,11 @@
 #include "runtime.h"
 
 struct NariAotBuiltinAccess {
-#define DEFINE_AOT_ACCESS(prefix, method) \
-    static uint64_t prefix##method(void *rt, void *argv, uint64_t argc, const void *call) { \
-        return static_cast<ScriptRuntime *>(rt) \
-            ->method(static_cast<Value *>(argv), static_cast<size_t>(argc), static_cast<const nari::CallExpr *>(call)) \
-            .raw_bits(); \
+#define DEFINE_AOT_ACCESS(prefix, method)                                                                                                                      \
+    static uint64_t prefix##method(void *rt, void *argv, uint64_t argc, const void *call) {                                                                    \
+        return static_cast<ScriptRuntime *>(rt)                                                                                                                \
+            ->method(static_cast<Value *>(argv), static_cast<size_t>(argc), static_cast<const nari::CallExpr *>(call))                                         \
+            .raw_bits();                                                                                                                                       \
     }
 #define DEFINE_AOT_GLOBAL_ACCESS(bname, method) DEFINE_AOT_ACCESS(bg_, method)
 #define DEFINE_AOT_METHOD_ACCESS(bname, method) DEFINE_AOT_ACCESS(bm_, method)
@@ -21,9 +21,9 @@ struct NariAotBuiltinAccess {
 #undef DEFINE_AOT_ACCESS
 };
 
-#define DEFINE_AOT_THUNK(export_prefix, access_prefix, method) \
-    extern "C" uint64_t export_prefix##method(void *rt, void *argv, uint64_t argc, const void *call) { \
-        return NariAotBuiltinAccess::access_prefix##method(rt, argv, argc, call); \
+#define DEFINE_AOT_THUNK(export_prefix, access_prefix, method)                                                                                                 \
+    extern "C" uint64_t export_prefix##method(void *rt, void *argv, uint64_t argc, const void *call) {                                                         \
+        return NariAotBuiltinAccess::access_prefix##method(rt, argv, argc, call);                                                                              \
     }
 #define DEFINE_AOT_GLOBAL_THUNK(bname, method) DEFINE_AOT_THUNK(nari_aot_bg_, bg_, method)
 #define DEFINE_AOT_METHOD_THUNK(bname, method) DEFINE_AOT_THUNK(nari_aot_bm_, bm_, method)

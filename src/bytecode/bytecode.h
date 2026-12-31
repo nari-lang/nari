@@ -571,30 +571,54 @@ class AotFlatPtrMap {
     using value_type = std::pair<K, V>;
     using iterator = typename std::vector<value_type>::iterator;
     using const_iterator = typename std::vector<value_type>::const_iterator;
-    iterator begin() { return items_.begin(); }
-    iterator end() { return items_.end(); }
-    const_iterator begin() const { return items_.begin(); }
-    const_iterator end() const { return items_.end(); }
-    bool empty() const { return items_.empty(); }
-    size_t size() const { return items_.size(); }
-    void clear() { items_.clear(); }
-    void reserve(size_t n) { items_.reserve(n); }
-    void emplace(const K &key, const V &val) { items_.emplace_back(key, val); }
+    iterator begin() {
+        return items_.begin();
+    }
+    iterator end() {
+        return items_.end();
+    }
+    const_iterator begin() const {
+        return items_.begin();
+    }
+    const_iterator end() const {
+        return items_.end();
+    }
+    bool empty() const {
+        return items_.empty();
+    }
+    size_t size() const {
+        return items_.size();
+    }
+    void clear() {
+        items_.clear();
+    }
+    void reserve(size_t n) {
+        items_.reserve(n);
+    }
+    void emplace(const K &key, const V &val) {
+        items_.emplace_back(key, val);
+    }
     iterator find(const K &key) {
         for (auto it = items_.begin(); it != items_.end(); ++it) {
-            if (it->first == key) return it;
+            if (it->first == key) {
+                return it;
+            }
         }
         return items_.end();
     }
     const_iterator find(const K &key) const {
         for (auto it = items_.begin(); it != items_.end(); ++it) {
-            if (it->first == key) return it;
+            if (it->first == key) {
+                return it;
+            }
         }
         return items_.end();
     }
     V &operator[](const K &key) {
         auto it = find(key);
-        if (it != items_.end()) return it->second;
+        if (it != items_.end()) {
+            return it->second;
+        }
         items_.emplace_back(key, V{});
         return items_.back().second;
     }
@@ -857,8 +881,10 @@ class VM {
 
   private:
     void rebuild_global_cache();
+
   public:
     void ensure_string_ic_caches();
+
   private:
     void gc_collect_roots();
 

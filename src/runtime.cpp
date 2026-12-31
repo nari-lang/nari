@@ -1,6 +1,6 @@
 #include "runtime.h"
-#include "bytecode/bytecode.h"
 #include "ast.h"
+#include "bytecode/bytecode.h"
 #include "int_overflow.h"
 #include "nari_ffi.h"
 #include "parser_api.h"

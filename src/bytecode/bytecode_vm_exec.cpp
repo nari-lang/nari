@@ -1018,9 +1018,7 @@ bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, c
     const FunctionData &fd = func.get_function();
     const std::string &fname = fd.name;
     if (fd.variant_method_fn) {
-        Value result = fd.variant_method_fn(
-            this, fd.variant_method_id, receiver ? *receiver : Value::none(), args.data(), args.size()
-        );
+        Value result = fd.variant_method_fn(this, fd.variant_method_id, receiver ? *receiver : Value::none(), args.data(), args.size());
         return push_builtin_result(std::move(result));
     }
     ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
@@ -2440,15 +2438,10 @@ bool VM::run(Chunk *compiled_chunk) {
         },
         this
     };
-    runtime->external_global_lookup = {
-        +[](void *ctx, const std::string &name) -> Value { return static_cast<VM *>(ctx)->get_global(name); },
-        this
-    };
+    runtime->external_global_lookup = {+[](void *ctx, const std::string &name) -> Value { return static_cast<VM *>(ctx)->get_global(name); }, this};
 #ifndef NARI_BYTECODE_ONLY
     runtime->external_eval_source = {
-        +[](void *ctx, const FuncList &funcs, const std::string &entry_name) -> Value {
-            return static_cast<VM *>(ctx)->eval_compile_run(funcs, entry_name);
-        },
+        +[](void *ctx, const FuncList &funcs, const std::string &entry_name) -> Value { return static_cast<VM *>(ctx)->eval_compile_run(funcs, entry_name); },
         this
     };
 #endif

@@ -1,5 +1,6 @@
 #include "aot/aot_compiler.h"
 #include "aot/aot_abi.h"
+#include "aot/llvm_dyn.h"
 #include "aot/llvm_emitter.h"
 
 #include "bytecode/bytecode.h"
@@ -14,6 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#ifdef __linux__
+#include <glob.h>
+#endif
 #include <memory>
 #include <queue>
 #include <string>
@@ -30,7 +34,9 @@ namespace aot {
 
 static std::string find_file_in_runtime_dirs(const char *argv0, const char *filename) {
     auto check_dir = [filename](const std::string &dir) -> std::string {
-        if (dir.empty()) return {};
+        if (dir.empty()) {
+            return {};
+        }
         std::string cand = dir + (dir.back() == '/' ? "" : "/") + filename;
         return ::access(cand.c_str(), R_OK) == 0 ? cand : std::string();
     };
@@ -43,12 +49,16 @@ static std::string find_file_in_runtime_dirs(const char *argv0, const char *file
         size_t slash = dir.rfind('/');
         if (slash != std::string::npos) {
             dir.resize(slash);
-            if (std::string found = check_dir(dir); !found.empty()) return found;
+            if (std::string found = check_dir(dir); !found.empty()) {
+                return found;
+            }
             size_t up = dir.rfind('/');
             if (up != std::string::npos) {
                 std::string parent = (up == 0) ? std::string("/") : dir.substr(0, up);
-                for (const char *sub : { "lib", "lib64" }) {
-                    if (std::string found = check_dir(parent + "/" + sub); !found.empty()) return found;
+                for (const char *sub : {"lib", "lib64"}) {
+                    if (std::string found = check_dir(parent + "/" + sub); !found.empty()) {
+                        return found;
+                    }
                 }
             }
         }
@@ -59,12 +69,16 @@ static std::string find_file_in_runtime_dirs(const char *argv0, const char *file
         size_t slash = dir.rfind('/');
         if (slash != std::string::npos) {
             dir.resize(slash);
-            if (std::string found = check_dir(dir); !found.empty()) return found;
+            if (std::string found = check_dir(dir); !found.empty()) {
+                return found;
+            }
         }
     }
 
 #ifdef NARI_AOT_BUILD_DIR
-    if (std::string found = check_dir(NARI_AOT_BUILD_DIR); !found.empty()) return found;
+    if (std::string found = check_dir(NARI_AOT_BUILD_DIR); !found.empty()) {
+        return found;
+    }
 #endif
 
     if (::access(filename, R_OK) == 0) {
@@ -72,6 +86,176 @@ static std::string find_file_in_runtime_dirs(const char *argv0, const char *file
     }
     return {};
 }
+
+#ifdef __linux__
+struct LinuxLinkTools {
+    std::string mold;
+    std::string crt1;
+    std::string crti;
+    std::string crtn;
+    std::string crtbegin;
+    std::string crtend;
+    std::string dynamic_linker;
+    std::string llvm_gold;
+    std::vector<std::string> lib_dirs;
+};
+
+static std::string linux_path_dirname(const std::string &path) {
+    size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) {
+        return ".";
+    }
+    if (slash == 0) {
+        return "/";
+    }
+    return path.substr(0, slash);
+}
+
+static std::vector<std::string> linux_glob(const char *pattern) {
+    std::vector<std::string> result;
+    glob_t g{};
+    if (::glob(pattern, 0, nullptr, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; ++i) {
+            if (g.gl_pathv[i]) {
+                result.emplace_back(g.gl_pathv[i]);
+            }
+        }
+    }
+    ::globfree(&g);
+    return result;
+}
+
+static bool linux_find_in_dirs(const std::vector<std::string> &dirs, const char *name, std::string &out) {
+    for (const std::string &dir : dirs) {
+        std::string path = dir + "/" + name;
+        if (::access(path.c_str(), R_OK) == 0) {
+            out = std::move(path);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
+    std::vector<std::string> mold_candidates;
+    if (const char *env = std::getenv("NARI_MOLD")) {
+        if (*env) {
+            mold_candidates.emplace_back(env);
+        }
+    }
+    for (const char *name : {"ld.mold", "mold"}) {
+        std::string found = find_file_in_runtime_dirs(argv0, name);
+        if (!found.empty()) {
+            mold_candidates.push_back(std::move(found));
+        }
+    }
+    for (const char *path : {"/usr/bin/ld.mold", "/usr/bin/mold", "/usr/local/bin/mold"}) {
+        mold_candidates.emplace_back(path);
+    }
+    for (const std::string &cand : mold_candidates) {
+        if (::access(cand.c_str(), X_OK) == 0) {
+            tools.mold = cand;
+            break;
+        }
+    }
+    if (tools.mold.empty()) {
+        return false;
+    }
+
+    std::vector<std::string> dirs;
+    for (const char *dir : {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/lib/x86_64-linux-gnu", "/lib64", "/usr/lib", "/lib", "/usr/local/lib"}) {
+        if (::access(dir, R_OK) == 0) {
+            dirs.emplace_back(dir);
+        }
+    }
+
+    std::string crt_dir;
+#if defined(__x86_64__)
+    const char *gcc_crt_patterns[] = {
+        "/usr/lib/gcc/x86_64-linux-gnu/*/crtbegin.o",
+        "/usr/lib/gcc/x86_64-pc-linux-gnu/*/crtbegin.o",
+        "/usr/lib/gcc/x86_64*-linux-gnu/*/crtbegin.o",
+    };
+#elif defined(__aarch64__)
+    const char *gcc_crt_patterns[] = {
+        "/usr/lib/gcc/aarch64-linux-gnu/*/crtbegin.o",
+        "/usr/lib/gcc/aarch64*-linux-gnu/*/crtbegin.o",
+    };
+#else
+    const char *gcc_crt_patterns[] = {nullptr};
+#endif
+    for (const char *pattern : gcc_crt_patterns) {
+        if (!pattern) {
+            continue;
+        }
+        for (const std::string &match : linux_glob(pattern)) {
+            std::string dir = linux_path_dirname(match);
+            if (::access((dir + "/crtend.o").c_str(), R_OK) == 0) {
+                crt_dir = std::move(dir);
+            }
+        }
+    }
+    if (!crt_dir.empty()) {
+        dirs.push_back(crt_dir);
+        tools.crtbegin = crt_dir + "/crtbegin.o";
+        tools.crtend = crt_dir + "/crtend.o";
+    }
+
+    if (!linux_find_in_dirs(dirs, "crt1.o", tools.crt1)) {
+        return false;
+    }
+    if (!linux_find_in_dirs(dirs, "crti.o", tools.crti)) {
+        return false;
+    }
+    if (!linux_find_in_dirs(dirs, "crtn.o", tools.crtn)) {
+        return false;
+    }
+    if (tools.crtbegin.empty() || tools.crtend.empty()) {
+        return false;
+    }
+
+    for (const char *ld : {"/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/usr/lib64/ld-linux-x86-64.so.2"}) {
+        if (::access(ld, R_OK) == 0) {
+            tools.dynamic_linker = ld;
+            break;
+        }
+    }
+    if (tools.dynamic_linker.empty()) {
+        return false;
+    }
+
+    std::vector<std::string> gold_candidates;
+    if (const char *env = std::getenv("NARI_LLVMGOLD")) {
+        if (*env) {
+            gold_candidates.emplace_back(env);
+        }
+    }
+    std::string dyn_lib = llvm_dyn_library_path();
+    if (!dyn_lib.empty()) {
+        std::string dir = linux_path_dirname(dyn_lib);
+        gold_candidates.push_back(dir + "/LLVMgold.so");
+        std::string parent = linux_path_dirname(dir);
+        if (parent != dir) {
+            gold_candidates.push_back(parent + "/LLVMgold.so");
+        }
+    }
+    for (const char *path : {"/usr/lib/LLVMgold.so", "/usr/lib64/LLVMgold.so", "/usr/lib/bfd-plugins/LLVMgold.so"}) {
+        gold_candidates.emplace_back(path);
+    }
+    for (const std::string &match : linux_glob("/usr/lib/llvm-*/lib/LLVMgold.so")) {
+        gold_candidates.push_back(match);
+    }
+    for (const std::string &cand : gold_candidates) {
+        if (::access(cand.c_str(), R_OK) == 0) {
+            tools.llvm_gold = cand;
+            break;
+        }
+    }
+
+    tools.lib_dirs = std::move(dirs);
+    return true;
+}
+#endif
 
 namespace {
 
@@ -90,25 +274,29 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
     using namespace nari::bytecode;
     SubsystemUsage u;
     for (const std::string &s : chunk.strings) {
-        if (s == "eval") u.uses_eval = true;
-        else if (s == "Delegate" || s.rfind("delegate_", 0) == 0) u.uses_delegate = true;
-        else if (s.rfind("__regex_", 0) == 0 || s == "Regex") u.uses_regex = true;
-        else if (s.rfind("__archive_", 0) == 0 || s == "Archive") { u.uses_archive = true; u.uses_io = true; }
-        else if (s.rfind("__ffi_", 0) == 0 || s == "ffi") u.uses_ffi = true;
-        else if (s.rfind("__hash_", 0) == 0 || s == "Hash") u.uses_hash = true;
-        else if (s.rfind("__http_", 0) == 0 || s == "HTTP" || s == "http" || s == "http_get" || s == "http_post" ||
-                 s == "http_fetch" || s == "http_request" || s.rfind("__net_", 0) == 0 || s == "Net" || s == "net") {
+        if (s == "eval") {
+            u.uses_eval = true;
+        } else if (s == "Delegate" || s.rfind("delegate_", 0) == 0) {
+            u.uses_delegate = true;
+        } else if (s.rfind("__regex_", 0) == 0 || s == "Regex") {
+            u.uses_regex = true;
+        } else if (s.rfind("__archive_", 0) == 0 || s == "Archive") {
+            u.uses_archive = true;
+            u.uses_io = true;
+        } else if (s.rfind("__ffi_", 0) == 0 || s == "ffi") {
+            u.uses_ffi = true;
+        } else if (s.rfind("__hash_", 0) == 0 || s == "Hash") {
+            u.uses_hash = true;
+        } else if (s.rfind("__http_", 0) == 0 || s == "HTTP" || s == "http" || s == "http_get" || s == "http_post" || s == "http_fetch" ||
+                   s == "http_request" || s.rfind("__net_", 0) == 0 || s == "Net" || s == "net") {
             u.uses_http = true;
             u.uses_io = true;
-        } else if (s.rfind("__fs_", 0) == 0 || s.rfind("__udp_", 0) == 0 || s == "__process_exec" ||
-                   s == "__process_stdin" || s == "<std>/fs" || s == "<std>/io" || s == "<std>/net" ||
-                   s == "sleep" || s == "setTimeout" || s == "setInterval" || s == "set_timeout" ||
-                   s == "set_interval" || s == "clear_interval" || s == "readFile" || s == "read_file" ||
-                   s == "writeFile" || s == "write_file" || s == "appendFile" || s == "append_file" ||
-                   s == "listDir" || s == "list_dir" || s == "mkdirAll" || s == "mkdir_all" ||
-                   s == "deleteFile" || s == "delete_file" || s == "fileExists" || s == "file_exists" ||
-                   s == "isDirectory" || s == "is_directory" || s == "isSymlink" || s == "is_symlink" ||
-                   s == "rename" || s == "exec" || s == "stdin") {
+        } else if (s.rfind("__fs_", 0) == 0 || s.rfind("__udp_", 0) == 0 || s == "__process_exec" || s == "__process_stdin" || s == "<std>/fs" ||
+                   s == "<std>/io" || s == "<std>/net" || s == "sleep" || s == "setTimeout" || s == "setInterval" || s == "set_timeout" ||
+                   s == "set_interval" || s == "clear_interval" || s == "readFile" || s == "read_file" || s == "writeFile" || s == "write_file" ||
+                   s == "appendFile" || s == "append_file" || s == "listDir" || s == "list_dir" || s == "mkdirAll" || s == "mkdir_all" || s == "deleteFile" ||
+                   s == "delete_file" || s == "fileExists" || s == "file_exists" || s == "isDirectory" || s == "is_directory" || s == "isSymlink" ||
+                   s == "is_symlink" || s == "rename" || s == "exec" || s == "stdin") {
             u.uses_io = true;
         }
     }
@@ -117,7 +305,9 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t size = decoded_instruction_size(code, pc);
-            if (size == 0) break;
+            if (size == 0) {
+                break;
+            }
             if (op == OpCode::OP_MAKE_REGEX) {
                 u.uses_regex = true;
             } else if (op == OpCode::OP_SPAWN) {
@@ -141,9 +331,10 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
             for (size_t pc = 0; pc < code.size();) {
                 const OpCode op = static_cast<OpCode>(code[pc]);
                 const size_t size = decoded_instruction_size(code, pc);
-                if (size == 0) break;
-                if ((op == OpCode::OP_LOAD_GLOBAL || op == OpCode::OP_STORE_GLOBAL || op == OpCode::OP_STR_APPEND_GLOBAL) &&
-                    pc + 3 <= code.size()) {
+                if (size == 0) {
+                    break;
+                }
+                if ((op == OpCode::OP_LOAD_GLOBAL || op == OpCode::OP_STORE_GLOBAL || op == OpCode::OP_STR_APPEND_GLOBAL) && pc + 3 <= code.size()) {
                     const uint16_t idx = static_cast<uint16_t>((code[pc + 1] << 8) | code[pc + 2]);
                     if (idx == eval_idx) {
                         u.uses_eval = true;
@@ -152,7 +343,9 @@ static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
                 }
                 pc += size;
             }
-            if (u.uses_eval) break;
+            if (u.uses_eval) {
+                break;
+            }
         }
     }
     return u;
@@ -174,8 +367,11 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
     for (uint32_t i = 0; i < nfuncs; ++i) {
         const auto &fm = chunk.functions[i];
         funcs_by_name[fm.name].push_back(i);
-        if (fm.name == "<main>") main_idx = i;
-        else if (fm.name == "__stdlib_init__") stdlib_init_idx = i;
+        if (fm.name == "<main>") {
+            main_idx = i;
+        } else if (fm.name == "__stdlib_init__") {
+            stdlib_init_idx = i;
+        }
     }
     if (main_idx == UINT32_MAX) {
         main_idx = static_cast<uint32_t>(nfuncs - 1);
@@ -184,7 +380,9 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
     std::unordered_map<std::string, std::vector<uint32_t>> class_methods;
     for (const auto &entry : Parser::get_all_registered_classes()) {
         const ClassDecl *cd = entry.second;
-        if (!cd) continue;
+        if (!cd) {
+            continue;
+        }
         auto &vec = class_methods[cd->name];
         for (const ClassDecl *cur = cd; cur != nullptr;) {
             const std::string prefix = cur->name + ".";
@@ -212,11 +410,12 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t size = decoded_instruction_size(code, pc);
-            if (size == 0) break;
+            if (size == 0) {
+                break;
+            }
             if (op == OpCode::OP_LOAD_CONST && pc + 3 <= code.size()) {
                 const uint16_t cidx = static_cast<uint16_t>((code[pc + 1] << 8) | code[pc + 2]);
-                if (cidx < fn.constants.size() && fn.constants[cidx].type == Constant::Type::STRING &&
-                    fn.constants[cidx].string_idx < chunk.strings.size()) {
+                if (cidx < fn.constants.size() && fn.constants[cidx].type == Constant::Type::STRING && fn.constants[cidx].string_idx < chunk.strings.size()) {
                     pending_key = chunk.strings[fn.constants[cidx].string_idx];
                 } else {
                     pending_key.clear();
@@ -249,19 +448,29 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
         }
     };
     auto trigger_key = [&](const std::string &key) {
-        if (!triggered_keys.insert(key).second) return;
+        if (!triggered_keys.insert(key).second) {
+            return;
+        }
         if (auto it = keyed_stdlib_funcs.find(key); it != keyed_stdlib_funcs.end()) {
-            for (uint32_t fidx : it->second) mark(fidx);
+            for (uint32_t fidx : it->second) {
+                mark(fidx);
+            }
         }
         if (auto cit = class_methods.find(key); cit != class_methods.end()) {
-            for (uint32_t fidx : cit->second) mark(fidx);
+            for (uint32_t fidx : cit->second) {
+                mark(fidx);
+            }
         }
     };
 
     mark(main_idx);
-    if (stdlib_init_idx != UINT32_MAX && include_stdlib_init) mark(stdlib_init_idx);
+    if (stdlib_init_idx != UINT32_MAX && include_stdlib_init) {
+        mark(stdlib_init_idx);
+    }
     if (auto sit = funcs_by_name.find("start"); sit != funcs_by_name.end()) {
-        for (uint32_t fidx : sit->second) mark(fidx);
+        for (uint32_t fidx : sit->second) {
+            mark(fidx);
+        }
     }
     for (uint32_t i = 0; i < nfuncs; ++i) {
         const std::string &nm = chunk.functions[i].name;
@@ -291,10 +500,10 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t size = decoded_instruction_size(code, pc);
-            if (size == 0) break;
-            auto read_u16 = [&](size_t off) -> uint16_t {
-                return static_cast<uint16_t>((code[pc + off] << 8) | code[pc + off + 1]);
-            };
+            if (size == 0) {
+                break;
+            }
+            auto read_u16 = [&](size_t off) -> uint16_t { return static_cast<uint16_t>((code[pc + off] << 8) | code[pc + off + 1]); };
             switch (op) {
                 case OpCode::OP_LOAD_GLOBAL:
                 case OpCode::OP_STORE_GLOBAL:
@@ -305,25 +514,35 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
                             const std::string &name = chunk.strings[sidx];
                             if (auto fit = funcs_by_name.find(name); fit != funcs_by_name.end()) {
                                 for (uint32_t fidx : fit->second) {
-                                    if (!is_stdlib_init || !deferred_stdlib_funcs.count(fidx)) mark(fidx);
+                                    if (!is_stdlib_init || !deferred_stdlib_funcs.count(fidx)) {
+                                        mark(fidx);
+                                    }
                                 }
                             }
                             if (auto cit = class_methods.find(name); cit != class_methods.end()) {
-                                for (uint32_t fidx : cit->second) mark(fidx);
+                                for (uint32_t fidx : cit->second) {
+                                    mark(fidx);
+                                }
                             }
-                            if (!is_stdlib_init) trigger_key(name);
+                            if (!is_stdlib_init) {
+                                trigger_key(name);
+                            }
                         }
                     }
                     break;
                 case OpCode::OP_MAKE_CLOSURE:
-                    if (pc + 3 <= code.size()) mark(read_u16(1));
+                    if (pc + 3 <= code.size()) {
+                        mark(read_u16(1));
+                    }
                     break;
                 case OpCode::OP_GET_PROPERTY:
                 case OpCode::OP_SET_PROPERTY:
                 case OpCode::OP_CALL_METHOD:
                     if (pc + 3 <= code.size()) {
                         const uint16_t sidx = read_u16(1);
-                        if (sidx < chunk.strings.size()) trigger_key(chunk.strings[sidx]);
+                        if (sidx < chunk.strings.size()) {
+                            trigger_key(chunk.strings[sidx]);
+                        }
                     }
                     break;
                 case OpCode::OP_NEW_INSTANCE:
@@ -331,7 +550,9 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
                         const uint16_t sidx = read_u16(1);
                         if (sidx < chunk.strings.size()) {
                             if (auto cit = class_methods.find(chunk.strings[sidx]); cit != class_methods.end()) {
-                                for (uint32_t fidx : cit->second) mark(fidx);
+                                for (uint32_t fidx : cit->second) {
+                                    mark(fidx);
+                                }
                             }
                         }
                     }
@@ -349,23 +570,31 @@ static std::vector<bool> compute_reachable_functions(const nari::bytecode::Chunk
 // replace MakeObject and property loads with direct local slots when safe
 static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::bytecode::FunctionMeta &fm) {
     using namespace nari::jit::ir;
-    if (f.blocks.empty() || f.num_slots <= f.num_params) return false;
+    if (f.blocks.empty() || f.num_slots <= f.num_params) {
+        return false;
+    }
 
     // count value uses and track local slot reads and writes
     std::vector<uint32_t> val_uses(f.insts.size(), 0);
     std::vector<ValueId> slot_store_val(f.num_slots, InvalidValue);
     std::vector<uint32_t> slot_write_count(f.num_slots, 0);
     std::vector<bool> slot_bad(f.num_slots, false);
-    for (uint32_t s = 0; s < f.num_params && s < f.num_slots; ++s) slot_bad[s] = true;
+    for (uint32_t s = 0; s < f.num_params && s < f.num_slots; ++s) {
+        slot_bad[s] = true;
+    }
     for (uint32_t s = 0; s < f.captured_local_slots.size() && s < f.num_slots; ++s) {
-        if (f.captured_local_slots[s]) slot_bad[s] = true;
+        if (f.captured_local_slots[s]) {
+            slot_bad[s] = true;
+        }
     }
 
     for (const Block &b : f.blocks) {
         auto scan = [&](ValueId vid) {
             const Inst &in = f.inst(vid);
             for (ValueId op : in.operands) {
-                if (op >= 0 && static_cast<size_t>(op) < val_uses.size()) val_uses[op]++;
+                if (op >= 0 && static_cast<size_t>(op) < val_uses.size()) {
+                    val_uses[op]++;
+                }
             }
             switch (in.op) {
                 case Op::StoreSlot:
@@ -379,19 +608,31 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
                 case Op::StoreNSlot:
                 case Op::StoreCSlot:
                 case Op::StrAppendSlot:
-                    if (in.imm_u32 < f.num_slots) slot_bad[in.imm_u32] = true;
+                    if (in.imm_u32 < f.num_slots) {
+                        slot_bad[in.imm_u32] = true;
+                    }
                     break;
                 case Op::CopySlot:
-                    if (in.imm_u32 < f.num_slots) slot_bad[in.imm_u32] = true;
-                    if (static_cast<uint32_t>(in.imm_int) < f.num_slots) slot_bad[static_cast<uint32_t>(in.imm_int)] = true;
+                    if (in.imm_u32 < f.num_slots) {
+                        slot_bad[in.imm_u32] = true;
+                    }
+                    if (static_cast<uint32_t>(in.imm_int) < f.num_slots) {
+                        slot_bad[static_cast<uint32_t>(in.imm_int)] = true;
+                    }
                     break;
                 default:
                     break;
             }
         };
-        for (ValueId p : b.phis) scan(p);
-        for (ValueId vid : b.insts) scan(vid);
-        if (b.terminator != InvalidValue) scan(b.terminator);
+        for (ValueId p : b.phis) {
+            scan(p);
+        }
+        for (ValueId vid : b.insts) {
+            scan(vid);
+        }
+        if (b.terminator != InvalidValue) {
+            scan(b.terminator);
+        }
     }
 
     // every LoadSlot use must feed LoadProperty
@@ -401,7 +642,9 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
             const Inst &in = f.inst(vid);
             for (size_t i = 0; i < in.operands.size(); ++i) {
                 ValueId op = in.operands[i];
-                if (op < 0 || static_cast<size_t>(op) >= f.insts.size()) continue;
+                if (op < 0 || static_cast<size_t>(op) >= f.insts.size()) {
+                    continue;
+                }
                 const Inst &oin = f.inst(op);
                 if (oin.op == Op::LoadSlot && oin.imm_u32 < f.num_slots) {
                     if (in.op == Op::LoadProperty && i == 0) {
@@ -412,9 +655,15 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
                 }
             }
         };
-        for (ValueId p : b.phis) check_uses(p);
-        for (ValueId vid : b.insts) check_uses(vid);
-        if (b.terminator != InvalidValue) check_uses(b.terminator);
+        for (ValueId p : b.phis) {
+            check_uses(p);
+        }
+        for (ValueId vid : b.insts) {
+            check_uses(vid);
+        }
+        if (b.terminator != InvalidValue) {
+            check_uses(b.terminator);
+        }
     }
 
     // MakeObject must only be used by StoreSlot and optional Pop
@@ -422,24 +671,42 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
     for (const Block &b : f.blocks) {
         auto scan_esc = [&](ValueId vid) {
             const Inst &in = f.inst(vid);
-            if (in.op == Op::StoreSlot || in.op == Op::Pop) return;
+            if (in.op == Op::StoreSlot || in.op == Op::Pop) {
+                return;
+            }
             for (ValueId op : in.operands) {
-                if (op >= 0 && static_cast<size_t>(op) < non_store_pop_uses.size()) non_store_pop_uses[op]++;
+                if (op >= 0 && static_cast<size_t>(op) < non_store_pop_uses.size()) {
+                    non_store_pop_uses[op]++;
+                }
             }
         };
-        for (ValueId p : b.phis) scan_esc(p);
-        for (ValueId vid : b.insts) scan_esc(vid);
-        if (b.terminator != InvalidValue) scan_esc(b.terminator);
+        for (ValueId p : b.phis) {
+            scan_esc(p);
+        }
+        for (ValueId vid : b.insts) {
+            scan_esc(vid);
+        }
+        if (b.terminator != InvalidValue) {
+            scan_esc(b.terminator);
+        }
     }
 
     bool any_changed = false;
     for (uint32_t s = f.num_params; s < f.num_slots; ++s) {
-        if (slot_bad[s] || slot_write_count[s] != 1 || slot_lp_count[s] == 0) continue;
+        if (slot_bad[s] || slot_write_count[s] != 1 || slot_lp_count[s] == 0) {
+            continue;
+        }
         ValueId obj_vid = slot_store_val[s];
-        if (obj_vid < 0 || static_cast<size_t>(obj_vid) >= f.insts.size()) continue;
-        if (non_store_pop_uses[obj_vid] != 0) continue;
+        if (obj_vid < 0 || static_cast<size_t>(obj_vid) >= f.insts.size()) {
+            continue;
+        }
+        if (non_store_pop_uses[obj_vid] != 0) {
+            continue;
+        }
         const Inst &mo = f.inst(obj_vid);
-        if (mo.op != Op::MakeObject || mo.imm_u32 == 0 || mo.imm_u32 > 8 || mo.operands.size() != mo.imm_u32 * 2) continue;
+        if (mo.op != Op::MakeObject || mo.imm_u32 == 0 || mo.imm_u32 > 8 || mo.operands.size() != mo.imm_u32 * 2) {
+            continue;
+        }
 
         // keys must be distinct string constants
         std::unordered_map<uint32_t, uint32_t> key_to_field_slot;
@@ -448,8 +715,7 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
         bool keys_ok = true;
         for (uint32_t p = 0; p < mo.imm_u32; ++p) {
             const Inst &kin = f.inst(mo.operands[p * 2]);
-            if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() ||
-                fm.constants[kin.imm_u32].type != nari::bytecode::Constant::Type::STRING) {
+            if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() || fm.constants[kin.imm_u32].type != nari::bytecode::Constant::Type::STRING) {
                 keys_ok = false;
                 break;
             }
@@ -462,7 +728,9 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
             key_to_field_slot[sidx] = new_slot;
             field_vals.push_back(mo.operands[p * 2 + 1]);
         }
-        if (!keys_ok) continue;
+        if (!keys_ok) {
+            continue;
+        }
 
         // allocate field slots
         const uint32_t base_slot = f.num_slots;
@@ -486,7 +754,7 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
                         Inst st;
                         st.op = Op::StoreSlot;
                         st.imm_u32 = base_slot + p;
-                        st.operands = { field_vals[p] };
+                        st.operands = {field_vals[p]};
                         st.result = InvalidValue;
                         st.type = Ty::Unknown;
                         ValueId st_id = static_cast<ValueId>(f.insts.size());
@@ -556,51 +824,15 @@ static std::string find_conan_lib(const char *rel_path) {
     std::string base = NARI_AOT_CONAN_DIR;
     if (!base.empty()) {
         std::string full = base + "/" + rel_path;
-        if (::access(full.c_str(), R_OK) == 0) return full;
+        if (::access(full.c_str(), R_OK) == 0) {
+            return full;
+        }
     }
 #endif
     return {};
 }
 
 } // namespace
-
-static int run_processes_parallel(const std::vector<std::vector<std::string>> &cmds, size_t max_jobs) {
-    if (cmds.empty()) return 0;
-    if (cmds.size() == 1 || max_jobs <= 1) {
-        for (const auto &c : cmds) {
-            int rc = run_process(c);
-            if (rc != 0) return rc;
-        }
-        return 0;
-    }
-    size_t next = 0;
-    size_t active = 0;
-    int first_err = 0;
-    while (next < cmds.size() || active > 0) {
-        while (next < cmds.size() && active < max_jobs && first_err == 0) {
-            pid_t pid = spawn_process(cmds[next++]);
-            if (pid < 0) {
-                first_err = -1;
-                break;
-            }
-            ++active;
-        }
-        if (active > 0) {
-            int status = 0;
-            pid_t done = ::waitpid(-1, &status, 0);
-            if (done > 0) {
-                --active;
-                int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-                if (rc != 0 && first_err == 0) {
-                    first_err = rc;
-                }
-            } else {
-                break;
-            }
-        }
-    }
-    return first_err;
-}
 
 // Prune unused prelude setup from straight-line __stdlib_init__ code.
 static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::Chunk &dst, const std::vector<bool> &prelim_reachable) {
@@ -620,20 +852,30 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
     std::unordered_set<std::string> needed_globals;
     std::unordered_set<std::string> used_strings;
     auto add_sid = [&](uint16_t sidx) {
-        if (sidx < src.strings.size()) used_strings.insert(src.strings[sidx]);
+        if (sidx < src.strings.size()) {
+            used_strings.insert(src.strings[sidx]);
+        }
     };
     for (uint32_t fi = 0; fi < src.functions.size(); ++fi) {
-        if (fi == init_idx) continue;
-        if (fi >= prelim_reachable.size() || !prelim_reachable[fi]) continue;
+        if (fi == init_idx) {
+            continue;
+        }
+        if (fi >= prelim_reachable.size() || !prelim_reachable[fi]) {
+            continue;
+        }
         const FunctionMeta &fn = src.functions[fi];
         for (const Constant &c : fn.constants) {
-            if (c.type == Constant::Type::STRING) add_sid(static_cast<uint16_t>(c.string_idx));
+            if (c.type == Constant::Type::STRING) {
+                add_sid(static_cast<uint16_t>(c.string_idx));
+            }
         }
         const ByteArray &code = fn.code;
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t sz = decoded_instruction_size(code, pc);
-            if (sz == 0) break;
+            if (sz == 0) {
+                break;
+            }
             if (pc + 3 <= code.size()) {
                 const uint16_t op16 = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
                 switch (op) {
@@ -641,7 +883,9 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
                     case OpCode::OP_STORE_GLOBAL:
                     case OpCode::OP_STR_APPEND_GLOBAL:
                         add_sid(op16);
-                        if (op16 < src.strings.size()) needed_globals.insert(src.strings[op16]);
+                        if (op16 < src.strings.size()) {
+                            needed_globals.insert(src.strings[op16]);
+                        }
                         break;
                     case OpCode::OP_GET_PROPERTY:
                     case OpCode::OP_SET_PROPERTY:
@@ -663,7 +907,9 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
                         }
                         break;
                     case OpCode::OP_FORMAT_VALUE:
-                        if (op16 != 0xFFFF) add_sid(op16);
+                        if (op16 != 0xFFFF) {
+                            add_sid(op16);
+                        }
                         break;
                     case OpCode::OP_LOAD_CONST:
                         if (op16 < fn.constants.size() && fn.constants[op16].type == Constant::Type::STRING) {
@@ -694,7 +940,9 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
     std::unordered_set<const EnumDecl *> needed_enums;
     for (const auto &entry : Parser::get_all_registered_enums()) {
         const EnumDecl *decl = entry.second;
-        if (!decl) continue;
+        if (!decl) {
+            continue;
+        }
         for (const auto &variant : decl->variants) {
             if (used_strings.count(variant.name) || used_strings.count(decl->name + "::" + variant.name)) {
                 needed_enums.insert(decl);
@@ -723,7 +971,9 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
                 break;
         }
         const size_t sz = decoded_instruction_size(code, pc);
-        if (sz == 0) return false;
+        if (sz == 0) {
+            return false;
+        }
         pc += sz;
     }
     (void)init_idx;
@@ -731,8 +981,12 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
     for (size_t pc = 0; pc < code.size();) {
         const OpCode op = static_cast<OpCode>(code[pc]);
         const size_t sz = decoded_instruction_size(code, pc);
-        if (sz == 0) return false;
-        if (op == OpCode::OP_LOAD_VAR) has_load_var = true;
+        if (sz == 0) {
+            return false;
+        }
+        if (op == OpCode::OP_LOAD_VAR) {
+            has_load_var = true;
+        }
         pc += sz;
     }
 
@@ -745,18 +999,20 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
     for (size_t pc = 0; pc < code.size();) {
         const OpCode op = static_cast<OpCode>(code[pc]);
         const size_t sz = decoded_instruction_size(code, pc);
-        if (sz == 0) return false;
+        if (sz == 0) {
+            return false;
+        }
         if (op == OpCode::OP_POP) {
-            stmts.push_back({ stmt_begin, pc + sz });
+            stmts.push_back({stmt_begin, pc + sz});
             stmt_begin = pc + sz;
         }
         pc += sz;
     }
-    if (stmt_begin < code.size()) stmts.push_back({ stmt_begin, code.size() });
+    if (stmt_begin < code.size()) {
+        stmts.push_back({stmt_begin, code.size()});
+    }
 
-    auto read_u16 = [&](size_t p) -> uint16_t {
-        return static_cast<uint16_t>((static_cast<uint16_t>(code[p]) << 8) | code[p + 1]);
-    };
+    auto read_u16 = [&](size_t p) -> uint16_t { return static_cast<uint16_t>((static_cast<uint16_t>(code[p]) << 8) | code[p + 1]); };
 
     ByteArray kept;
     for (const Stmt &st : stmts) {
@@ -787,8 +1043,7 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
                         break;
                     }
                     case OpCode::OP_LOAD_CONST:
-                        if (!saw_first_const && op16 < init_fn.constants.size() &&
-                            init_fn.constants[op16].type == Constant::Type::STRING &&
+                        if (!saw_first_const && op16 < init_fn.constants.size() && init_fn.constants[op16].type == Constant::Type::STRING &&
                             init_fn.constants[op16].string_idx < src.strings.size()) {
                             enum_arg = src.strings[init_fn.constants[op16].string_idx];
                             saw_first_const = true;
@@ -798,12 +1053,13 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
                         break;
                 }
             }
-            if (op == OpCode::OP_STORE_VAR) drops_local_cache = true;
+            if (op == OpCode::OP_STORE_VAR) {
+                drops_local_cache = true;
+            }
             pc += sz;
         }
         if (saw_builtin_reg) {
-            const bool synthesized_native =
-                enum_arg == "Result" || enum_arg == "Option" || enum_arg == "Error";
+            const bool synthesized_native = enum_arg == "Result" || enum_arg == "Option" || enum_arg == "Error";
             bool enum_needed = false;
             if (!synthesized_native) {
                 for (const auto &entry : Parser::get_all_registered_enums()) {
@@ -836,11 +1092,7 @@ static bool prune_stdlib_init(const nari::bytecode::Chunk &src, nari::bytecode::
 // Build a dense AOT chunk with only reachable functions and referenced data.
 // Remaps function, string, and constant indices to match emitted native code.
 static bool compact_chunk_for_aot(
-    const nari::bytecode::Chunk &src,
-    const std::vector<bool> &reachable,
-    nari::bytecode::Chunk &out,
-    size_t &pruned_count,
-    std::string &error
+    const nari::bytecode::Chunk &src, const std::vector<bool> &reachable, nari::bytecode::Chunk &out, size_t &pruned_count, std::string &error
 ) {
     using namespace nari::bytecode;
     pruned_count = 0;
@@ -853,7 +1105,9 @@ static bool compact_chunk_for_aot(
             func_remap[i] = static_cast<uint32_t>(out.functions.size());
             out.functions.push_back(src.functions[i]);
         } else {
-            if (!is_enum_ctor) ++pruned_count;
+            if (!is_enum_ctor) {
+                ++pruned_count;
+            }
         }
     }
     if (out.functions.empty()) {
@@ -872,10 +1126,14 @@ static bool compact_chunk_for_aot(
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t sz = decoded_instruction_size(code, pc);
-            if (sz == 0) break;
+            if (sz == 0) {
+                break;
+            }
             if (op == OpCode::OP_LOAD_CONST && pc + 3 <= code.size()) {
                 const uint16_t cidx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
-                if (cidx < used.size()) used[cidx] = 1;
+                if (cidx < used.size()) {
+                    used[cidx] = 1;
+                }
             }
             pc += sz;
         }
@@ -885,12 +1143,18 @@ static bool compact_chunk_for_aot(
     // Mark strings referenced by live code and constants.
     std::vector<uint8_t> str_used(src.strings.size(), 0);
     auto mark_str = [&](uint32_t idx) {
-        if (idx < str_used.size()) str_used[idx] = 1;
+        if (idx < str_used.size()) {
+            str_used[idx] = 1;
+        }
     };
     for (size_t fi = 0; fi < nfuncs; ++fi) {
-        if (func_remap[fi] == UINT32_MAX) continue;
+        if (func_remap[fi] == UINT32_MAX) {
+            continue;
+        }
         const FunctionMeta &fn = src.functions[fi];
-        if (!fn.variant_name.empty()) continue; // enum constructor metadata only
+        if (!fn.variant_name.empty()) {
+            continue; // enum constructor metadata only
+        }
         const std::vector<uint8_t> used_c = used_constants(fn);
         for (size_t ci = 0; ci < used_c.size(); ++ci) {
             if (used_c[ci] && fn.constants[ci].type == Constant::Type::STRING) {
@@ -901,18 +1165,22 @@ static bool compact_chunk_for_aot(
         for (size_t pc = 0; pc < code.size();) {
             const OpCode op = static_cast<OpCode>(code[pc]);
             const size_t sz = decoded_instruction_size(code, pc);
-            if (sz == 0) break;
-            auto rd16 = [&](size_t off) -> uint16_t {
-                return static_cast<uint16_t>((static_cast<uint16_t>(code[pc + off]) << 8) | code[pc + off + 1]);
-            };
+            if (sz == 0) {
+                break;
+            }
+            auto rd16 = [&](size_t off) -> uint16_t { return static_cast<uint16_t>((static_cast<uint16_t>(code[pc + off]) << 8) | code[pc + off + 1]); };
             switch (op) {
                 case OpCode::OP_FORMAT_VALUE: {
                     uint16_t idx = rd16(1);
-                    if (idx != 0xFFFF) mark_str(idx);
+                    if (idx != 0xFFFF) {
+                        mark_str(idx);
+                    }
                     break;
                 }
                 case OpCode::OP_CALL:
-                    if (pc + 4 <= code.size()) mark_str(rd16(2));
+                    if (pc + 4 <= code.size()) {
+                        mark_str(rd16(2));
+                    }
                     break;
                 case OpCode::OP_CALL_SPREAD:
                 case OpCode::OP_LOAD_GLOBAL:
@@ -922,10 +1190,14 @@ static bool compact_chunk_for_aot(
                 case OpCode::OP_SET_PROPERTY:
                 case OpCode::OP_OBJECT_SET:
                 case OpCode::OP_STR_APPEND_GLOBAL:
-                    if (pc + 3 <= code.size()) mark_str(rd16(1));
+                    if (pc + 3 <= code.size()) {
+                        mark_str(rd16(1));
+                    }
                     break;
                 case OpCode::OP_MAKE_CLOSURE: {
-                    if (pc + 5 > code.size()) break;
+                    if (pc + 5 > code.size()) {
+                        break;
+                    }
                     const uint16_t cap_count = rd16(3);
                     const size_t cap_base = pc + 5;
                     for (uint16_t ci = 0; ci < cap_count && cap_base + ci * 3 + 3 <= code.size(); ++ci) {
@@ -939,11 +1211,17 @@ static bool compact_chunk_for_aot(
                 case OpCode::OP_NEW_INSTANCE:
                 case OpCode::OP_CHECK_TYPE:
                 case OpCode::OP_CALL_METHOD:
-                    if (pc + 3 <= code.size()) mark_str(rd16(1));
+                    if (pc + 3 <= code.size()) {
+                        mark_str(rd16(1));
+                    }
                     break;
                 case OpCode::OP_MAKE_REGEX:
-                    if (pc + 3 <= code.size()) mark_str(rd16(1));
-                    if (pc + 5 <= code.size()) mark_str(rd16(3));
+                    if (pc + 3 <= code.size()) {
+                        mark_str(rd16(1));
+                    }
+                    if (pc + 5 <= code.size()) {
+                        mark_str(rd16(3));
+                    }
                     break;
                 default:
                     break;
@@ -985,11 +1263,15 @@ static bool compact_chunk_for_aot(
         std::vector<Constant> new_consts;
         new_consts.reserve(fn.constants.size());
         for (size_t ci = 0; ci < fn.constants.size(); ++ci) {
-            if (!used_c[ci]) continue;
+            if (!used_c[ci]) {
+                continue;
+            }
             Constant c = fn.constants[ci];
             if (c.type == Constant::Type::STRING) {
                 uint32_t nidx = 0;
-                if (!remap_string_idx(c.string_idx, nidx)) return false;
+                if (!remap_string_idx(c.string_idx, nidx)) {
+                    return false;
+                }
                 c.string_idx = nidx;
             } else if (c.type == Constant::Type::FUNCTION) {
                 if (c.func_idx >= func_remap.size() || func_remap[c.func_idx] == UINT32_MAX) {
@@ -1011,7 +1293,9 @@ static bool compact_chunk_for_aot(
         auto remap_string_at = [&](size_t p) -> bool {
             uint16_t old = static_cast<uint16_t>((static_cast<uint16_t>(code[p]) << 8) | code[p + 1]);
             uint32_t nidx = 0;
-            if (!remap_string_idx(old, nidx)) return false;
+            if (!remap_string_idx(old, nidx)) {
+                return false;
+            }
             patch16(p, static_cast<uint16_t>(nidx));
             return true;
         };
@@ -1034,11 +1318,15 @@ static bool compact_chunk_for_aot(
                 }
                 case OpCode::OP_FORMAT_VALUE: {
                     uint16_t idx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
-                    if (idx != 0xFFFF && !remap_string_at(pc + 1)) return false;
+                    if (idx != 0xFFFF && !remap_string_at(pc + 1)) {
+                        return false;
+                    }
                     break;
                 }
                 case OpCode::OP_CALL:
-                    if (!remap_string_at(pc + 2)) return false;
+                    if (!remap_string_at(pc + 2)) {
+                        return false;
+                    }
                     break;
                 case OpCode::OP_CALL_SPREAD:
                 case OpCode::OP_LOAD_GLOBAL:
@@ -1048,7 +1336,9 @@ static bool compact_chunk_for_aot(
                 case OpCode::OP_SET_PROPERTY:
                 case OpCode::OP_OBJECT_SET:
                 case OpCode::OP_STR_APPEND_GLOBAL:
-                    if (!remap_string_at(pc + 1)) return false;
+                    if (!remap_string_at(pc + 1)) {
+                        return false;
+                    }
                     break;
                 case OpCode::OP_MAKE_CLOSURE: {
                     uint16_t old_fidx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 1]) << 8) | code[pc + 2]);
@@ -1061,18 +1351,26 @@ static bool compact_chunk_for_aot(
                     const size_t cap_base = pc + 5;
                     for (uint16_t ci = 0; ci < cap_count; ++ci) {
                         const size_t cpos = cap_base + ci * 3;
-                        if (code[cpos] == 2 && !remap_string_at(cpos + 1)) return false;
+                        if (code[cpos] == 2 && !remap_string_at(cpos + 1)) {
+                            return false;
+                        }
                     }
                     break;
                 }
                 case OpCode::OP_NEW_INSTANCE:
                 case OpCode::OP_CHECK_TYPE:
                 case OpCode::OP_CALL_METHOD:
-                    if (!remap_string_at(pc + 1)) return false;
+                    if (!remap_string_at(pc + 1)) {
+                        return false;
+                    }
                     break;
                 case OpCode::OP_MAKE_REGEX:
-                    if (!remap_string_at(pc + 1)) return false;
-                    if (!remap_string_at(pc + 3)) return false;
+                    if (!remap_string_at(pc + 1)) {
+                        return false;
+                    }
+                    if (!remap_string_at(pc + 3)) {
+                        return false;
+                    }
                     break;
                 default:
                     break;
@@ -1087,18 +1385,26 @@ static bool compact_chunk_for_aot(
     std::unordered_set<const ClassDecl *> included_classes;
     auto include_class = [&](const ClassDecl *cd) {
         while (cd) {
-            if (!included_classes.insert(cd).second) break;
-            if (cd->parent_name.empty()) break;
+            if (!included_classes.insert(cd).second) {
+                break;
+            }
+            if (cd->parent_name.empty()) {
+                break;
+            }
             cd = Parser::get_registered_class(cd->parent_name);
         }
     };
     for (const auto &entry : src.class_init_idx) {
         const ClassDecl *cd = entry.first;
-        if (!cd) continue;
+        if (!cd) {
+            continue;
+        }
         bool used = entry.second < reachable.size() && reachable[entry.second];
         if (!used) {
             auto sit = src.class_static_init_idx.find(cd);
-            if (sit != src.class_static_init_idx.end() && sit->second < reachable.size() && reachable[sit->second]) used = true;
+            if (sit != src.class_static_init_idx.end() && sit->second < reachable.size() && reachable[sit->second]) {
+                used = true;
+            }
         }
         if (!used) {
             for (const auto &method : cd->methods) {
@@ -1109,7 +1415,9 @@ static bool compact_chunk_for_aot(
                 }
             }
         }
-        if (used) include_class(cd);
+        if (used) {
+            include_class(cd);
+        }
     }
     for (const ClassDecl *cd : included_classes) {
         auto iit = src.class_init_idx.find(cd);
@@ -1130,12 +1438,7 @@ static bool compact_chunk_for_aot(
     return true;
 }
 
-bool compile_chunk_to_elf(
-    const nari::bytecode::Chunk &orig_chunk,
-    const AotCompileOptions &options,
-    AotCompileStats &stats,
-    std::string &error
-) {
+bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotCompileOptions &options, AotCompileStats &stats, std::string &error) {
     using namespace nari::jit;
     stats = AotCompileStats{};
     stats.total_functions = orig_chunk.functions.size();
@@ -1182,19 +1485,29 @@ bool compile_chunk_to_elf(
     str_name_idx.reserve(chunk.strings.size());
     for (uint32_t i = 0; i < chunk.strings.size(); ++i) {
         str_name_idx.emplace(chunk.strings[i], i);
-        if (chunk.strings[i] == "push") push_idx = i;
-        else if (chunk.strings[i] == "length") length_idx = i;
-        else if (chunk.strings[i] == "char_code_at") char_code_at_idx = i;
-        else if (chunk.strings[i] == "starts_with") starts_with_idx = i;
-        else if (chunk.strings[i] == "substr") substr_idx = i;
-        else if (chunk.strings[i] == "split") split_idx = i;
-        else if (chunk.strings[i] == "has_key") has_key_idx = i;
+        if (chunk.strings[i] == "push") {
+            push_idx = i;
+        } else if (chunk.strings[i] == "length") {
+            length_idx = i;
+        } else if (chunk.strings[i] == "char_code_at") {
+            char_code_at_idx = i;
+        } else if (chunk.strings[i] == "starts_with") {
+            starts_with_idx = i;
+        } else if (chunk.strings[i] == "substr") {
+            substr_idx = i;
+        } else if (chunk.strings[i] == "split") {
+            split_idx = i;
+        } else if (chunk.strings[i] == "has_key") {
+            has_key_idx = i;
+        }
     }
 
     std::unordered_map<uint32_t, const char *> frozen_global_builtins;
     for (const auto &kv : str_name_idx) {
         const char *thunk = aot_global_builtin_thunk_for_name(kv.first);
-        if (!thunk) continue;
+        if (!thunk) {
+            continue;
+        }
         if (ir::analyze_frozen_builtin(chunk, kv.first.c_str()) == kv.second) {
             frozen_global_builtins[kv.second] = thunk;
         }
@@ -1211,7 +1524,9 @@ bool compile_chunk_to_elf(
     std::unordered_set<uint32_t> emitted_leaf_funcs;
     for (const auto &entry : Parser::get_all_registered_classes()) {
         const nari::ClassDecl *cd = entry.second;
-        if (!cd) continue;
+        if (!cd) {
+            continue;
+        }
         std::vector<const nari::ClassField *> all_fields;
         nari::bytecode::bc_collect_all_fields(cd, all_fields);
         ClassLayout layout;
@@ -1225,11 +1540,17 @@ bool compile_chunk_to_elf(
             }
         }
         for (const auto &method : cd->methods) {
-            if (method.visibility != nari::Visibility::Public || method.is_static) continue;
+            if (method.visibility != nari::Visibility::Public || method.is_static) {
+                continue;
+            }
             auto fit = chunk.method_func_idx.find(&method);
-            if (fit == chunk.method_func_idx.end() || fit->second >= chunk.functions.size()) continue;
+            if (fit == chunk.method_func_idx.end() || fit->second >= chunk.functions.size()) {
+                continue;
+            }
             auto nit = str_name_idx.find(method.name);
-            if (nit == str_name_idx.end()) continue;
+            if (nit == str_name_idx.end()) {
+                continue;
+            }
             std::string leaf_sym = "nari_aot_leaf_" + std::to_string(fit->second);
             uint32_t aos_nfields = 0;
             uint64_t aos_fmax = 0;
@@ -1238,7 +1559,7 @@ bool compile_chunk_to_elf(
                     continue;
                 }
                 emitted_leaf_funcs.insert(fit->second);
-                leaf_specs.push_back(LeafSpec{ fit->second, layout, leaf_sym });
+                leaf_specs.push_back(LeafSpec{fit->second, layout, leaf_sym});
             }
             auto &cands = leaf_methods_by_name[nit->second];
             bool dup = false;
@@ -1249,8 +1570,10 @@ bool compile_chunk_to_elf(
                 }
             }
             if (!dup) {
-                LlvmLeafMethodInfo lmi{ fit->second, nit->second, leaf_sym, layout, "", aos_nfields, aos_fmax };
-                if (aos_nfields > 0) lmi.aos_symbol = leaf_sym + "_aos";
+                LlvmLeafMethodInfo lmi{fit->second, nit->second, leaf_sym, layout, "", aos_nfields, aos_fmax};
+                if (aos_nfields > 0) {
+                    lmi.aos_symbol = leaf_sym + "_aos";
+                }
                 cands.push_back(std::move(lmi));
             }
         }
@@ -1276,25 +1599,44 @@ bool compile_chunk_to_elf(
     for (const auto &kv : immutable_global_funcs) {
         immutable_targets.insert(kv.second);
         ir::Func tmp_ir;
-        if (!ir::build(chunk, kv.second, tmp_ir)) continue;
+        if (!ir::build(chunk, kv.second, tmp_ir)) {
+            continue;
+        }
         ir::Ty ret_ty = ir::Ty::Bottom;
         bool ok = true;
         for (const auto &b : tmp_ir.blocks) {
-            if (b.terminator == ir::InvalidValue) continue;
+            if (b.terminator == ir::InvalidValue) {
+                continue;
+            }
             const auto &tm = tmp_ir.inst(b.terminator);
-            if (tm.op != ir::Op::Return) continue;
-            if (tm.operands.empty() || tm.operands[0] == ir::InvalidValue) { ok = false; break; }
+            if (tm.op != ir::Op::Return) {
+                continue;
+            }
+            if (tm.operands.empty() || tm.operands[0] == ir::InvalidValue) {
+                ok = false;
+                break;
+            }
             const auto &rv = tmp_ir.inst(tm.operands[0]);
-            if (rv.op != ir::Op::CheckType || rv.imm_u32 >= chunk.strings.size()) { ok = false; break; }
+            if (rv.op != ir::Op::CheckType || rv.imm_u32 >= chunk.strings.size()) {
+                ok = false;
+                break;
+            }
             const std::string &tn = chunk.strings[rv.imm_u32];
-            ir::Ty t = (tn == "int") ? ir::Ty::Int48
-                     : (tn == "float") ? ir::Ty::Float
-                     : (tn == "bool") ? ir::Ty::Bool
-                     : (tn == "null") ? ir::Ty::None
-                                      : ir::Ty::Unknown;
-            if (t == ir::Ty::Unknown) { ok = false; break; }
-            if (ret_ty == ir::Ty::Bottom) ret_ty = t;
-            else if (ret_ty != t) { ok = false; break; }
+            ir::Ty t = (tn == "int")     ? ir::Ty::Int48
+                       : (tn == "float") ? ir::Ty::Float
+                       : (tn == "bool")  ? ir::Ty::Bool
+                       : (tn == "null")  ? ir::Ty::None
+                                         : ir::Ty::Unknown;
+            if (t == ir::Ty::Unknown) {
+                ok = false;
+                break;
+            }
+            if (ret_ty == ir::Ty::Bottom) {
+                ret_ty = t;
+            } else if (ret_ty != t) {
+                ok = false;
+                break;
+            }
         }
         if (ok && ret_ty != ir::Ty::Bottom) {
             global_func_return_types[kv.first] = ret_ty;
@@ -1326,8 +1668,18 @@ bool compile_chunk_to_elf(
         ir::mark_bounded_counter_adds(irf, global_const_ints, length_idx);
 
         ir::infer_types(
-            irf, slot_types, &global_const_types, nullptr, int48_params, nullptr, &global_const_ints,
-            UINT32_MAX, UINT32_MAX, nullptr, &chunk.strings, &global_func_return_types
+            irf,
+            slot_types,
+            &global_const_types,
+            nullptr,
+            int48_params,
+            nullptr,
+            &global_const_ints,
+            UINT32_MAX,
+            UINT32_MAX,
+            nullptr,
+            &chunk.strings,
+            &global_func_return_types
         );
         ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irf);
         ir::specialize_string_add(irf);
@@ -1345,25 +1697,57 @@ bool compile_chunk_to_elf(
         ir::IntArraySlots filled_slots = ir::mark_filled_array_bounded_reads(irf, push_idx, &global_const_ints);
         ir::IntArraySlots ro_int_arr_slots = ir::analyze_array_of_int_arrays_and_length_loops(irf, push_idx, length_idx);
         ir::infer_types(
-            irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-            length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
+            irf,
+            slot_types,
+            &global_const_types,
+            &int_arr_slots,
+            int48_params,
+            &ro_int_arr_slots,
+            &global_const_ints,
+            length_idx,
+            char_code_at_idx,
+            &string_slots,
+            &chunk.strings,
+            &global_func_return_types
         );
         for (int r = 0; r < 2; ++r) {
             ir::mark_bounded_mod_arith(irf, global_const_ints, char_code_at_idx, &int_arr_slots, push_idx);
             ir::infer_types(
-                irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
+                irf,
+                slot_types,
+                &global_const_types,
+                &int_arr_slots,
+                int48_params,
+                &ro_int_arr_slots,
+                &global_const_ints,
+                length_idx,
+                char_code_at_idx,
+                &string_slots,
+                &chunk.strings,
+                &global_func_return_types
             );
         }
         for (int it = 0; it < 8; ++it) {
             ir::IntArraySlots next = ir::analyze_int_array_slots(irf, push_idx, length_idx);
             ir::IntArraySlots next_ro = ir::analyze_array_of_int_arrays_and_length_loops(irf, push_idx, length_idx);
-            if (next == int_arr_slots && next_ro == ro_int_arr_slots) break;
+            if (next == int_arr_slots && next_ro == ro_int_arr_slots) {
+                break;
+            }
             int_arr_slots = std::move(next);
             ro_int_arr_slots = std::move(next_ro);
             ir::infer_types(
-                irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
+                irf,
+                slot_types,
+                &global_const_types,
+                &int_arr_slots,
+                int48_params,
+                &ro_int_arr_slots,
+                &global_const_ints,
+                length_idx,
+                char_code_at_idx,
+                &string_slots,
+                &chunk.strings,
+                &global_func_return_types
             );
         }
         ir::mark_bounded_binary_accumulators(irf, filled_slots, push_idx);
@@ -1372,15 +1756,35 @@ bool compile_chunk_to_elf(
         if (ir::IntArraySlots next = ir::analyze_int_array_slots(irf, push_idx, length_idx); next != int_arr_slots) {
             int_arr_slots = std::move(next);
             ir::infer_types(
-                irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
+                irf,
+                slot_types,
+                &global_const_types,
+                &int_arr_slots,
+                int48_params,
+                &ro_int_arr_slots,
+                &global_const_ints,
+                length_idx,
+                char_code_at_idx,
+                &string_slots,
+                &chunk.strings,
+                &global_func_return_types
             );
         }
         for (int r = 0; r < 3; ++r) {
             ir::mark_bounded_mod_arith(irf, global_const_ints, char_code_at_idx, &int_arr_slots, push_idx);
             ir::infer_types(
-                irf, slot_types, &global_const_types, &int_arr_slots, int48_params, &ro_int_arr_slots, &global_const_ints,
-                length_idx, char_code_at_idx, &string_slots, &chunk.strings, &global_func_return_types
+                irf,
+                slot_types,
+                &global_const_types,
+                &int_arr_slots,
+                int48_params,
+                &ro_int_arr_slots,
+                &global_const_ints,
+                length_idx,
+                char_code_at_idx,
+                &string_slots,
+                &chunk.strings,
+                &global_func_return_types
             );
         }
         ir::specialize_types(irf, &global_const_ints);
@@ -1398,9 +1802,13 @@ bool compile_chunk_to_elf(
         {
             std::vector<bool> has_arr_write(irf.num_slots, false);
             std::vector<bool> bad_arr_slot(irf.num_slots, false);
-            for (uint32_t s = 0; s < irf.num_params && s < irf.num_slots; ++s) bad_arr_slot[s] = true;
+            for (uint32_t s = 0; s < irf.num_params && s < irf.num_slots; ++s) {
+                bad_arr_slot[s] = true;
+            }
             for (uint32_t s = 0; s < irf.captured_local_slots.size() && s < irf.num_slots; ++s) {
-                if (irf.captured_local_slots[s]) bad_arr_slot[s] = true;
+                if (irf.captured_local_slots[s]) {
+                    bad_arr_slot[s] = true;
+                }
             }
             for (const auto &in : irf.insts) {
                 if (in.op == ir::Op::StoreSlot && in.imm_u32 < irf.num_slots) {
@@ -1409,9 +1817,9 @@ bool compile_chunk_to_elf(
                     } else {
                         bad_arr_slot[in.imm_u32] = true;
                     }
-                } else if ((in.op == ir::Op::StoreImmSlot || in.op == ir::Op::StoreBImmSlot ||
-                            in.op == ir::Op::StoreNSlot || in.op == ir::Op::StoreCSlot ||
-                            in.op == ir::Op::StrAppendSlot) && in.imm_u32 < irf.num_slots) {
+                } else if ((in.op == ir::Op::StoreImmSlot || in.op == ir::Op::StoreBImmSlot || in.op == ir::Op::StoreNSlot || in.op == ir::Op::StoreCSlot ||
+                            in.op == ir::Op::StrAppendSlot) &&
+                           in.imm_u32 < irf.num_slots) {
                     bad_arr_slot[in.imm_u32] = true;
                 } else if (in.op == ir::Op::CopySlot && static_cast<uint32_t>(in.imm_int) < irf.num_slots) {
                     bad_arr_slot[static_cast<uint32_t>(in.imm_int)] = true;
@@ -1420,8 +1828,7 @@ bool compile_chunk_to_elf(
             for (auto &in : irf.insts) {
                 if ((in.op == ir::Op::LoadIndex || in.op == ir::Op::StoreIndex) && !in.operands.empty()) {
                     const auto &r = irf.inst(in.operands[0]);
-                    if (r.op == ir::Op::LoadSlot && r.imm_u32 < irf.num_slots &&
-                        has_arr_write[r.imm_u32] && !bad_arr_slot[r.imm_u32]) {
+                    if (r.op == ir::Op::LoadSlot && r.imm_u32 < irf.num_slots && has_arr_write[r.imm_u32] && !bad_arr_slot[r.imm_u32]) {
                         in.proven_array_receiver = true;
                     }
                 }
@@ -1468,8 +1875,8 @@ bool compile_chunk_to_elf(
         }
 
         // check eligibility for a fast-call entry
-        if (immutable_targets.count(idx) && fm.param_count <= 6 && fm.rest_param_index < 0 &&
-            fm.capture_count == 0 && fm.enum_name.empty() && irf.num_slots <= 32) {
+        if (immutable_targets.count(idx) && fm.param_count <= 6 && fm.rest_param_index < 0 && fm.capture_count == 0 && fm.enum_name.empty() &&
+            irf.num_slots <= 32) {
             bool ok = true;
             for (const auto &in : irf.insts) {
                 switch (in.op) {
@@ -1489,10 +1896,8 @@ bool compile_chunk_to_elf(
                             ok = false;
                         } else {
                             auto ct = fm.constants[in.imm_u32].type;
-                            if (ct != nari::bytecode::Constant::Type::NONE &&
-                                ct != nari::bytecode::Constant::Type::INT &&
-                                ct != nari::bytecode::Constant::Type::FLOAT &&
-                                ct != nari::bytecode::Constant::Type::STRING) {
+                            if (ct != nari::bytecode::Constant::Type::NONE && ct != nari::bytecode::Constant::Type::INT &&
+                                ct != nari::bytecode::Constant::Type::FLOAT && ct != nari::bytecode::Constant::Type::STRING) {
                                 ok = false;
                             }
                         }
@@ -1513,9 +1918,14 @@ bool compile_chunk_to_elf(
                                 }
                                 ks[p] = fm.constants[kin.imm_u32].string_idx;
                                 for (uint32_t q = 0; q < p; ++q) {
-                                    if (ks[q] == ks[p]) { ok = false; break; }
+                                    if (ks[q] == ks[p]) {
+                                        ok = false;
+                                        break;
+                                    }
                                 }
-                                if (!ok) break;
+                                if (!ok) {
+                                    break;
+                                }
                             }
                         }
                         break;
@@ -1523,14 +1933,16 @@ bool compile_chunk_to_elf(
                     default:
                         break;
                 }
-                if (!ok) break;
+                if (!ok) {
+                    break;
+                }
             }
             if (ok) {
                 fast_call_funcs.insert(idx);
             }
         }
 
-        prepared.push_back(PreparedIr{ idx, std::move(irf), std::move(slot_types), false, {}, {} });
+        prepared.push_back(PreparedIr{idx, std::move(irf), std::move(slot_types), false, {}, {}});
     }
 
     // specialize fast-call functions when all call sites pass Int48
@@ -1540,13 +1952,21 @@ bool compile_chunk_to_elf(
         std::unordered_set<uint32_t> has_nonself_call;
         for (const auto &caller : prepared) {
             for (const auto &in : caller.irf.insts) {
-                if (in.op != ir::Op::Call || in.operands.size() != in.imm_u32 + 1) continue;
+                if (in.op != ir::Op::Call || in.operands.size() != in.imm_u32 + 1) {
+                    continue;
+                }
                 const auto &cin = caller.irf.inst(in.operands[0]);
-                if (cin.op != ir::Op::LoadGlobal) continue;
+                if (cin.op != ir::Op::LoadGlobal) {
+                    continue;
+                }
                 auto fit = immutable_global_funcs.find(cin.imm_u32);
-                if (fit == immutable_global_funcs.end() || !fast_call_funcs.count(fit->second)) continue;
+                if (fit == immutable_global_funcs.end() || !fast_call_funcs.count(fit->second)) {
+                    continue;
+                }
                 uint32_t target = fit->second;
-                if (target == caller.idx || chunk.functions[target].param_count != in.imm_u32 || in.imm_u32 == 0) continue;
+                if (target == caller.idx || chunk.functions[target].param_count != in.imm_u32 || in.imm_u32 == 0) {
+                    continue;
+                }
                 has_nonself_call.insert(target);
                 bool args_i48 = true;
                 for (uint32_t a = 0; a < in.imm_u32; ++a) {
@@ -1555,20 +1975,30 @@ bool compile_chunk_to_elf(
                         break;
                     }
                 }
-                if (!all_nonself_int48.count(target)) all_nonself_int48[target] = args_i48;
-                else all_nonself_int48[target] = all_nonself_int48[target] && args_i48;
+                if (!all_nonself_int48.count(target)) {
+                    all_nonself_int48[target] = args_i48;
+                } else {
+                    all_nonself_int48[target] = all_nonself_int48[target] && args_i48;
+                }
             }
         }
         for (auto &p : prepared) {
             uint32_t idx = p.idx;
-            if (!fast_call_funcs.count(idx) || !has_nonself_call.count(idx) || !all_nonself_int48[idx]) continue;
+            if (!fast_call_funcs.count(idx) || !has_nonself_call.count(idx) || !all_nonself_int48[idx]) {
+                continue;
+            }
             const uint32_t pc = chunk.functions[idx].param_count;
             ir::Func fir;
             std::vector<ir::Ty> fst;
-            if (!run_ir_pipeline(idx, true, fir, fst)) continue;
+            if (!run_ir_pipeline(idx, true, fir, fst)) {
+                continue;
+            }
             bool ok = true;
             for (uint32_t s = 0; s < pc && s < fst.size(); ++s) {
-                if (fst[s] != ir::Ty::Int48) { ok = false; break; }
+                if (fst[s] != ir::Ty::Int48) {
+                    ok = false;
+                    break;
+                }
             }
             if (ok) {
                 p.has_fast_ir = true;
@@ -1619,11 +2049,21 @@ bool compile_chunk_to_elf(
         methods.to_number_idx = to_number_idx;
         methods.frozen_global_builtins = &frozen_global_builtins;
         if (shards[target_shard]->emit_function(
-                chunk, idx, p.irf, p.slot_types, global_const_ints, immutable_global_funcs,
-                leaf_methods_by_name, fast_call_funcs, int48_param_fast_funcs,
+                chunk,
+                idx,
+                p.irf,
+                p.slot_types,
+                global_const_ints,
+                immutable_global_funcs,
+                leaf_methods_by_name,
+                fast_call_funcs,
+                int48_param_fast_funcs,
                 p.has_fast_ir ? &p.fast_ir : nullptr,
                 p.has_fast_ir ? &p.fast_slot_types : nullptr,
-                methods, sym, &required_slots)) {
+                methods,
+                sym,
+                &required_slots
+            )) {
             if (required_slots > out_chunk.functions[idx].var_names.size()) {
                 out_chunk.functions[idx].var_names.resize(required_slots);
             }
@@ -1644,10 +2084,14 @@ bool compile_chunk_to_elf(
                         for (const auto &in : irf.insts) {
                             auto is_t = [&](ir::ValueId v) { return v != ir::InvalidValue && tainted_vals.count(v) != 0; };
                             auto mark_v = [&](ir::ValueId v) {
-                                if (v != ir::InvalidValue && tainted_vals.insert(v).second) changed = true;
+                                if (v != ir::InvalidValue && tainted_vals.insert(v).second) {
+                                    changed = true;
+                                }
                             };
                             auto mark_s = [&](uint32_t s) {
-                                if (tainted_slots.insert(s).second) changed = true;
+                                if (tainted_slots.insert(s).second) {
+                                    changed = true;
+                                }
                             };
                             if (in.op == ir::Op::LoadSlot && tainted_slots.count(in.imm_u32)) {
                                 mark_v(in.result);
@@ -1661,9 +2105,14 @@ bool compile_chunk_to_elf(
                             }
                             bool uses_t = false;
                             for (ir::ValueId opv : in.operands) {
-                                if (is_t(opv)) { uses_t = true; break; }
+                                if (is_t(opv)) {
+                                    uses_t = true;
+                                    break;
+                                }
                             }
-                            if (!uses_t) continue;
+                            if (!uses_t) {
+                                continue;
+                            }
                             switch (in.op) {
                                 case ir::Op::Pop:
                                     break;
@@ -1695,7 +2144,9 @@ bool compile_chunk_to_elf(
                                     escapes = true;
                                     break;
                             }
-                            if (escapes) break;
+                            if (escapes) {
+                                break;
+                            }
                         }
                     }
                     if (!escapes) {
@@ -1709,7 +2160,7 @@ bool compile_chunk_to_elf(
                     param1_no_escape = !escapes;
                 }
             }
-            functions.push_back(LlvmFunctionDesc{ idx, sym, fast_sym, param1_no_escape });
+            functions.push_back(LlvmFunctionDesc{idx, sym, fast_sym, param1_no_escape});
             stats.compiled_functions++;
         } else {
             record_fallback(idx, chunk.functions[idx], "LLVM lowering rejected function");
@@ -1731,7 +2182,9 @@ bool compile_chunk_to_elf(
             msg += "; " + std::to_string(fallbacks.size()) + " function(s) lack native compilation: ";
             const size_t shown = std::min<size_t>(fallbacks.size(), 8);
             for (size_t i = 0; i < shown; ++i) {
-                if (i) msg += ", ";
+                if (i) {
+                    msg += ", ";
+                }
                 msg += "#" + std::to_string(fallbacks[i].idx) + " " + fallbacks[i].name + " (" + fallbacks[i].reason + ")";
             }
             if (fallbacks.size() > shown) {
@@ -1753,7 +2206,9 @@ bool compile_chunk_to_elf(
         for (size_t k = 0; k < num_code_shards; ++k) {
             shards[k]->emit_shard_footer();
         }
-        shards[num_code_shards]->emit_module_entry(out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
+        shards[num_code_shards]->emit_module_entry(
+            out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves
+        );
     } else {
         shards[0]->emit_module_entry(out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
     }
@@ -1775,27 +2230,42 @@ bool compile_chunk_to_elf(
             if (std::string(env) == "none" || std::string(env) == "0" || env[0] == '\0') {
                 return "";
             }
-            if (try_dir(env)) return env;
+            if (try_dir(env)) {
+                return env;
+            }
         }
         if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && xdg[0] != '\0') {
             std::string d = std::string(xdg) + "/nari/thinlto";
-            if (try_dir(d)) return d;
+            if (try_dir(d)) {
+                return d;
+            }
         }
         if (const char *home = std::getenv("HOME"); home && home[0] != '\0') {
             std::string d = std::string(home) + "/.cache/nari/thinlto";
-            if (try_dir(d)) return d;
+            if (try_dir(d)) {
+                return d;
+            }
         }
         std::string tmp_d = "/tmp/nari_thinlto_cache_" + std::to_string(static_cast<unsigned long>(::getuid()));
-        if (try_dir(tmp_d)) return tmp_d;
+        if (try_dir(tmp_d)) {
+            return tmp_d;
+        }
         return "";
     };
 
     const std::string cache_dir = resolve_thinlto_cache_dir();
     const std::string pid_str = std::to_string(static_cast<long>(::getpid()));
-    const bool user_lto = (opt_level >= 3);
+    std::string dyn_llvm_error;
+    if (!llvm_dyn_available(dyn_llvm_error)) {
+        error = "dynamic LLVM backend is unavailable: " + dyn_llvm_error;
+        return false;
+    }
+    if (options.verbose) {
+        fprintf(stderr, "[aot-llvm] using dynamic LLVM backend: %s\n", llvm_dyn_library_path().c_str());
+    }
 
     auto hash_shard_ir = [&](const std::string &ir_text) -> std::string {
-        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ (user_lto ? 0x100ULL : 0x200ULL);
+        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ 0x300ULL;
         uint64_t h2 = 0x9e3779b97f4a7c15ULL ^ static_cast<uint64_t>(ir_text.size());
         for (unsigned char c : ir_text) {
             h1 ^= c;
@@ -1804,20 +2274,15 @@ bool compile_chunk_to_elf(
             h2 ^= (h2 >> 31);
         }
         char buf[48];
-        std::snprintf(buf, sizeof(buf), "%s_o%d_%016llx%016llx", user_lto ? "lto" : "nat", opt_level,
-                      static_cast<unsigned long long>(h1), static_cast<unsigned long long>(h2));
+        std::snprintf(buf, sizeof(buf), "dyn_o%d_%016llx%016llx", opt_level, static_cast<unsigned long long>(h1), static_cast<unsigned long long>(h2));
         return std::string(buf);
     };
 
-    std::vector<std::string> ll_paths;
     std::vector<std::string> temp_obj_paths;
     auto cleanup_temps = [&](const std::vector<std::string> &objs) {
         for (const auto &p : objs) {
-            if (!p.empty()) ::unlink(p.c_str());
-        }
-        if (std::getenv("NARI_AOT_KEEP_LL") == nullptr) {
-            for (const auto &p : ll_paths) {
-                if (!p.empty()) ::unlink(p.c_str());
+            if (!p.empty()) {
+                ::unlink(p.c_str());
             }
         }
     };
@@ -1825,38 +2290,30 @@ bool compile_chunk_to_elf(
     std::vector<std::string> inputs_for_link;
     inputs_for_link.reserve(total_shards);
 
-    // compile each shard to a cached object file
+    // Compile each shard to a cached object file.
     {
-        std::vector<std::vector<std::string>> shard_cmds;
-        std::vector<std::vector<std::string>> shard_pass2_cmds;
-        std::vector<std::string> pass2_bc_temps;
         std::vector<std::pair<std::string, std::string>> pending_renames;
-        const char *cc_opt = (opt_level == 0) ? "-O0" : (opt_level == 1 ? "-O1" : "-O3");
-        const char *ext = user_lto ? ".bc" : ".o";
+        const bool keep_ll = std::getenv("NARI_AOT_KEEP_LL") != nullptr;
 
         for (size_t k = 0; k < total_shards; ++k) {
             const std::string &ir_text = shards[k]->str();
-            const bool two_pass_nat = (!user_lto && opt_level >= 2 &&
-                                       ir_text.find("llvm.loop.unroll.full") != std::string::npos);
             std::string cached_path;
-            if (!cache_dir.empty() && std::getenv("NARI_AOT_KEEP_LL") == nullptr) {
-                cached_path = cache_dir + "/shard_" + hash_shard_ir(ir_text) + (two_pass_nat ? "_2p" : "") + ext;
+            if (!cache_dir.empty() && !keep_ll) {
+                cached_path = cache_dir + "/shard_" + hash_shard_ir(ir_text) + ".o";
                 if (::access(cached_path.c_str(), R_OK) == 0) {
                     inputs_for_link.push_back(cached_path);
                     continue;
                 }
             }
 
-            std::string ll_p = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".ll";
-            {
+            if (keep_ll) {
+                std::string ll_p = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".ll";
                 std::ofstream ofs(ll_p, std::ios::binary | std::ios::trunc);
                 if (!ofs || !ofs.write(ir_text.data(), static_cast<std::streamsize>(ir_text.size()))) {
-                    cleanup_temps(temp_obj_paths);
                     error = "failed to write temporary LLVM IR file: " + ll_p;
                     return false;
                 }
             }
-            ll_paths.push_back(ll_p);
 
             std::string out_obj;
             if (!cached_path.empty()) {
@@ -1864,94 +2321,21 @@ bool compile_chunk_to_elf(
                 pending_renames.emplace_back(out_obj, cached_path);
                 inputs_for_link.push_back(cached_path);
             } else {
-                out_obj = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ext;
+                out_obj = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".o";
                 temp_obj_paths.push_back(out_obj);
                 inputs_for_link.push_back(out_obj);
             }
 
-            std::vector<std::string> sc = {
-                "clang++",
-                cc_opt,
-                "-fno-pic",
-                "-fno-pie",
-                "-fno-stack-protector",
-                "-fno-ident",
-            };
-            if (opt_level >= 1) {
-                sc.push_back("-march=native");
+            if (options.verbose) {
+                fprintf(stderr, "[aot-llvm] compiling shard %zu with dynamic LLVM backend\n", k);
             }
-            sc.push_back("-fno-asynchronous-unwind-tables");
-            sc.push_back("-fno-unwind-tables");
-            if (user_lto) {
-                sc.push_back("-mllvm");
-                sc.push_back("-inline-threshold=120");
-                sc.push_back("-mllvm");
-                sc.push_back("-unroll-runtime=false");
-                sc.push_back("-Wno-override-module");
-                sc.push_back("-c");
-                sc.push_back("-emit-llvm");
-                sc.push_back(ll_p);
-                sc.push_back("-o");
-                sc.push_back(out_obj);
-            } else if (two_pass_nat) {
-                std::string mid_bc = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".mid.bc";
-                pass2_bc_temps.push_back(mid_bc);
-                sc.push_back("-mllvm");
-                sc.push_back("-inline-threshold=120");
-                sc.push_back("-Wno-override-module");
-                sc.push_back("-c");
-                sc.push_back("-emit-llvm");
-                sc.push_back(ll_p);
-                sc.push_back("-o");
-                sc.push_back(mid_bc);
-
-                std::vector<std::string> sc2 = {
-                    "clang++",
-                    "-O3",
-                    "-fno-pic",
-                    "-fno-pie",
-                    "-fno-stack-protector",
-                    "-fno-ident",
-                    "-march=native",
-                    "-fno-asynchronous-unwind-tables",
-                    "-fno-unwind-tables",
-                    "-ffunction-sections",
-                    "-fdata-sections",
-                    "-mllvm",
-                    "-inline-threshold=120",
-                    "-Wno-override-module",
-                    "-c",
-                    mid_bc,
-                    "-o",
-                    out_obj,
-                };
-                shard_pass2_cmds.push_back(std::move(sc2));
-            } else {
-                sc.push_back("-ffunction-sections");
-                sc.push_back("-fdata-sections");
-                if (opt_level >= 2) {
-                    sc.push_back("-mllvm");
-                    sc.push_back("-inline-threshold=120");
+            if (!llvm_dyn_compile_module(ir_text, out_obj, opt_level, error)) {
+                for (const auto &pr : pending_renames) {
+                    ::unlink(pr.first.c_str());
                 }
-                sc.push_back("-Wno-override-module");
-                sc.push_back("-c");
-                sc.push_back(ll_p);
-                sc.push_back("-o");
-                sc.push_back(out_obj);
+                cleanup_temps(temp_obj_paths);
+                return false;
             }
-            shard_cmds.push_back(std::move(sc));
-        }
-
-        int orc = run_processes_parallel(shard_cmds, hw_threads);
-        if (orc == 0 && !shard_pass2_cmds.empty()) {
-            orc = run_processes_parallel(shard_pass2_cmds, hw_threads);
-        }
-        cleanup_temps(pass2_bc_temps);
-        if (orc != 0) {
-            for (const auto &pr : pending_renames) ::unlink(pr.first.c_str());
-            cleanup_temps(temp_obj_paths);
-            error = "clang++ LLVM AOT shard compile failed (exit code " + std::to_string(orc) + ")";
-            return false;
         }
         for (const auto &pr : pending_renames) {
             if (::rename(pr.first.c_str(), pr.second.c_str()) != 0) {
@@ -1961,39 +2345,68 @@ bool compile_chunk_to_elf(
     }
 
     const char *argv0 = options.argv0.empty() ? nullptr : options.argv0.c_str();
-    std::vector<std::string> cmd = {
-        "clang++",
-        "-O3",
-        "-march=native",
-        "-fno-asynchronous-unwind-tables",
-        "-fno-unwind-tables",
-        "-flto=thin",
-        "-Wno-override-module",
-        "-stdlib=libc++",
-        "-fuse-ld=mold",
-        "-no-pie",
-        "-Wl,--build-id=none",
-        "-Wl,-plugin-opt=O3",
-        "-Wl,-plugin-opt=-inline-threshold=120",
-    };
-    if (!cache_dir.empty()) {
-        cmd.push_back("-Wl,--thinlto-cache-dir=" + cache_dir);
-        cmd.push_back("-Wl,--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+    std::string crtend_path;
+    std::string crtn_path;
+    std::vector<std::string> cmd;
+#ifdef __linux__
+    LinuxLinkTools linux_tools;
+    if (!resolve_linux_link_tools(argv0, linux_tools)) {
+        error = "AOT linker tools not found (need mold, CRT objects, and a dynamic linker)";
+        cleanup_temps(temp_obj_paths);
+        return false;
     }
-    cmd.push_back("-Wl,--gc-sections");
-    cmd.push_back("-Wl,--icf=all");
-    cmd.push_back("-Wl,--pack-dyn-relocs=relr");
-    cmd.push_back("-Wl,--strip-all");
+    crtend_path = linux_tools.crtend;
+    crtn_path = linux_tools.crtn;
+    cmd = {
+        linux_tools.mold,
+        "--hash-style=gnu",
+        "--build-id=none",
+        "--eh-frame-hdr",
+        "-m",
+        "elf_x86_64",
+        "-dynamic-linker",
+        linux_tools.dynamic_linker,
+        "-o",
+        options.output_path,
+        linux_tools.crt1,
+        linux_tools.crti,
+        linux_tools.crtbegin,
+    };
+    for (const std::string &dir : linux_tools.lib_dirs) {
+        cmd.push_back("-L" + dir);
+    }
+    if (!linux_tools.llvm_gold.empty()) {
+        cmd.push_back("-plugin");
+        cmd.push_back(linux_tools.llvm_gold);
+        std::string cpu = llvm_dyn_host_cpu();
+        if (!cpu.empty()) {
+            cmd.push_back("-plugin-opt=mcpu=" + cpu);
+        }
+        cmd.push_back("-plugin-opt=O3");
+        cmd.push_back("-plugin-opt=thinlto");
+        cmd.push_back("-plugin-opt=-inline-threshold=120");
+    }
+    if (!cache_dir.empty()) {
+        cmd.push_back("--thinlto-cache-dir=" + cache_dir);
+        cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+    }
+    cmd.push_back("--gc-sections");
+    cmd.push_back("--icf=all");
+    cmd.push_back("--pack-dyn-relocs=relr");
+    cmd.push_back("--strip-all");
     for (const auto &inp : inputs_for_link) {
         cmd.push_back(inp);
     }
+#else
+    (void)argv0;
+    error = "AOT linking is not implemented on this platform yet";
+    cleanup_temps(temp_obj_paths);
+    return false;
+#endif
 
     if (!needs_interpreter) {
         // The minimal runtime replaces its libc++ symbols, so skip libc++ here.
-#ifdef __linux__
-        cmd.push_back("-nostdlib++");
-        cmd.push_back("-Wl,--as-needed");
-#endif
+        cmd.push_back("--as-needed");
         std::string rt_min = find_file_in_runtime_dirs(argv0, "libnari_runtime_min.a");
         std::string cm_min = find_file_in_runtime_dirs(argv0, "libnari_common_min.a");
         if (rt_min.empty() || cm_min.empty()) {
@@ -2004,18 +2417,33 @@ bool compile_chunk_to_elf(
         std::vector<std::string> opt_libs;
         auto add_opt = [&](const char *lib_name) {
             std::string p = find_file_in_runtime_dirs(argv0, lib_name);
-            if (!p.empty()) opt_libs.push_back(p);
+            if (!p.empty()) {
+                opt_libs.push_back(p);
+            }
         };
-        if (usage.uses_regex) add_opt("libnari_aot_opt_regex.a");
-        if (usage.uses_archive) add_opt("libnari_aot_opt_archive.a");
-        if (usage.uses_ffi) add_opt("libnari_aot_opt_ffi.a");
-        if (usage.uses_hash) add_opt("libnari_aot_opt_hash.a");
-        if (usage.uses_http) add_opt("libnari_aot_opt_http.a");
-        else if (usage.uses_io) add_opt("libnari_aot_opt_io.a");
+        if (usage.uses_regex) {
+            add_opt("libnari_aot_opt_regex.a");
+        }
+        if (usage.uses_archive) {
+            add_opt("libnari_aot_opt_archive.a");
+        }
+        if (usage.uses_ffi) {
+            add_opt("libnari_aot_opt_ffi.a");
+        }
+        if (usage.uses_hash) {
+            add_opt("libnari_aot_opt_hash.a");
+        }
+        if (usage.uses_http) {
+            add_opt("libnari_aot_opt_http.a");
+        } else if (usage.uses_io) {
+            add_opt("libnari_aot_opt_io.a");
+        }
         if (!opt_libs.empty()) {
-            cmd.push_back("-Wl,--whole-archive");
-            for (const auto &p : opt_libs) cmd.push_back(p);
-            cmd.push_back("-Wl,--no-whole-archive");
+            cmd.push_back("--whole-archive");
+            for (const auto &p : opt_libs) {
+                cmd.push_back(p);
+            }
+            cmd.push_back("--no-whole-archive");
         }
 
         cmd.push_back(rt_min);
@@ -2023,8 +2451,11 @@ bool compile_chunk_to_elf(
 
         auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
             std::string p = find_conan_lib(conan_rel);
-            if (!p.empty()) cmd.push_back(p);
-            else if (sys_flag) cmd.push_back(sys_flag);
+            if (!p.empty()) {
+                cmd.push_back(p);
+            } else if (sys_flag) {
+                cmd.push_back(sys_flag);
+            }
         };
         if (usage.uses_http) {
             add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
@@ -2060,14 +2491,20 @@ bool compile_chunk_to_elf(
             cmd.push_back(asmjit_a);
         } else {
             std::string conan_asmjit = find_conan_lib("asmjit/lib/libasmjit.a");
-            if (!conan_asmjit.empty()) cmd.push_back(conan_asmjit);
-            else cmd.push_back("-lasmjit");
+            if (!conan_asmjit.empty()) {
+                cmd.push_back(conan_asmjit);
+            } else {
+                cmd.push_back("-lasmjit");
+            }
         }
 
         auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
             std::string p = find_conan_lib(conan_rel);
-            if (!p.empty()) cmd.push_back(p);
-            else if (sys_flag) cmd.push_back(sys_flag);
+            if (!p.empty()) {
+                cmd.push_back(p);
+            } else if (sys_flag) {
+                cmd.push_back(sys_flag);
+            }
         };
         add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
         add_thirdparty("c-ares/lib/libcares.a", "-lcares");
@@ -2083,23 +2520,35 @@ bool compile_chunk_to_elf(
     if (::access("/usr/lib/libmimalloc.a", R_OK) == 0) {
         cmd.push_back("/usr/lib/libmimalloc.a");
     }
-    cmd.push_back("-pthread");
+    if (needs_interpreter) {
+        cmd.push_back("-lc++");
+    }
     cmd.push_back("-ldl");
     cmd.push_back("-lm");
     cmd.push_back("-lrt");
-    cmd.push_back("-o");
-    cmd.push_back(options.output_path);
+    cmd.push_back("-lpthread");
+    cmd.push_back("-lc");
+    cmd.push_back("-lgcc_s");
+    cmd.push_back("-lgcc");
+    cmd.push_back(crtend_path);
+    cmd.push_back(crtn_path);
 
     if (options.verbose) {
-        fprintf(stderr, "[aot-llvm] linking %s (%zu/%zu native, %zu pruned, %s)\n",
-                options.output_path.c_str(), stats.compiled_functions, stats.total_functions, stats.pruned_functions,
-                needs_interpreter ? "full static runtime" : "minimal static runtime");
+        fprintf(
+            stderr,
+            "[aot-llvm] linking %s (%zu/%zu native, %zu pruned, %s runtime, mold)\n",
+            options.output_path.c_str(),
+            stats.compiled_functions,
+            stats.total_functions,
+            stats.pruned_functions,
+            needs_interpreter ? "full static" : "minimal static"
+        );
     }
 
     int rc = run_process(cmd);
     cleanup_temps(temp_obj_paths);
     if (rc != 0) {
-        error = "clang++ LLVM AOT link failed (exit code " + std::to_string(rc) + ")";
+        error = "mold LLVM AOT link failed (exit code " + std::to_string(rc) + ")";
         return false;
     }
     return true;

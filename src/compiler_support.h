@@ -63,7 +63,9 @@ inline char *format_u64(char *dst, uint64_t v) {
         tmp[n++] = static_cast<char>('0' + (v % 10));
         v /= 10;
     } while (v != 0);
-    while (n > 0) *dst++ = tmp[--n];
+    while (n > 0) {
+        *dst++ = tmp[--n];
+    }
     return dst;
 }
 inline char *format_i64(char *dst, int64_t v) {
@@ -75,29 +77,43 @@ inline char *format_i64(char *dst, int64_t v) {
     return format_u64(dst, mag);
 }
 inline bool parse_u64(const char *first, const char *last, uint64_t &out) {
-    if (first >= last) return false;
+    if (first >= last) {
+        return false;
+    }
     uint64_t v = 0;
     for (const char *p = first; p < last; ++p) {
-        if (*p < '0' || *p > '9') return false;
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
         const uint64_t d = static_cast<uint64_t>(*p - '0');
-        if (v > (UINT64_MAX - d) / 10) return false;
+        if (v > (UINT64_MAX - d) / 10) {
+            return false;
+        }
         v = v * 10 + d;
     }
     out = v;
     return true;
 }
 inline bool parse_i64(const char *first, const char *last, int64_t &out) {
-    if (first >= last) return false;
+    if (first >= last) {
+        return false;
+    }
     bool neg = false;
     if (*first == '-') {
         neg = true;
         ++first;
-        if (first >= last) return false;
+        if (first >= last) {
+            return false;
+        }
     }
     uint64_t u = 0;
-    if (!parse_u64(first, last, u)) return false;
+    if (!parse_u64(first, last, u)) {
+        return false;
+    }
     const uint64_t limit = neg ? (static_cast<uint64_t>(INT64_MAX) + 1u) : static_cast<uint64_t>(INT64_MAX);
-    if (u > limit) return false;
+    if (u > limit) {
+        return false;
+    }
     if (neg) {
         out = (u == limit) ? INT64_MIN : -static_cast<int64_t>(u);
     } else {

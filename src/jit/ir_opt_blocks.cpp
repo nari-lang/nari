@@ -1061,23 +1061,39 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
     // unbox for-in loop counters because array lengths fit in Int48
     if (length_method_name_idx != UINT32_MAX) {
         for (const Block &hdr : f.blocks) {
-            if (hdr.terminator == InvalidValue || hdr.succs.size() != 2) continue;
+            if (hdr.terminator == InvalidValue || hdr.succs.size() != 2) {
+                continue;
+            }
             const Inst &tm = f.inst(hdr.terminator);
-            if (tm.op != Op::Branch || tm.operands.size() != 1) continue;
+            if (tm.op != Op::Branch || tm.operands.size() != 1) {
+                continue;
+            }
             const Inst &cmp = f.inst(tm.operands[0]);
-            if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) continue;
+            if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) {
+                continue;
+            }
             const Inst &inc = f.inst(cmp.operands[0]);
             const Inst &len_inst = f.inst(cmp.operands[1]);
-            if ((inc.op != Op::DynAdd && inc.op != Op::IAdd) || inc.operands.size() != 2) continue;
-            if (len_inst.op != Op::LoadProperty || len_inst.imm_u32 != length_method_name_idx || len_inst.operands.size() != 1) continue;
+            if ((inc.op != Op::DynAdd && inc.op != Op::IAdd) || inc.operands.size() != 2) {
+                continue;
+            }
+            if (len_inst.op != Op::LoadProperty || len_inst.imm_u32 != length_method_name_idx || len_inst.operands.size() != 1) {
+                continue;
+            }
             const Inst &arr_ld = f.inst(len_inst.operands[0]);
-            if (arr_ld.op != Op::LoadSlot) continue;
+            if (arr_ld.op != Op::LoadSlot) {
+                continue;
+            }
             const uint32_t arr_s = arr_ld.imm_u32;
             const Inst &ctr_ld = f.inst(inc.operands[0]);
             const Inst &one_i = f.inst(inc.operands[1]);
-            if (ctr_ld.op != Op::LoadSlot || one_i.op != Op::IConst || one_i.imm_int != 1) continue;
+            if (ctr_ld.op != Op::LoadSlot || one_i.op != Op::IConst || one_i.imm_int != 1) {
+                continue;
+            }
             const uint32_t ctr_s = ctr_ld.imm_u32;
-            if (!is_uncaptured_local(f, ctr_s) || !is_uncaptured_local(f, arr_s)) continue;
+            if (!is_uncaptured_local(f, ctr_s) || !is_uncaptured_local(f, arr_s)) {
+                continue;
+            }
             // require arr_s written only by IterArray and ctr_s only by init and increment
             bool arr_ok = false, ctr_init = false, ok = true;
             int ctr_writes = 0;
@@ -1088,27 +1104,29 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                         if (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::IterArray) {
                             arr_ok = true;
                         } else {
-                            ok = false; break;
+                            ok = false;
+                            break;
                         }
                     }
                     if (is_slot_write_op(in.op) && in.imm_u32 == ctr_s) {
                         ctr_writes++;
                         if (in.op == Op::StoreImmSlot && in.imm_int == -1) {
                             ctr_init = true;
-                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 &&
-                                   f.inst(in.operands[0]).op == Op::INeg &&
-                                   f.inst(in.operands[0]).operands.size() == 1 &&
-                                   f.inst(f.inst(in.operands[0]).operands[0]).op == Op::IConst &&
+                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::INeg &&
+                                   f.inst(in.operands[0]).operands.size() == 1 && f.inst(f.inst(in.operands[0]).operands[0]).op == Op::IConst &&
                                    f.inst(f.inst(in.operands[0]).operands[0]).imm_int == 1) {
                             ctr_init = true;
                         } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] == inc.result) {
                             // the loop increment
                         } else {
-                            ok = false; break;
+                            ok = false;
+                            break;
                         }
                     }
                 }
-                if (!ok) break;
+                if (!ok) {
+                    break;
+                }
             }
             if (ok && arr_ok && ctr_init && ctr_writes == 2) {
                 f.inst(inc.result).proven_int48 = true;
@@ -1694,16 +1712,18 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                     } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] >= 0) {
                         seen[s] = 1;
                         ValueId rhs_id = in.operands[0];
-                        if (!nonneg_val[rhs_id]) bad_nn[s] = 1;
+                        if (!nonneg_val[rhs_id]) {
+                            bad_nn[s] = 1;
+                        }
                         while (valid_value(f, rhs_id) && (f.inst(rhs_id).op == Op::Dup || f.inst(rhs_id).op == Op::CheckType) &&
                                f.inst(rhs_id).operands.size() == 1) {
                             rhs_id = f.inst(rhs_id).operands[0];
                         }
                         const Inst &rhs = f.inst(rhs_id);
-                        int64_t c = ((rhs.op == Op::DynMod || rhs.op == Op::IMod) && rhs.operands.size() == 2 &&
-                                     rhs.operands[0] >= 0 && nonneg_val[rhs.operands[0]])
-                                        ? pos_const_of(rhs.operands[1])
-                                        : -1;
+                        int64_t c =
+                            ((rhs.op == Op::DynMod || rhs.op == Op::IMod) && rhs.operands.size() == 2 && rhs.operands[0] >= 0 && nonneg_val[rhs.operands[0]])
+                                ? pos_const_of(rhs.operands[1])
+                                : -1;
                         if (c < 0 && rhs.op == Op::LoadSlot && rhs.imm_u32 < f.num_slots && mod_slot[rhs.imm_u32] > 0) {
                             c = mod_slot[rhs.imm_u32];
                         }

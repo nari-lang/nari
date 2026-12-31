@@ -212,9 +212,14 @@ int main(int argc, char **argv) {
             return 7;
         }
         size_t active_functions = stats.compiled_functions + stats.interpreted_functions;
-        printf("AOT compiled %s -> %s (%zu/%zu functions native, %zu interpreted)\n",
-               input_path.c_str(), output_path.c_str(), stats.compiled_functions, active_functions,
-               stats.interpreted_functions);
+        printf(
+            "AOT compiled %s -> %s (%zu/%zu functions native, %zu interpreted)\n",
+            input_path.c_str(),
+            output_path.c_str(),
+            stats.compiled_functions,
+            active_functions,
+            stats.interpreted_functions
+        );
         return 0;
 #else
         fprintf(stderr, "Error: this build does not support --aot\n");

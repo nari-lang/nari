@@ -210,12 +210,7 @@ AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_chunk(const nar
 
 // Optimizing IR tier
 AsmJITMethodCompiler::CompiledFunc
-AsmJITMethodCompiler::ir_compile(
-    const nari::bytecode::Chunk &chunk,
-    uint32_t chunk_idx,
-    CompiledFunc spec_fallback,
-    bool *spec_candidate
-) {
+AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t chunk_idx, CompiledFunc spec_fallback, bool *spec_candidate) {
     const bool spec = spec_fallback != nullptr;
     ir::Func irFuncs;
     if (!ir::build(chunk, chunk_idx, irFuncs)) {
@@ -236,8 +231,7 @@ AsmJITMethodCompiler::ir_compile(
     ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_, nullptr);
     ir::IntArraySlots readonly_int_arr_slots = ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
     ir::infer_types(
-        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints,
-        length_method_name_idx_
+        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
     );
     for (int it = 0; it < 8; it++) {
         ir::IntArraySlots next = ir::analyze_int_array_slots(irFuncs, push_method_name_idx_, length_method_name_idx_);
@@ -248,14 +242,12 @@ AsmJITMethodCompiler::ir_compile(
         int_arr_slots = std::move(next);
         readonly_int_arr_slots = std::move(next_ro);
         ir::infer_types(
-            irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints,
-            length_method_name_idx_
+            irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
         );
     }
     ir::mark_bounded_binary_accumulators(irFuncs, filled_array_slots, push_method_name_idx_);
     ir::infer_types(
-        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints,
-        length_method_name_idx_
+        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
     );
     ir::specialize_types(irFuncs, &this->global_const_ints);
     if (!ir::verify_checked_arithmetic(irFuncs)) {

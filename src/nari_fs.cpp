@@ -596,12 +596,20 @@ std::string normalize_lexical(const std::string &raw) {
     std::vector<std::string> parts;
     size_t i = 0;
     while (i < raw.size()) {
-        while (i < raw.size() && raw[i] == '/') ++i;
-        if (i >= raw.size()) break;
+        while (i < raw.size() && raw[i] == '/') {
+            ++i;
+        }
+        if (i >= raw.size()) {
+            break;
+        }
         size_t begin = i;
-        while (i < raw.size() && raw[i] != '/') ++i;
+        while (i < raw.size() && raw[i] != '/') {
+            ++i;
+        }
         std::string part = raw.substr(begin, i - begin);
-        if (part == ".") continue;
+        if (part == ".") {
+            continue;
+        }
         if (part == "..") {
             if (!parts.empty() && parts.back() != "..") {
                 parts.pop_back();
@@ -614,18 +622,30 @@ std::string normalize_lexical(const std::string &raw) {
     }
     std::string out = absolute ? "/" : "";
     for (size_t k = 0; k < parts.size(); ++k) {
-        if (k) out += '/';
+        if (k) {
+            out += '/';
+        }
         out += parts[k];
     }
-    if (out.empty()) out = ".";
+    if (out.empty()) {
+        out = ".";
+    }
     return out;
 }
 
 std::string join_paths(const std::string &base, const std::string &child) {
-    if (child.empty()) return base;
-    if (child[0] == '/') return normalize_lexical(child);
-    if (base.empty() || base == ".") return normalize_lexical(child);
-    if (base.back() == '/') return normalize_lexical(base + child);
+    if (child.empty()) {
+        return base;
+    }
+    if (child[0] == '/') {
+        return normalize_lexical(child);
+    }
+    if (base.empty() || base == ".") {
+        return normalize_lexical(child);
+    }
+    if (base.back() == '/') {
+        return normalize_lexical(base + child);
+    }
     return normalize_lexical(base + "/" + child);
 }
 
@@ -645,20 +665,32 @@ bool Path::is_absolute() const {
 
 bool Path::has_parent_path() const {
     size_t pos = value_.find('/');
-    if (pos == std::string::npos) return false;
+    if (pos == std::string::npos) {
+        return false;
+    }
     // "/" and "///" have no parent path in std::filesystem.
     for (char c : value_) {
-        if (c != '/') return true;
+        if (c != '/') {
+            return true;
+        }
     }
     return false;
 }
 
 Path Path::filename() const {
-    if (value_.empty()) return Path();
-    if (value_ == "/") return Path();
+    if (value_.empty()) {
+        return Path();
+    }
+    if (value_ == "/") {
+        return Path();
+    }
     size_t end = value_.size();
-    while (end > 0 && value_[end - 1] == '/') --end;
-    if (end == 0) return Path();
+    while (end > 0 && value_[end - 1] == '/') {
+        --end;
+    }
+    if (end == 0) {
+        return Path();
+    }
     size_t slash = value_.rfind('/', end - 1);
     size_t begin = (slash == std::string::npos) ? 0 : slash + 1;
     return Path(value_.substr(begin, end - begin));
@@ -667,17 +699,27 @@ Path Path::filename() const {
 Path Path::extension() const {
     std::string name = filename().string();
     size_t dot = name.rfind('.');
-    if (dot == std::string::npos || dot == 0) return Path();
+    if (dot == std::string::npos || dot == 0) {
+        return Path();
+    }
     return Path(name.substr(dot));
 }
 
 Path Path::parent_path() const {
-    if (value_.empty()) return Path();
+    if (value_.empty()) {
+        return Path();
+    }
     size_t end = value_.size();
-    while (end > 1 && value_[end - 1] == '/') --end;
+    while (end > 1 && value_[end - 1] == '/') {
+        --end;
+    }
     size_t slash = value_.rfind('/', end - 1);
-    if (slash == std::string::npos) return Path();
-    if (slash == 0) return Path("/");
+    if (slash == std::string::npos) {
+        return Path();
+    }
+    if (slash == 0) {
+        return Path("/");
+    }
     return Path(value_.substr(0, slash));
 }
 
@@ -738,7 +780,9 @@ bool exists(const Path &path) {
 }
 
 bool exists(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     struct stat st {};
     if (::stat(path.native().c_str(), &st) == 0) {
         ec.clear();
@@ -759,7 +803,9 @@ bool is_directory(const Path &path) {
 }
 
 bool is_directory(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     struct stat st {};
     if (::stat(path.native().c_str(), &st) == 0) {
         ec.clear();
@@ -780,7 +826,9 @@ bool is_regular_file(const Path &path) {
 }
 
 bool is_regular_file(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     struct stat st {};
     if (::stat(path.native().c_str(), &st) == 0) {
         ec.clear();
@@ -796,7 +844,9 @@ bool is_regular_file(const Path &path, std::error_code &ec) {
 }
 
 bool is_symlink(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     struct stat st {};
     if (::lstat(path.native().c_str(), &st) == 0) {
         ec.clear();
@@ -824,7 +874,9 @@ bool rename(const Path &from, const Path &to, std::error_code &ec) {
 }
 
 bool remove(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     if (::remove(path.native().c_str()) == 0) {
         ec.clear();
         return true;
@@ -839,7 +891,9 @@ bool remove(const Path &path, std::error_code &ec) {
 }
 
 bool create_directories(const Path &path, std::error_code &ec) {
-    if (!validate_path(path.native(), ec)) return false;
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
     if (path.native().empty()) {
         ec = posix_error(ENOENT);
         return false;
@@ -853,7 +907,9 @@ bool create_directories(const Path &path, std::error_code &ec) {
     size_t pos = (normalized[0] == '/') ? 1 : 0;
     while (pos <= normalized.size()) {
         size_t next = normalized.find('/', pos);
-        if (next == std::string::npos) next = normalized.size();
+        if (next == std::string::npos) {
+            next = normalized.size();
+        }
         if (next > pos) {
             std::string partial = normalized.substr(0, next);
             if (::mkdir(partial.c_str(), 0777) != 0) {
@@ -866,7 +922,9 @@ bool create_directories(const Path &path, std::error_code &ec) {
                 created = true;
             }
         }
-        if (next == normalized.size()) break;
+        if (next == normalized.size()) {
+            break;
+        }
         pos = next + 1;
     }
     ec.clear();
@@ -875,7 +933,9 @@ bool create_directories(const Path &path, std::error_code &ec) {
 
 std::vector<Path> list_directory(const Path &path, std::error_code &ec) {
     std::vector<Path> entries;
-    if (!validate_path(path.native(), ec)) return entries;
+    if (!validate_path(path.native(), ec)) {
+        return entries;
+    }
     DIR *dir = ::opendir(path.native().c_str());
     if (!dir) {
         ec = posix_error(errno);

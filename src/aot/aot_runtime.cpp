@@ -23,7 +23,9 @@ namespace {
 const char *g_aot_string_blob = nullptr;
 
 std::string aot_meta_string(const NariAotString &s) {
-    if (!g_aot_string_blob || s.len == 0) return {};
+    if (!g_aot_string_blob || s.len == 0) {
+        return {};
+    }
     return std::string(g_aot_string_blob + s.offset, static_cast<size_t>(s.len));
 }
 
@@ -43,17 +45,13 @@ extern "C" __attribute__((noinline)) void nari_aot_load_types(const NariAotMetad
         if (Parser::is_registered_type(dst.name)) {
             continue;
         }
-        auto type_decl = std::make_unique<nari::TypeDecl>(
-            dst.name, dst.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct
-        );
+        auto type_decl = std::make_unique<nari::TypeDecl>(dst.name, dst.is_union ? nari::TypeDeclKind::Union : nari::TypeDeclKind::Struct);
         if (!dst.alias_target.empty()) {
             type_decl->alias_target = std::make_unique<nari::TypeAnnotation>(dst.alias_target);
         }
         for (uint64_t fi = 0; fi < src.field_count && src.fields; ++fi) {
             const NariAotTypeField &fsrc = src.fields[fi];
-            auto field_type = std::make_unique<nari::TypeAnnotation>(
-                aot_meta_string(fsrc.type_name), fsrc.is_array != 0
-            );
+            auto field_type = std::make_unique<nari::TypeAnnotation>(aot_meta_string(fsrc.type_name), fsrc.is_array != 0);
             field_type->fixed_array_count = static_cast<size_t>(fsrc.fixed_array_count);
             type_decl->fields.emplace_back(aot_meta_string(fsrc.name), std::move(field_type));
         }
@@ -80,9 +78,7 @@ extern "C" __attribute__((noinline)) void nari_aot_load_classes(const NariAotMet
         }
         for (uint64_t fi = 0; fi < src.field_count && src.fields; ++fi) {
             const NariAotClassField &fsrc = src.fields[fi];
-            decl->fields.emplace_back(
-                aot_meta_string(fsrc.name), static_cast<nari::Visibility>(fsrc.visibility), nullptr
-            );
+            decl->fields.emplace_back(aot_meta_string(fsrc.name), static_cast<nari::Visibility>(fsrc.visibility), nullptr);
             decl->fields.back().is_static = fsrc.is_static != 0;
         }
         std::vector<uint64_t> method_funcs;
@@ -141,9 +137,7 @@ extern "C" __attribute__((noinline)) void nari_aot_load_enums(const NariAotMetad
             nari::EnumVariant variant(aot_meta_string(vsrc.name));
             if (vsrc.payload_kind == 3) {
                 for (uint64_t fi = 0; fi < vsrc.field_count && vsrc.fields; ++fi) {
-                    variant.named_fields.emplace_back(
-                        aot_meta_string(vsrc.fields[fi]), std::make_unique<nari::TypeAnnotation>("any")
-                    );
+                    variant.named_fields.emplace_back(aot_meta_string(vsrc.fields[fi]), std::make_unique<nari::TypeAnnotation>("any"));
                 }
             } else if (vsrc.payload_kind == 1) {
                 variant.tuple_fields.push_back(std::make_unique<nari::TypeAnnotation>("any"));
@@ -186,9 +180,15 @@ __attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metad
         fm.var_names.resize(static_cast<size_t>(src.var_count));
     }
 
-    if (md->load_types && md->type_count) md->load_types(md, chunk.get());
-    if (md->load_classes && md->class_count) md->load_classes(md, chunk.get());
-    if (md->load_enums && md->enum_count) md->load_enums(md, nullptr);
+    if (md->load_types && md->type_count) {
+        md->load_types(md, chunk.get());
+    }
+    if (md->load_classes && md->class_count) {
+        md->load_classes(md, chunk.get());
+    }
+    if (md->load_enums && md->enum_count) {
+        md->load_enums(md, nullptr);
+    }
     return chunk;
 }
 
@@ -205,19 +205,13 @@ extern "C" __attribute__((noinline)) void nari_aot_run_event_loop(void *vm_ptr) 
     static_cast<nari::bytecode::VM *>(vm_ptr)->run_event_loop();
 }
 
-extern "C" __attribute__((noinline)) uint64_t nari_aot_make_variant(
-    void *vm_ptr, uint64_t desc_id, const void *args, uint64_t argc
-) {
+extern "C" __attribute__((noinline)) uint64_t nari_aot_make_variant(void *vm_ptr, uint64_t desc_id, const void *args, uint64_t argc) {
     auto *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
-    Value result = vm->runtime->make_variant_value(
-        static_cast<uint16_t>(desc_id), static_cast<const Value *>(args), static_cast<size_t>(argc)
-    );
+    Value result = vm->runtime->make_variant_value(static_cast<uint16_t>(desc_id), static_cast<const Value *>(args), static_cast<size_t>(argc));
     return result.raw_bits();
 }
 
-extern "C" __attribute__((noinline)) uint64_t nari_aot_delegate_call(
-    void *vm_ptr, uint64_t func_bits, const void *args, uint64_t argc
-) {
+extern "C" __attribute__((noinline)) uint64_t nari_aot_delegate_call(void *vm_ptr, uint64_t func_bits, const void *args, uint64_t argc) {
     auto *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
     Value func = Value::from_raw(func_bits);
     Value result = vm->runtime->delegate_call(func, static_cast<const Value *>(args), static_cast<size_t>(argc));
@@ -225,9 +219,8 @@ extern "C" __attribute__((noinline)) uint64_t nari_aot_delegate_call(
 }
 #endif
 
-extern "C" __attribute__((noinline)) int nari_aot_instantiate_class(
-    void *vm_ptr, const char *name, uint64_t name_len, const void *args_data, uint64_t argc, uint64_t *out_bits
-) {
+extern "C" __attribute__((noinline)) int
+nari_aot_instantiate_class(void *vm_ptr, const char *name, uint64_t name_len, const void *args_data, uint64_t argc, uint64_t *out_bits) {
     nari::bytecode::VM *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
     std::string class_name(name ? name : "", static_cast<size_t>(name_len));
     if (!Parser::get_registered_class(class_name)) {
@@ -239,7 +232,9 @@ extern "C" __attribute__((noinline)) int nari_aot_instantiate_class(
         args.assign(vargs, vargs + argc);
     }
     Value result = vm->instantiate_class(class_name, std::move(args));
-    if (out_bits) *out_bits = result.raw_bits();
+    if (out_bits) {
+        *out_bits = result.raw_bits();
+    }
     return 1;
 }
 
@@ -249,8 +244,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     std::set_new_handler([] { nari_oom_abort("heap allocation failed"); });
 
     if (!module || module->abi_version != NARI_AOT_ABI_VERSION) {
-        fprintf(stderr, "nari-aot: incompatible runtime/module ABI (got %u, want %u)\n",
-                module ? module->abi_version : 0u, NARI_AOT_ABI_VERSION);
+        fprintf(stderr, "nari-aot: incompatible runtime/module ABI (got %u, want %u)\n", module ? module->abi_version : 0u, NARI_AOT_ABI_VERSION);
         return 1;
     }
 

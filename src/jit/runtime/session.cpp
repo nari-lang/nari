@@ -4,7 +4,8 @@
 #ifdef NARI_AOT_NO_INTERPRETER
 #include "bytecode_verify.h"
 
-extern "C" void nari_jit_initial_load_complete() {}
+extern "C" void nari_jit_initial_load_complete() {
+}
 
 namespace nari {
 namespace bytecode {
@@ -13,7 +14,8 @@ bool gdb_nari_functions_enabled() {
     return false;
 }
 
-void gdb_nari_note_function(VM &, uint32_t) {}
+void gdb_nari_note_function(VM &, uint32_t) {
+}
 
 bool BytecodeVerifier::verify(const Chunk &) {
     return true;
@@ -23,7 +25,8 @@ bool BytecodeVerifier::verify(const Chunk &) {
 
 namespace jit {
 
-void perf_jitdump_close() {}
+void perf_jitdump_close() {
+}
 
 bool jit_available() {
     return false;
