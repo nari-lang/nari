@@ -2307,10 +2307,10 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             }
 
             if (keep_ll) {
-                std::string ll_p = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".ll";
+                std::string ll_p = options.output_path + "_s" + std::to_string(k) + ".ll";
                 std::ofstream ofs(ll_p, std::ios::binary | std::ios::trunc);
                 if (!ofs || !ofs.write(ir_text.data(), static_cast<std::streamsize>(ir_text.size()))) {
-                    error = "failed to write temporary LLVM IR file: " + ll_p;
+                    error = "failed to write LLVM IR file: " + ll_p;
                     return false;
                 }
             }

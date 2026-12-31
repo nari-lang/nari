@@ -333,7 +333,7 @@ def main() -> int:
             text=True,
             env=lint_env,
         )
-        ll_path = Path(f"/tmp/nari_aot_{proc.pid}_s0.ll")
+        ll_path = Path(f"{lint_exe}_s0.ll")
         try:
             out, err = proc.communicate(timeout=120)
             if proc.returncode != 0 or not lint_exe.is_file():
