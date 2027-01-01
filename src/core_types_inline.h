@@ -35,10 +35,12 @@ inline const ObjectShape *ObjectShapeRegistry::extend(const ObjectShape *base, u
     return ptr;
 }
 
+#ifndef NARI_AOT_NO_INTERPRETER
 inline std::unordered_map<std::string, uint32_t> &field_intern_map() {
     static std::unordered_map<std::string, uint32_t> map;
     return map;
 }
+#endif
 
 inline std::vector<std::string> &field_intern_names() {
     static std::vector<std::string> names;
@@ -46,15 +48,25 @@ inline std::vector<std::string> &field_intern_names() {
 }
 
 inline uint32_t intern_field_slow(const std::string &name) {
+    auto &names = field_intern_names();
+#ifdef NARI_AOT_NO_INTERPRETER
+    for (uint32_t i = 0; i < names.size(); ++i) {
+        if (names[i] == name) {
+            return i;
+        }
+    }
+#else
     auto &map = field_intern_map();
     auto it = map.find(name);
     if (it != map.end()) {
         return it->second;
     }
-    auto &names = field_intern_names();
+#endif
     uint32_t id = names.size();
     names.push_back(name);
+#ifndef NARI_AOT_NO_INTERPRETER
     map.emplace(names.back(), id);
+#endif
     return id;
 }
 

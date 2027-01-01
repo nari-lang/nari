@@ -28,6 +28,96 @@
 
 #ifdef NARI_AOT_NO_INTERPRETER
 #define VM AotContext
+
+// Small flat map for pure-native AOT runtime metadata and globals.
+template <typename K, typename V>
+class AotFlatMap {
+  public:
+    using value_type = std::pair<K, V>;
+    using iterator = typename std::vector<value_type>::iterator;
+    using const_iterator = typename std::vector<value_type>::const_iterator;
+
+    iterator begin() {
+        return items_.begin();
+    }
+    iterator end() {
+        return items_.end();
+    }
+    const_iterator begin() const {
+        return items_.begin();
+    }
+    const_iterator end() const {
+        return items_.end();
+    }
+    size_t size() const {
+        return items_.size();
+    }
+    bool empty() const {
+        return items_.empty();
+    }
+    void clear() {
+        items_.clear();
+    }
+    void reserve(size_t n) {
+        items_.reserve(n);
+    }
+
+    iterator find(const K &key) {
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (it->first == key) {
+                return it;
+            }
+        }
+        return items_.end();
+    }
+    const_iterator find(const K &key) const {
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (it->first == key) {
+                return it;
+            }
+        }
+        return items_.end();
+    }
+    V &operator[](const K &key) {
+        auto it = find(key);
+        if (it != items_.end()) {
+            return it->second;
+        }
+        items_.emplace_back(key, V{});
+        return items_.back().second;
+    }
+    template <typename... Args>
+    std::pair<iterator, bool> emplace(Args &&...args) {
+        items_.emplace_back(std::forward<Args>(args)...);
+        auto inserted = std::prev(items_.end());
+        for (auto it = items_.begin(); it != inserted; ++it) {
+            if (it->first == inserted->first) {
+                auto existing = it;
+                items_.pop_back();
+                return {existing, false};
+            }
+        }
+        return {inserted, true};
+    }
+    size_t erase(const K &key) {
+        auto it = find(key);
+        if (it == items_.end()) {
+            return 0;
+        }
+        items_.erase(it);
+        return 1;
+    }
+    size_t count(const K &key) const {
+        return find(key) == items_.end() ? 0 : 1;
+    }
+
+  private:
+    std::vector<value_type> items_;
+    // Preserve VM/AotContext field offsets stored in the generated-code ABI.
+    static constexpr size_t kShadowSize = sizeof(std::unordered_map<K, V>);
+    static constexpr size_t kVectorSize = sizeof(std::vector<value_type>);
+    char abi_padding_[kShadowSize > kVectorSize ? kShadowSize - kVectorSize : 1] = {};
+};
 #endif
 
 namespace chrono = std::chrono;
@@ -871,7 +961,11 @@ inline const std::string &field_name(uint32_t id);
 
 struct ObjectShape {
     std::vector<uint32_t> field_ids;
+#ifdef NARI_AOT_NO_INTERPRETER
+    mutable AotFlatMap<uint32_t, const ObjectShape *> transitions;
+#else
     mutable std::unordered_map<uint32_t, const ObjectShape *> transitions;
+#endif
     uint64_t field_mask = 0;
     // Lazily populated by JSON.stringify/parse: packed key prefix arena with offset/len slices.
     struct JsonKeySlice {
@@ -914,7 +1008,9 @@ class ObjectShapeRegistry {
     std::vector<std::unique_ptr<ObjectShape>> shapes;
 };
 
+#ifndef NARI_AOT_NO_INTERPRETER
 std::unordered_map<std::string, uint32_t> &field_intern_map();
+#endif
 std::vector<std::string> &field_intern_names();
 ObjectShapeRegistry &object_shape_registry();
 

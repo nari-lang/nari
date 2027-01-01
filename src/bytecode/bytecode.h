@@ -1126,7 +1126,11 @@ class VM {
     // InternalBuiltin id -> builtin function value.
     // Deliberately separate from `builtins`, nothing here is reachable by name from script code.
     std::vector<Value> internal_builtins;
+#ifdef NARI_AOT_NO_INTERPRETER
+    AotFlatMap<std::string, uint32_t> func_indices;
+#else
     std::unordered_map<std::string, uint32_t> func_indices;
+#endif
     std::unique_ptr<ScriptRuntime> runtime;
 
     // execution
