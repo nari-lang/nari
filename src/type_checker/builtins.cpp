@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "type_names.h"
 
 #include "prelude_enums.h"
 
@@ -218,7 +219,7 @@ TypeCheckerImpl::builtin_return_for_single(const TypeAnnotation *resolved, const
                 return TypeAnnotation::make_named("object");
             }
         }
-        if (name == "handle" || name == "Handle") {
+        if (type_names::is_handle_alias(name)) {
             if (member == "ready" || member == "failed") {
                 return TypeAnnotation::make_named("bool");
             }
@@ -402,7 +403,7 @@ MemberLookup TypeCheckerImpl::member_lookup_single(const TypeAnnotation *resolve
         }
         return missing("regex");
     }
-    if (name == "handle" || name == "Handle") {
+    if (type_names::is_handle_alias(name)) {
         if (is_one_of(member, {"await", "ready", "failed", "error", "status_code", "duration"})) {
             out.kind = MemberLookup::Kind::Field;
             out.type = builtin_return_type(resolved, member, nullptr);
@@ -648,7 +649,7 @@ TypeAnnotationPtr TypeCheckerImpl::index_access_type(const TypeAnnotation *obj_r
             if (t->name == "bytes") {
                 return TypeAnnotation::make_named("int");
             }
-            if (t->name == "array" || t->name == "Array") {
+            if (type_names::is_array_alias(t->name)) {
                 return TypeAnnotation::make_named("any");
             }
         }

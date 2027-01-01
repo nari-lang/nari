@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "type_names.h"
 
 namespace nari {
 namespace type_checker_detail {
@@ -164,10 +165,8 @@ bool TypeCheckerImpl::fallthrough_return_ok(const TypeAnnotation *ret) const {
         return true;
     }
     auto r = resolve_type(ret);
-    auto name_is = [](const TypeAnnotation *t, const char *n) {
-        return t && t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && t->name == n;
-    };
-    if (name_is(r.get(), "any") || name_is(r.get(), "unknown") || name_is(r.get(), "void") || name_is(r.get(), "never")) {
+    if (r->kind == TypeKind::Named && !r->is_array && r->fixed_array_count == 0 &&
+        (type_names::is_top_type_name(r->name) || type_names::is_bottom_type_name(r->name) || r->name == "void")) {
         return true;
     }
     if (r->kind == TypeKind::Named && is_type_param(r->name)) {
@@ -175,7 +174,8 @@ bool TypeCheckerImpl::fallthrough_return_ok(const TypeAnnotation *ret) const {
     }
     if (r->kind == TypeKind::Union) {
         for (const auto &m : r->union_types) {
-            if (name_is(m.get(), "null") || name_is(m.get(), "void") || name_is(m.get(), "any") || name_is(m.get(), "unknown")) {
+            if (m && m->kind == TypeKind::Named && !m->is_array && m->fixed_array_count == 0 &&
+                (type_names::is_top_type_name(m->name) || type_names::is_nullish_type_name(m->name))) {
                 return true;
             }
         }

@@ -1,6 +1,7 @@
 #ifndef DISABLE_JIT
 
 #include "aot/llvm/emitter/internal.h"
+#include "type_names.h"
 
 #include <algorithm>
 #include <string>
@@ -42,7 +43,7 @@ void LoweringContext::emit_checktype_case(const Block &b, ValueId vid, const Ins
             return;
         }
     }
-    if (tn == "any" || tn == "unknown") {
+    if (type_names::is_top_type_name(tn)) {
         // top types are always satisfied
         if (in.type == f.inst(in.operands[0]).type) {
             vname[vid] = vname[in.operands[0]];
@@ -51,18 +52,7 @@ void LoweringContext::emit_checktype_case(const Block &b, ValueId vid, const Ins
         }
         return;
     }
-    Ty expected_ty = Ty::Unknown;
-    if (tn == "int") {
-        expected_ty = Ty::Int48;
-    } else if (tn == "float") {
-        expected_ty = Ty::Float;
-    } else if (tn == "number") {
-        expected_ty = Ty::Number;
-    } else if (tn == "bool") {
-        expected_ty = Ty::Bool;
-    } else if (tn == "null") {
-        expected_ty = Ty::None;
-    }
+    Ty expected_ty = ir_ty_for_check_type_name(tn);
 
     const Ty src_ty = f.inst(in.operands[0]).type;
     const bool satisfied = (expected_ty != Ty::Unknown && src_ty == expected_ty) ||
@@ -86,7 +76,7 @@ void LoweringContext::emit_checktype_case(const Block &b, ValueId vid, const Ins
         line(l_ok + ":");
         vname[vid] = convert_from_boxed(bx, in.type);
     };
-    if (tn == "string" || tn == "array" || tn == "Array" || tn == "any[]") {
+    if (tn == "string" || type_names::is_array_alias(tn) || tn == "any[]") {
         const auto expected_tag = (tn == "string") ? tag._string : tag._array;
         std::string bx = as_boxed(in.operands[0]);
         std::string ih = tmp("cts_h"), hp = tmp("cts_p"), ttp = tmp("cts_tp"), tt = tmp("cts_t"), iss = tmp("cts_ok");

@@ -1,6 +1,7 @@
 #ifndef DISABLE_JIT
 
 #include "aot/llvm/emitter/internal.h"
+#include "type_names.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,22 +33,22 @@ const char *llvm_ty_for(Ty t) {
 }
 
 bool aot_type_check_is_simple(const std::string &tn) {
-    if (tn == "int" || tn == "float" || tn == "number" || tn == "string" || tn == "bool" || tn == "null" || tn == "array" || tn == "object" ||
-        tn == "function" || tn == "regex" || tn == "any" || tn == "unknown" || tn == "void" || tn == "bytes" || tn == "number | null" || tn == "int | null") {
+    return type_names::is_simple_runtime_type_name(tn);
+}
+
+bool aot_unboxed_array_type_satisfied(const Chunk &chunk, uint32_t type_idx, bool int_elements) {
+    if (type_idx >= chunk.strings.size()) {
+        return false;
+    }
+    const std::string &tn = chunk.strings[type_idx];
+    if (type_names::is_top_type_name(tn) || type_names::is_array_alias(tn) || tn == "any[]") {
         return true;
     }
-    if (tn == "Result" || tn.rfind("Result<", 0) == 0 || tn == "Option" || tn.rfind("Option<", 0) == 0 || tn == "Error") {
-        return true;
+    if (!int_elements) {
+        return false;
     }
-    if (!tn.empty() && tn[0] == '(' && tn.find("=>") != std::string::npos && tn.find('|') == std::string::npos && tn.find('<') == std::string::npos) {
-        return true;
-    }
-    if (tn.size() > 2 && tn.compare(tn.size() - 2, 2, "[]") == 0) {
-        const std::string base = tn.substr(0, tn.size() - 2);
-        return base == "any" || base == "unknown" || base == "int" || base == "float" || base == "number" || base == "string" || base == "bool" ||
-               base == "null" || base == "array" || base == "object" || base == "function" || base == "bytes";
-    }
-    return false;
+    const std::string_view element = type_names::array_element_type_name(tn);
+    return !element.empty() && type_names::accepts_int_element_type_name(element);
 }
 
 bool is_unboxed_ty(Ty t) {

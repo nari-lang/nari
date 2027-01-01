@@ -7,6 +7,7 @@
 #include "parser_api.h"
 #include "runtime/session.h"
 #include "stl_layout.h"
+#include "type_names.h"
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -311,116 +312,74 @@ void jit_throw(VM *vm) {
 }
 
 static bool jit_check_type_simple(VM *vm, const Value &val, const std::string &expected, bool &handled) {
+    using nari::type_names::Kind;
+    const auto pattern = nari::type_names::classify_runtime_type_name(expected);
+    if (pattern.kind == Kind::Unsupported) {
+        handled = false;
+        return false;
+    }
     handled = true;
-    if (expected == "int") {
-        return val.is_int();
-    }
-    if (expected == "float") {
-        return val.is_float() || val.is_int(); // int widens to float, as in the static checker
-    }
-    if (expected == "number") {
-        return val.is_numeric();
-    }
-    if (expected == "string") {
-        return val.is_string();
-    }
-    if (expected == "bool") {
-        return val.is_bool();
-    }
-    if (expected == "null") {
-        return val.is_none();
-    }
-    if (expected == "array") {
-        return val.is_array();
-    }
-    if (expected == "object") {
-        return val.is_object() || val.is_class_instance();
-    }
-    if (expected == "function") {
-        return val.is_function() || val.is_delegate();
-    }
-    if (expected == "regex") {
-        return val.is_regex();
-    }
-    if (expected == "any" || expected == "unknown") {
-        return true;
-    }
-    if (expected == "void") {
-        return val.is_none();
-    }
-    if (expected == "bytes") {
-        return val.is_bytes();
-    }
-    if (expected == "Result" || expected.rfind("Result<", 0) == 0 || expected == "Option" || expected.rfind("Option<", 0) == 0 || expected == "Error") {
-        const char *enum_name = expected.rfind("Result", 0) == 0 ? "Result" : expected.rfind("Option", 0) == 0 ? "Option" : "Error";
-        const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(val));
-        return desc ? (desc->enum_name == enum_name) : val.is_object();
-    }
-    if (!expected.empty() && expected[0] == '(' && expected.find("=>") != std::string::npos && expected.find('|') == std::string::npos &&
-        expected.find('<') == std::string::npos) {
-        return val.is_function() || val.is_delegate();
-    }
-    if (expected == "number | null") {
-        return val.is_none() || val.is_numeric();
-    }
-    if (expected == "int | null") {
-        return val.is_none() || val.is_int();
-    }
-    if (expected.size() > 2 && expected.compare(expected.size() - 2, 2, "[]") == 0) {
-        const std::string base = expected.substr(0, expected.size() - 2);
-        auto primitive_ok = [&](const Value &v) -> bool {
-            if (base == "any" || base == "unknown") {
+    auto simple_match = [](const Value &v, Kind kind) -> bool {
+        switch (kind) {
+            case Kind::Any:
+            case Kind::Unknown:
                 return true;
-            }
-            if (base == "int") {
+            case Kind::Int:
                 return v.is_int();
-            }
-            if (base == "float") {
-                return v.is_float() || v.is_int();
-            }
-            if (base == "number") {
+            case Kind::Float:
+                return v.is_float() || v.is_int(); // int widens to float, as in the static checker
+            case Kind::Number:
                 return v.is_numeric();
-            }
-            if (base == "string") {
+            case Kind::String:
                 return v.is_string();
-            }
-            if (base == "bool") {
+            case Kind::Bool:
                 return v.is_bool();
-            }
-            if (base == "null") {
+            case Kind::Null:
+            case Kind::Void:
                 return v.is_none();
-            }
-            if (base == "array") {
+            case Kind::Array:
                 return v.is_array();
-            }
-            if (base == "object") {
+            case Kind::Object:
                 return v.is_object() || v.is_class_instance();
-            }
-            if (base == "function") {
+            case Kind::Function:
                 return v.is_function() || v.is_delegate();
-            }
-            if (base == "bytes") {
+            case Kind::Regex:
+                return v.is_regex();
+            case Kind::Bytes:
                 return v.is_bytes();
-            }
-            return false;
-        };
-        const bool known = base == "any" || base == "unknown" || base == "int" || base == "float" || base == "number" || base == "string" || base == "bool" ||
-                           base == "null" || base == "array" || base == "object" || base == "function" || base == "bytes";
-        if (known) {
+            default:
+                return false;
+        }
+    };
+    switch (pattern.kind) {
+        case Kind::NumberOrNull:
+            return val.is_none() || val.is_numeric();
+        case Kind::IntOrNull:
+            return val.is_none() || val.is_int();
+        case Kind::Result:
+        case Kind::Option:
+        case Kind::Error: {
+            const char *enum_name = pattern.kind == Kind::Result ? "Result" : pattern.kind == Kind::Option ? "Option" : "Error";
+            const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(val));
+            return desc ? (desc->enum_name == enum_name) : val.is_object();
+        }
+        case Kind::FunctionType:
+            return val.is_function() || val.is_delegate();
+        case Kind::PrimitiveArray: {
             if (!val.is_array()) {
                 return false;
             }
             const Array &arr = val.get_array();
             for (size_t i = 0; i < arr.size(); ++i) {
-                if (!primitive_ok(arr[i])) {
+                if (!simple_match(arr[i], pattern.element)) {
                     return false;
                 }
             }
             return true;
         }
+        default:
+            return simple_match(val, pattern.kind);
     }
-    handled = false;
-    return false;
 }
 
 static void jit_check_type_report(VM *vm, const Value &val, const std::string &expected, uint8_t ctx_byte, size_t instr_pc) {

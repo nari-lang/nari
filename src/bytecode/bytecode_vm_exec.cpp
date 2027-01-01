@@ -8,6 +8,7 @@
 #include "int_overflow.h"
 #include "parser_api.h"
 #include "runtime.h"
+#include "type_names.h"
 #include "util.h"
 #ifndef DISABLE_JIT
 #include "jit_helpers.h"
@@ -380,40 +381,40 @@ static void collect_object_values(const ObjectObj *obj, std::vector<Value> &valu
 
 static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t) {
     const std::string &name = t.name;
-    if (name == "any" || name == "unknown") {
+    if (type_names::is_top_type_name(name)) {
         return true;
     }
     if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') {
         return true; // erased generic type parameter
     }
-    if (name == "never") {
+    if (type_names::is_bottom_type_name(name)) {
         return false;
     }
-    if (name == "void" || name == "null") {
+    if (type_names::is_nullish_type_name(name)) {
         return val.is_none();
     }
-    if (is_one_of(name, {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "char"})) {
+    if (type_names::is_int_type_name(name)) {
         return val.is_int();
     }
-    if (is_one_of(name, {"float", "f32", "f64"})) {
+    if (type_names::is_float_type_name(name)) {
         return val.is_float() || val.is_int(); // int widens to float, as in the static checker
     }
     if (name == "number") {
         return val.is_numeric();
     }
-    if (name == "string" || name == "cstr") {
+    if (type_names::is_string_type_name(name)) {
         return val.is_string();
     }
-    if (name == "bool" || name == "boolean") {
+    if (type_names::is_bool_type_name(name)) {
         return val.is_bool();
     }
-    if (name == "array" || name == "Array") {
+    if (type_names::is_array_alias(name)) {
         if (!val.is_array()) {
             return false;
         }
         return t.args.size() != 1 || all_elements_match(runtime, val.get_array(), t.args[0]);
     }
-    if (name == "object" || name == "Object") {
+    if (type_names::is_object_alias(name)) {
         return val.is_object() || val.is_class_instance();
     }
     if (name == "Map" || name == "Record") {
@@ -450,7 +451,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
     if (name == "regex") {
         return val.is_regex();
     }
-    if (name == "handle" || name == "Handle") {
+    if (type_names::is_handle_alias(name)) {
         if (!val.is_handle()) {
             return false;
         }
@@ -467,7 +468,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
     if (name == "bytes") {
         return val.is_bytes();
     }
-    if (name == "ptr" || name == "pointer") {
+    if (type_names::is_pointer_alias(name)) {
         return val.is_handle() || val.is_int() || val.is_none();
     }
     // Enum types: variant objects carry their descriptor.

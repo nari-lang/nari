@@ -26,6 +26,7 @@ namespace detail {
 
 const char *llvm_ty_for(nari::jit::ir::Ty t);
 bool aot_type_check_is_simple(const std::string &tn);
+bool aot_unboxed_array_type_satisfied(const nari::bytecode::Chunk &chunk, uint32_t type_idx, bool int_elements);
 bool is_unboxed_ty(nari::jit::ir::Ty t);
 std::string fmt_double_hex(double d);
 

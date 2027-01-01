@@ -1,5 +1,6 @@
 #ifndef DISABLE_JIT
 #include "aot/llvm/emitter/internal.h"
+#include "type_names.h"
 #include <algorithm>
 #include <functional>
 #include <unordered_map>
@@ -44,26 +45,6 @@ FunctionPrep analyze_function_variant(
     std::vector<bool> slot_ua_is_boxed(orig_slots, false);
     std::vector<bool> slot_ua_is_i32(orig_slots, false);
     std::unordered_map<ValueId, uint32_t> make_array_ua_slot;
-    auto ua_check_type_satisfied = [&](uint32_t type_idx, bool int_elements) -> bool {
-        if (type_idx >= chunk.strings.size()) {
-            return false;
-        }
-        const std::string &tn = chunk.strings[type_idx];
-        if (tn == "any" || tn == "unknown" || tn == "array" || tn == "Array" || tn == "any[]") {
-            return true;
-        }
-        if (!int_elements) {
-            return false;
-        }
-        auto accepts_int = [](const std::string &base) { return base == "int" || base == "number" || base == "float" || base == "any" || base == "unknown"; };
-        if (tn.size() > 2 && tn.compare(tn.size() - 2, 2, "[]") == 0) {
-            return accepts_int(tn.substr(0, tn.size() - 2));
-        }
-        if (tn.size() > 7 && tn.compare(0, 6, "Array<") == 0 && tn.back() == '>') {
-            return accepts_int(tn.substr(6, tn.size() - 7));
-        }
-        return false;
-    };
     {
         ir::IntArraySlots cand = ir::analyze_int_array_slots(f, methods.push_idx, methods.length_method_idx);
         // Build user lists for MakeArray instructions so we can verify every use.
@@ -192,7 +173,7 @@ FunctionPrep analyze_function_variant(
                                 break;
                             }
                         }
-                        if (only_pop && ua_check_type_satisfied(in.imm_u32, require_i48_vals)) {
+                        if (only_pop && aot_unboxed_array_type_satisfied(chunk, in.imm_u32, require_i48_vals)) {
                             continue;
                         }
                         return false;
@@ -1894,7 +1875,7 @@ FunctionPrep analyze_function_variant(
             res = is_provably_scalar(in.operands[0], depth + 1) && is_provably_scalar(in.operands[1], depth + 1);
         } else if (in.op == Op::CheckType && in.operands.size() == 1 && in.imm_u32 < chunk.strings.size()) {
             const std::string &tn = chunk.strings[in.imm_u32];
-            if (tn == "int" || tn == "float" || tn == "number" || tn == "bool" || tn == "null") {
+            if (type_names::is_scalar_type_name(tn)) {
                 res = is_provably_scalar(in.operands[0], depth + 1);
             }
         }

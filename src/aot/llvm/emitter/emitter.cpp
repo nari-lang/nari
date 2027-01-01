@@ -8,6 +8,7 @@
 #include "jit/ir_build.h"
 #include "runtime.h"
 #include "text_builder.h"
+#include "type_names.h"
 
 #include <algorithm>
 #include <cmath>
@@ -117,26 +118,7 @@ bool LlvmModuleEmitter::emit_function(
         auto &aot_unroll_loop = prep.aot_unroll_loop;
         auto &flat2d_inbounds_loads = prep.flat2d_inbounds_loads;
         auto ua_check_type_satisfied = [&](uint32_t type_idx, bool int_elements) -> bool {
-            if (type_idx >= chunk.strings.size()) {
-                return false;
-            }
-            const std::string &tn = chunk.strings[type_idx];
-            if (tn == "any" || tn == "unknown" || tn == "array" || tn == "Array" || tn == "any[]") {
-                return true;
-            }
-            if (!int_elements) {
-                return false;
-            }
-            auto accepts_int = [](const std::string &base) {
-                return base == "int" || base == "number" || base == "float" || base == "any" || base == "unknown";
-            };
-            if (tn.size() > 2 && tn.compare(tn.size() - 2, 2, "[]") == 0) {
-                return accepts_int(tn.substr(0, tn.size() - 2));
-            }
-            if (tn.size() > 7 && tn.compare(0, 6, "Array<") == 0 && tn.back() == '>') {
-                return accepts_int(tn.substr(6, tn.size() - 7));
-            }
-            return false;
+            return aot_unboxed_array_type_satisfied(chunk, type_idx, int_elements);
         };
         auto ua_slot_of = [&](ValueId v) -> int {
             for (int d = 0; d < 8 && v != InvalidValue; ++d) {
@@ -264,7 +246,7 @@ bool LlvmModuleEmitter::emit_function(
                 res = is_provably_scalar(in.operands[0], depth + 1) && is_provably_scalar(in.operands[1], depth + 1);
             } else if (in.op == Op::CheckType && in.operands.size() == 1 && in.imm_u32 < chunk.strings.size()) {
                 const std::string &tn = chunk.strings[in.imm_u32];
-                if (tn == "int" || tn == "float" || tn == "number" || tn == "bool" || tn == "null") {
+                if (type_names::is_scalar_type_name(tn)) {
                     res = is_provably_scalar(in.operands[0], depth + 1);
                 }
             }

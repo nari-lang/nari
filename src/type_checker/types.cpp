@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "type_names.h"
 
 #include "prelude_enums.h"
 
@@ -6,25 +7,12 @@ namespace nari {
 namespace type_checker_detail {
 
 bool is_primitive_name(const std::string &tp) {
-    static const std::unordered_set<std::string> primitive_names = {"int",     "float",   "number", "string", "bool",   "boolean",  "null",  "void",   "any",
-                                                                    "unknown", "never",   "array",  "object", "Object", "function", "regex", "handle", "bytes",
-                                                                    "ptr",     "pointer", "i8",     "i16",    "i32",    "i64",      "u8",    "u16",    "u32",
-                                                                    "u64",     "f32",     "f64",    "usize",  "isize",  "cstr",     "char"};
-    return primitive_names.count(tp) != 0;
+    return type_names::is_primitive_type_name(tp);
 }
 
 // Normalize FFI integer/float scalar aliases to core numeric types for checking.
 std::string normalize_scalar_name(const std::string &tp) {
-    if (is_one_of(tp, {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "char"})) {
-        return "int";
-    }
-    if (is_one_of(tp, {"f32", "f64"})) {
-        return "float";
-    }
-    if (tp == "boolean") {
-        return "bool";
-    }
-    return tp;
+    return type_names::normalize_scalar_type_name(tp);
 }
 
 // Resolve type aliases (with cycle protection) and normalize Array<T> -> T[]
@@ -256,7 +244,7 @@ bool TypeCheckerImpl::is_array_like(const TypeAnnotation *t) const {
         return true;
     }
     if (t->kind == TypeKind::Named) {
-        return t->is_array || t->fixed_array_count > 0 || t->name == "array" || t->name == "Array";
+        return t->is_array || t->fixed_array_count > 0 || type_names::is_array_alias(t->name);
     }
     return false;
 }
@@ -272,7 +260,7 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
 
     // Special top/bottom types
     if (expected->kind == TypeKind::Named && !expected->is_array && expected->fixed_array_count == 0) {
-        if (expected->name == "any" || expected->name == "unknown") {
+        if (type_names::is_top_type_name(expected->name)) {
             return true;
         }
         if (is_type_param(expected->name)) {
@@ -301,7 +289,7 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
             return false;
         }
         if (actual->name == "unknown") {
-            return expected->kind == TypeKind::Named && !expected->is_array && (expected->name == "unknown" || expected->name == "any");
+            return expected->kind == TypeKind::Named && !expected->is_array && type_names::is_top_type_name(expected->name);
         }
     }
 
@@ -326,7 +314,7 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
     // Handle<T> is a container of its awaited value type. Bare `handle` is
     // treated as an untyped Handle<any> for compatibility.
     auto is_handle_named = [](const TypeAnnotation *t) {
-        return t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && (t->name == "handle" || t->name == "Handle");
+        return t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && type_names::is_handle_alias(t->name);
     };
     if (is_handle_named(expected) || is_handle_named(actual)) {
         if (!is_handle_named(expected) || !is_handle_named(actual)) {
@@ -341,13 +329,9 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
         return is_assignable(actual->generic_args[0].get(), expected->generic_args[0].get(), depth + 1);
     }
 
-    // Expected is 'void': accepts void or null
-    if (expected->kind == TypeKind::Named && !expected->is_array && expected->name == "void") {
-        return actual->kind == TypeKind::Named && !actual->is_array && (actual->name == "void" || actual->name == "null");
-    }
-    // Expected is 'null': accepts null or void
-    if (expected->kind == TypeKind::Named && !expected->is_array && expected->name == "null") {
-        return actual->kind == TypeKind::Named && !actual->is_array && (actual->name == "null" || actual->name == "void");
+    // Expected 'void' or 'null' accepts either nullish type
+    if (expected->kind == TypeKind::Named && !expected->is_array && type_names::is_nullish_type_name(expected->name)) {
+        return actual->kind == TypeKind::Named && !actual->is_array && type_names::is_nullish_type_name(actual->name);
     }
 
     // Expected is generic 'array'
@@ -439,7 +423,7 @@ bool TypeCheckerImpl::is_assignable(const TypeAnnotation *actual_raw, const Type
         }
         // Generic 'object' or class instance matching structural fields
         if (actual->kind == TypeKind::Named && !actual->is_array) {
-            if (actual->name == "object" || actual->name == "Object") {
+            if (type_names::is_object_alias(actual->name)) {
                 return true;
             }
             auto cf_it = class_fields_.find(actual->name);
@@ -542,7 +526,7 @@ TypeAnnotationPtr TypeCheckerImpl::widened_type(const TypeAnnotation *current, c
     auto cur = resolve_type(current);
     auto add = resolve_type(added);
     auto is_top = [](const TypeAnnotation *t) {
-        return t && t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && (t->name == "any" || t->name == "unknown");
+        return t && t->kind == TypeKind::Named && !t->is_array && t->fixed_array_count == 0 && type_names::is_top_type_name(t->name);
     };
     if (is_top(cur.get()) || is_top(add.get())) {
         return TypeAnnotation::make_named("any");

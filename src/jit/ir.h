@@ -6,8 +6,11 @@
 // Handles are integer ids (indices into the Func's vectors), not pointers.
 #ifndef DISABLE_JIT
 
+#include "type_names.h"
+
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nari {
@@ -40,6 +43,28 @@ enum class Ty : uint8_t {
     Heap, // heap pointer (string/array/object/function) - boxed Value
     None,
 };
+
+inline Ty ir_ty_for_scalar_type_name(std::string_view name) noexcept {
+    switch (type_names::classify_runtime_type_name(name).kind) {
+        case type_names::Kind::Int:
+            return Ty::Int48;
+        case type_names::Kind::Float:
+            return Ty::Float;
+        case type_names::Kind::Bool:
+            return Ty::Bool;
+        case type_names::Kind::Null:
+            return Ty::None;
+        default:
+            return Ty::Unknown;
+    }
+}
+
+inline Ty ir_ty_for_check_type_name(std::string_view name) noexcept {
+    if (type_names::classify_runtime_type_name(name).kind == type_names::Kind::Number) {
+        return Ty::Number;
+    }
+    return ir_ty_for_scalar_type_name(name);
+}
 
 enum class Op : uint16_t {
     // constants

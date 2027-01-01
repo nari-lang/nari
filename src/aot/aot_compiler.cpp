@@ -1886,11 +1886,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
                 break;
             }
             const std::string &tn = chunk.strings[rv.imm_u32];
-            ir::Ty t = (tn == "int")     ? ir::Ty::Int48
-                       : (tn == "float") ? ir::Ty::Float
-                       : (tn == "bool")  ? ir::Ty::Bool
-                       : (tn == "null")  ? ir::Ty::None
-                                         : ir::Ty::Unknown;
+            ir::Ty t = ir::ir_ty_for_scalar_type_name(tn);
             if (t == ir::Ty::Unknown) {
                 ok = false;
                 break;

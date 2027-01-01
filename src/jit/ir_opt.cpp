@@ -904,8 +904,7 @@ bool promote_strict_checked_params(Func &f, const std::vector<std::string> &chun
         if (str_idx >= chunk_strings.size()) {
             return false;
         }
-        const std::string &tn = chunk_strings[str_idx];
-        return tn == "int" || tn == "float" || tn == "bool" || tn == "null";
+        return ir_ty_for_scalar_type_name(chunk_strings[str_idx]) != Ty::Unknown;
     };
 
     // Match entry block strict parameter checks:
@@ -1101,18 +1100,7 @@ void infer_types(
                 case Op::CheckType: {
                     Ty checked = Ty::Unknown;
                     if (chunk_strings && in.imm_u32 < chunk_strings->size()) {
-                        const std::string &tn = (*chunk_strings)[in.imm_u32];
-                        if (tn == "int") {
-                            checked = Ty::Int48;
-                        } else if (tn == "float") {
-                            checked = Ty::Float;
-                        } else if (tn == "number") {
-                            checked = Ty::Number;
-                        } else if (tn == "bool") {
-                            checked = Ty::Bool;
-                        } else if (tn == "null") {
-                            checked = Ty::None;
-                        }
+                        checked = ir_ty_for_check_type_name((*chunk_strings)[in.imm_u32]);
                     }
                     const Ty op_ty = func.inst(in.operands[0]).type;
                     if (checked == Ty::Number && (op_ty == Ty::Int48 || op_ty == Ty::Float)) {
