@@ -8,7 +8,7 @@
 
 // Type checking and conversion builtins
 Value ScriptRuntime::builtin_typeof(Value *argvals, size_t argc, const nari::CallExpr *) {
-    return argc > 0 ? typeof_value(argvals[0]) : typeof_values[TY_NULL];
+    return argc > 0 ? typeof_value(argvals[0]) : typeof_value(Value::none());
 }
 
 Value ScriptRuntime::builtin_toNumber(Value *argvals, size_t argc, const nari::CallExpr *) {

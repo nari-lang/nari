@@ -26,6 +26,11 @@
 // returns the number of nested FFI callback frames currently active on this thread.
 extern "C" int ffi_reentry_depth();
 
+#ifdef NARI_AOT_NO_INTERPRETER
+extern "C" uint64_t nari_aot_run_start(void *) __attribute__((weak));
+extern "C" uint64_t nari_aot_run_stdlib_init(void *) __attribute__((weak));
+#endif
+
 namespace nari {
 namespace bytecode {
 
@@ -45,8 +50,18 @@ static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
     return desc && desc->enum_name == "Result" && desc->variant_name == "Err";
 }
 
-// An Err that propagates out of the program entry point (top-level code or the auto-called start()) has no caller.
-// Report it instead of silently discarding it
+#ifdef NARI_AOT_NO_INTERPRETER
+// An Err that propagates out of the program entry point has no caller.
+// The emitter only installs the hook when enum variants can reach the entry.
+extern "C" __attribute__((noinline)) bool nari_aot_report_entry_error_impl(const ScriptRuntime *runtime, const Value *v) {
+    if (!is_err_result(*runtime, *v)) {
+        return false;
+    }
+    const Value payload = ScriptRuntime::variant_payload_of(*v);
+    std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
+    return true;
+}
+#else
 static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     if (!is_err_result(runtime, v)) {
         return false;
@@ -55,6 +70,7 @@ static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
     return true;
 }
+#endif
 
 // Parses the type string emitted by the compiler (aliases already resolved)
 // into a small tree and matches a runtime Value against it.
@@ -687,7 +703,7 @@ static void exec_self_tail_call(VM &vm, uint8_t argc) {
     CallFrame &frame = vm.current_frame();
     FunctionMeta *func = frame.function;
     size_t slot_base = frame.slot_base;
-    size_t locals_needed = func->var_names.size();
+    size_t locals_needed = func->num_locals();
     size_t param_count = func->param_count;
 
     // Close any open upvalues for this frame before overwriting slots.
@@ -714,7 +730,11 @@ static void exec_self_tail_call(VM &vm, uint8_t argc) {
     for (size_t i = std::min(static_cast<size_t>(argc), param_count); i < locals_needed; i++) {
         vm.stack[slot_base + i] = Value::none();
     }
+#ifdef NARI_AOT_NO_INTERPRETER
+    frame.ip = nullptr;
+#else
     frame.ip = func->code.data();
+#endif
 }
 
 static void exec_array_spread(VM &vm, bool &has_error) {
@@ -926,6 +946,54 @@ static const char *method_receiver_type_name(const Value &ov) {
     return "value";
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+struct MainEntryRunContext {
+    VM *vm;
+    FunctionMeta *main_func;
+    bool called;
+};
+
+static void run_main_entry(void *ctx_ptr) {
+    auto &ctx = *static_cast<MainEntryRunContext *>(ctx_ptr);
+    VM &vm = *ctx.vm;
+#ifndef DISABLE_JIT
+    if (ctx.main_func->jit_entry != nullptr && !ctx.called) {
+        ctx.called = true;
+        auto *prev_captures = vm.jit_captures_raw;
+        vm.set_jit_captures_raw(nullptr);
+        vm.jit_call_depth++;
+        ctx.main_func->jit_entry(&vm);
+        vm.jit_call_depth--;
+        vm.set_jit_captures_raw(prev_captures);
+        if (!vm.stack.empty()) {
+            vm.entry_result = vm.stack.back();
+            vm.entry_result_set = true;
+        }
+        return;
+    }
+#endif
+    vm.drain_frames();
+}
+
+struct StartEntryRunContext {
+    VM *vm;
+    uint64_t (*fn)(void *);
+    bool called;
+    uint64_t result;
+};
+
+static void run_start_entry(void *ctx_ptr) {
+    auto &ctx = *static_cast<StartEntryRunContext *>(ctx_ptr);
+    VM &vm = *ctx.vm;
+    vm.entry_result_set = false;
+    if (!ctx.called) {
+        ctx.called = true;
+        ctx.result = ctx.fn(ctx.vm);
+    }
+    vm.drain_frames();
+}
+#endif
+
 } // namespace
 
 bool value_matches_runtime_type(const ScriptRuntime *runtime, const Value &val, const std::string &expected) {
@@ -975,10 +1043,10 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
         return true;
     }
 
-    auto fit = func_indices.find(fn.name);
-    if (fit != func_indices.end()) {
-        fn.jit_func_idx = static_cast<int32_t>(fit->second);
-        call_user_function_stack(fit->second, args_base, argc, fn.captures);
+    uint32_t fit_idx = 0;
+    if (lookup_function_index(fn.name, fit_idx)) {
+        fn.jit_func_idx = static_cast<int32_t>(fit_idx);
+        call_user_function_stack(fit_idx, args_base, argc, fn.captures);
         return true;
     }
 
@@ -1030,9 +1098,9 @@ bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, c
         Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fname, args.data(), args.size());
         return push_builtin_result(std::move(result));
     }
-    auto fit = func_indices.find(fname);
-    if (fit != func_indices.end()) {
-        call_user_function(fit->second, args, nullptr, fd.captures, receiver);
+    uint32_t fit_idx = 0;
+    if (lookup_function_index(fname, fit_idx)) {
+        call_user_function(fit_idx, args, nullptr, fd.captures, receiver);
         return true;
     }
     if (fatal_method_name) {
@@ -1046,6 +1114,7 @@ bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, c
 #endif
 
 void VM::drain_frames() {
+#ifndef NARI_AOT_NO_INTERPRETER
     while (!frames.empty()) {
         if (!execute_instruction()) {
             break;
@@ -1055,6 +1124,7 @@ void VM::drain_frames() {
             break;
         }
     }
+#endif
 }
 
 #ifdef NARI_AOT_NO_INTERPRETER
@@ -1550,7 +1620,7 @@ bool VM::execute_instruction() {
                         single_cell = std::move(cell);
                     } else {
                         if (!captures) {
-                            captures = std::make_shared<std::vector<CellRef>>(capture_count);
+                            captures = make_captures(capture_count);
                         }
                         (*captures)[i] = std::move(cell);
                     }
@@ -1558,7 +1628,7 @@ bool VM::execute_instruction() {
                 if (capture_count == 1 && single_cell) {
                     captures = current_frame().single_capture_cache;
                     if (!captures || captures->size() != 1 || (*captures)[0] != single_cell) {
-                        captures = std::make_shared<std::vector<CellRef>>();
+                        captures = make_captures();
                         captures->push_back(std::move(single_cell));
                         current_frame().single_capture_cache = captures;
                     }
@@ -1569,7 +1639,7 @@ bool VM::execute_instruction() {
                 closure.get_function().cache_jit_captures();
                 GarbageCollector::instance().track(&closure.get_function(), GarbageCollector::TrackedType::Function);
                 closure.get_function().jit_func_idx = static_cast<int32_t>(func_idx);
-                closure.get_function().jit_locals_count = static_cast<uint32_t>(chunk->functions[func_idx].var_names.size());
+                closure.get_function().jit_locals_count = chunk->functions[func_idx].num_locals();
                 closure.get_function().jit_meta = &chunk->functions[func_idx];
                 {
                     const FunctionMeta &m_ = chunk->functions[func_idx];
@@ -1912,7 +1982,7 @@ bool VM::execute_instruction() {
                         VM::push(Value::make_int(static_cast<int64_t>(obj.get_string().size())));
                     } else if (obj.is_handle()) {
                         Value out_val;
-                        switch (eval_handle_member(runtime.get(), obj, name, out_val, [&] { runtime->process_completed_io(); })) {
+                        switch (eval_handle_member(runtime_ptr(), obj, name, out_val, [&] { runtime->process_completed_io(); })) {
                             case HandleMemberResult::Ok:
                                 VM::push(std::move(out_val));
                                 break;
@@ -2131,7 +2201,7 @@ bool VM::execute_instruction() {
                 const Value &val = stack.back();
                 const std::string &expected = chunk->strings[type_str_idx];
                 RuntimeType expected_type = RuntimeTypeParser(expected).parse();
-                if (!runtime_type_matches(runtime.get(), val, expected_type)) {
+                if (!runtime_type_matches(runtime_ptr(), val, expected_type)) {
                     Value err = format_type_error(current_function(), chunk, instr_pc, ctx_byte, expected, val);
                     if (!dispatch_throw(err)) {
                         return false;
@@ -2406,6 +2476,36 @@ bool VM::execute_instruction() {
 } // namespace bytecode
 } // namespace nari
 
+#ifdef NARI_AOT_NO_INTERPRETER
+int VM::run_minimal(void (*entry)(VM *)) {
+    alignas(CallFrame) unsigned char frame_storage[sizeof(CallFrame)];
+    CallFrame *frame = new (frame_storage) CallFrame();
+    frames.storage_begin = frame;
+    frames.storage_end = frame + 1;
+    frames.storage_capacity = frame + 1;
+    entry(this);
+    return has_error ? 1 : 0;
+}
+
+int VM::run_with_recovery(bool retry_on_caught, void (*fn)(void *), void *ctx) {
+    std::jmp_buf buf;
+    std::jmp_buf *saved_jmp = overflow_jmp;
+    overflow_jmp = &buf;
+    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
+    const int jmp_val = setjmp(buf);
+    if (jmp_val != 0) {
+        jit_call_depth = 0;
+        set_jit_captures_raw(nullptr);
+        restore_gc_roots(saved_gc_roots);
+    }
+    if (jmp_val == 0 || (retry_on_caught && jmp_val == 2)) {
+        fn(ctx);
+    }
+    overflow_jmp = saved_jmp;
+    return jmp_val;
+}
+#endif
+
 bool VM::run(Chunk *compiled_chunk) {
     if (!compiled_chunk || compiled_chunk->functions.empty()) {
         return false;
@@ -2422,28 +2522,16 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 #endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    stack.reserve(1024);
+    frames.reserve(128);
+    // Callbacks route directly through runtime->aot_vm_ctx.
+    if (nari_aot_run_stdlib_init) {
+        nari_aot_run_stdlib_init(this);
+    }
+#else
     register_chunk_functions(0);
 
-    // set up FFI callback dispatch so native callbacks can re-enter the VM
-#ifdef NARI_AOT_NO_INTERPRETER
-    runtime->external_call_function_value = {
-        +[](void *ctx, const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
-            return static_cast<VM *>(ctx)->call_function_value_sync(func_val, args, receiver);
-        },
-        this
-    };
-    runtime->fast_call_vm_ctx = this;
-    runtime->fast_call_function_value_span = [](void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
-        return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
-    };
-    runtime->external_call_function_value_span = {
-        +[](void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) -> Value {
-            return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
-        },
-        this
-    };
-    runtime->external_global_lookup = {+[](void *ctx, const std::string &name) -> Value { return static_cast<VM *>(ctx)->get_global(name); }, this};
-#else
     // set up FFI callback dispatch so native callbacks can re-enter the VM
     runtime->external_call_function_value = [&](const Value &func_val, const std::vector<Value> &args, const Value *receiver) -> Value {
         return call_function_value_sync(func_val, args, receiver);
@@ -2460,33 +2548,36 @@ bool VM::run(Chunk *compiled_chunk) {
 #ifndef NARI_BYTECODE_ONLY
     runtime->external_eval_source = [this](const FuncList &funcs, const std::string &entry_name) -> Value { return eval_compile_run(funcs, entry_name); };
 #endif
-#endif
 
     // Property and method opcodes can run during __stdlib_init__, so their
     // per-string-table caches must exist before entering that function.
     rebuild_global_cache();
 
     // call __stdlib_init__() if it exists to populate the system object
-    auto stdlib_init_it = func_indices.find("__stdlib_init__");
-    if (stdlib_init_it != func_indices.end()) {
-        std::vector<Value> empty_args;
-        call_user_function(stdlib_init_it->second, empty_args);
+    uint32_t stdlib_init_idx = 0;
+    if (lookup_function_index("__stdlib_init__", stdlib_init_idx)) {
+        call_user_function_span(stdlib_init_idx, nullptr, 0, {}, nullptr);
         drain_frames();
     }
 
     // build indexed global cache now that all globals (builtins + user funcs + __stdlib_init__) are registered
     rebuild_global_cache();
+#endif
 
     // set up main function frame
     FunctionMeta *main_func = &chunk->functions[chunk->main_func_idx];
     frames.emplace_back();
     CallFrame &frame = frames.back();
     frame.function = main_func;
+#ifdef NARI_AOT_NO_INTERPRETER
+    frame.ip = nullptr;
+#else
     frame.ip = main_func->code.data();
+#endif
     frame.slot_base = 0;
 
     // allocate space for local variables
-    size_t locals_needed = main_func->var_names.size();
+    size_t locals_needed = main_func->num_locals();
     for (size_t i = 0; i < locals_needed; i++) {
         stack.push_back(Value::none());
     }
@@ -2502,6 +2593,10 @@ bool VM::run(Chunk *compiled_chunk) {
     // Set up longjmp recovery for fatal errors raised from JIT helpers execute instructions until done.
     // In AOT builds the top-level function has a native jit_entry installed by nari_aot_run(), invoke that directly.
     entry_result_set = false; // ignore __stdlib_init__'s return, captured above
+#ifdef NARI_AOT_NO_INTERPRETER
+    MainEntryRunContext main_ctx{this, main_func, false};
+    const int jmp_val = run_with_recovery(true, &run_main_entry, &main_ctx);
+#else
     bool aot_entry_called = false;
     const int jmp_val = run_with_recovery(true, [&] {
 #ifndef DISABLE_JIT
@@ -2522,6 +2617,7 @@ bool VM::run(Chunk *compiled_chunk) {
 #endif
         drain_frames();
     });
+#endif
     if (jmp_val == 1) {
         return false;
     }
@@ -2530,14 +2626,37 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 
     // An Err propagated out of top-level code has no caller.
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (!has_error && entry_result_set && runtime->aot_hooks && runtime->aot_hooks->report_entry_error &&
+        runtime->aot_hooks->report_entry_error(*runtime, entry_result)) {
+        return false;
+    }
+#else
     if (!has_error && entry_result_set && report_entry_error(*runtime, entry_result)) {
         return false;
     }
+#endif
 
     // auto-call start() if it exists
     if (!has_error && !Runtime::g_shutdown_requested.load()) {
-        auto start_it = func_indices.find("start");
-        if (start_it != func_indices.end()) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (nari_aot_run_start) {
+            StartEntryRunContext start_ctx{this, &nari_aot_run_start, false, 0};
+            const int start_jmp_val = run_with_recovery(true, &run_start_entry, &start_ctx);
+            if (start_jmp_val == 1) {
+                return false;
+            }
+            if (start_jmp_val == 3) {
+                return true;
+            }
+            if (!has_error && runtime->aot_hooks && runtime->aot_hooks->report_entry_error &&
+                runtime->aot_hooks->report_entry_error(*runtime, Value::from_raw(start_ctx.result))) {
+                return false;
+            }
+        }
+#else
+        uint32_t start_idx = 0;
+        if (lookup_function_index("start", start_idx)) {
             bool start_called = false;
             size_t stack_before_start = 0;
             const int start_jmp_val = run_with_recovery(true, [&] {
@@ -2545,8 +2664,7 @@ bool VM::run(Chunk *compiled_chunk) {
                 if (!start_called) {
                     stack_before_start = stack.size();
                     start_called = true;
-                    std::vector<Value> empty_args;
-                    call_user_function(start_it->second, empty_args);
+                    call_user_function_span(start_idx, nullptr, 0, {}, nullptr);
                 }
                 drain_frames();
             });
@@ -2566,6 +2684,7 @@ bool VM::run(Chunk *compiled_chunk) {
                 }
             }
         }
+#endif
     }
 
 #ifdef NARI_AOT_NO_INTERPRETER

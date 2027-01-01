@@ -239,11 +239,20 @@ Value ScriptRuntime::builtin_process_argc(Value *, size_t, const nari::CallExpr 
 
 // TODO?: should we cache this? array building can be expensive.
 Value ScriptRuntime::builtin_process_argv(Value *, size_t, const nari::CallExpr *) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    NariVec<Value> args;
+    for (int i = 0; i < this->process_argc; ++i) {
+        const char *arg = this->process_argv_raw ? this->process_argv_raw[i] : "";
+        args.push_back(Value::make_string(arg ? arg : ""));
+    }
+    return Value::make_array(args.data(), args.size());
+#else
     std::vector<Value> args;
     for (int i = 0; i < this->process_argc; ++i) {
         args.push_back(Value::make_string(this->process_argv[i]));
     }
     return Value::make_array(std::move(args));
+#endif
 }
 
 Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nari::CallExpr *) {

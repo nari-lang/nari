@@ -81,6 +81,10 @@ void jit_push_bool(VM *vm, int64_t v) {
 }
 
 void jit_load_const(VM *vm, uint32_t idx) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    (void)idx;
+    vm->push(Value::none());
+#else
     auto *func = vm->current_function();
     Constant &c = func->constants[idx];
     switch (c.type) {
@@ -101,6 +105,7 @@ void jit_load_const(VM *vm, uint32_t idx) {
             vm->push(Value::none());
             break;
     }
+#endif
 }
 
 void jit_load_var(VM *vm, uint32_t idx) {
@@ -470,7 +475,7 @@ void jit_check_type(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
     bool handled = false;
     bool ok = jit_check_type_simple(vm, val, expected, handled);
     if (!handled) {
-        ok = value_matches_runtime_type(vm->runtime.get(), val, expected);
+        ok = value_matches_runtime_type(vm->runtime_ptr(), val, expected);
     }
     if (ok) {
         return;
@@ -1142,9 +1147,8 @@ jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t s
                                                      : "other";
     std::string actual_value = func_val.to_string();
     vm->stack.resize(slot_base);
-    vm->runtime_panic(
-        Value::make_string("called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")")
-    );
+    const std::string &callee_name = vm->chunk->strings[callee_label_idx];
+    vm->runtime_panic(Value::make_string("called a non-function value '" + callee_name + "' (type " + actual_type + ", value " + actual_value + ")"));
     vm->jit_bail = true;
 }
 
@@ -1331,7 +1335,7 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
             jit_call(vm, argc);
             return;
         }
-        const size_t locals_needed = meta_cached ? fd.jit_locals_count : func->var_names.size();
+        const size_t locals_needed = meta_cached ? fd.jit_locals_count : func->num_locals();
         const size_t param_count = meta_cached ? static_cast<size_t>(fd.jit_param_count) : static_cast<size_t>(func->param_count);
         Value closure_root = func_val;
 
@@ -1491,7 +1495,7 @@ jit_invoke_delegate_trap_slow(VM *vm, DelegateData *d, int trap_id, const Value 
     }
     CallFrame *saved_frame_end = vm->frames.storage_end;
     Value *saved_stack_end = vm->stack.storage_end;
-    const size_t locals_needed = fast_func->var_names.size();
+    const size_t locals_needed = fast_func->num_locals();
     if (NARI_UNLIKELY(saved_frame_end >= vm->frames.storage_begin + MAX_CALL_DEPTH || saved_stack_end + locals_needed > vm->stack.storage_capacity)) {
         return false;
     }
@@ -1697,11 +1701,11 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
             return;
         }
 
-        auto fit = vm->func_indices.find(fname);
-        if (fit == vm->func_indices.end()) {
+        uint32_t fit_idx = 0;
+        if (!vm->lookup_function_index(fname, fit_idx)) {
             user_idx = -1; // not a user bytecode function; fall to func_ptr path
         } else {
-            user_idx = static_cast<int32_t>(fit->second);
+            user_idx = static_cast<int32_t>(fit_idx);
             // Populate the IC for future calls (jit_func_idx is a mutable cache field).
             fdata.jit_func_idx = user_idx;
         }
@@ -1872,9 +1876,9 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
                     if (bit != vm->builtins.end()) {
                         vm->push(vm->call_builtin(fn.name, args.data(), args.size()));
                     } else {
-                        auto fit = vm->func_indices.find(fn.name);
-                        if (fit != vm->func_indices.end()) {
-                            vm->call_user_function(fit->second, args, nullptr, fn.captures);
+                        uint32_t fit_idx = 0;
+                        if (vm->lookup_function_index(fn.name, fit_idx)) {
+                            vm->call_user_function(fit_idx, args, nullptr, fn.captures);
                         } else {
                             vm->push(Value::none());
                         }
@@ -2676,7 +2680,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     function.captures = std::move(captures);
     function.cache_jit_captures();
     function.jit_func_idx = static_cast<int32_t>(func_idx);
-    function.jit_locals_count = static_cast<uint32_t>(func->var_names.size());
+    function.jit_locals_count = func->num_locals();
     function.jit_meta = func;
     function.jit_param_count = static_cast<uint8_t>(func->param_count);
     function.jit_rest_param_index = static_cast<int8_t>(func->rest_param_index);

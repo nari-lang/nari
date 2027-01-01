@@ -1,5 +1,8 @@
 // Runtime entry point called from AOT-generated executables.
 #include "aot/aot_abi.h"
+#ifdef NARI_AOT_NO_INTERPRETER
+#include "aot/aot_runtime_hooks.h"
+#endif
 
 #include "ast.h"
 #include "bytecode.h"
@@ -151,14 +154,21 @@ extern "C" __attribute__((noinline)) void nari_aot_load_enums(const NariAotMetad
     }
 }
 
-__attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metadata_chunk(const NariAotMetadata *md) {
+__attribute__((noinline)) void populate_aot_metadata_chunk(const NariAotMetadata *md, nari::bytecode::Chunk *chunk) {
     g_aot_string_blob = md->string_blob;
-    auto chunk = std::make_unique<nari::bytecode::Chunk>();
     chunk->main_func_idx = static_cast<uint32_t>(md->main_func_idx);
 
-    chunk->strings.resize(static_cast<size_t>(md->string_count));
+    chunk->strings.reserve(static_cast<size_t>(md->string_count));
     for (uint64_t i = 0; i < md->string_count && md->strings; ++i) {
-        chunk->strings[static_cast<size_t>(i)] = aot_meta_string(md->strings[i]);
+        const NariAotString &s = md->strings[i];
+        if (g_aot_string_blob && s.len) {
+            chunk->strings.emplace_back(g_aot_string_blob + s.offset, static_cast<size_t>(s.len));
+        } else {
+            chunk->strings.emplace_back();
+        }
+    }
+    while (chunk->strings.size() < md->string_count) {
+        chunk->strings.emplace_back();
     }
 
     chunk->functions.resize(static_cast<size_t>(md->function_count));
@@ -169,7 +179,11 @@ __attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metad
             continue;
         }
         const NariAotFunctionMeta &src = *md->functions[i];
-        fm.name = aot_meta_string(src.name);
+        if (g_aot_string_blob && src.name.len) {
+            fm.name = std::string(g_aot_string_blob + src.name.offset, static_cast<size_t>(src.name.len));
+        } else {
+            fm.name.clear();
+        }
         fm.param_count = static_cast<uint8_t>(src.param_count);
         fm.capture_count = src.capture_count;
         fm.rest_param_index = static_cast<int8_t>(src.rest_param_index);
@@ -177,20 +191,37 @@ __attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metad
         fm.jit_inline_imm = src.jit_inline_imm;
 
         // Pure-native code embeds constants directly.
+#ifdef NARI_AOT_NO_INTERPRETER
+        fm.local_count = src.var_count;
+#else
         fm.var_names.resize(static_cast<size_t>(src.var_count));
+#endif
     }
 
     if (md->load_types && md->type_count) {
-        md->load_types(md, chunk.get());
+        md->load_types(md, chunk);
     }
     if (md->load_classes && md->class_count) {
-        md->load_classes(md, chunk.get());
+        md->load_classes(md, chunk);
     }
     if (md->load_enums && md->enum_count) {
         md->load_enums(md, nullptr);
     }
+}
+
+#ifdef NARI_AOT_NO_INTERPRETER
+__attribute__((noinline)) nari::bytecode::Chunk *build_aot_metadata_chunk(const NariAotMetadata *md) {
+    auto *chunk = new nari::bytecode::Chunk();
+    populate_aot_metadata_chunk(md, chunk);
     return chunk;
 }
+#else
+__attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metadata_chunk(const NariAotMetadata *md) {
+    auto chunk = std::make_unique<nari::bytecode::Chunk>();
+    populate_aot_metadata_chunk(md, chunk.get());
+    return chunk;
+}
+#endif
 
 #ifdef NARI_AOT_NO_INTERPRETER
 extern "C" __attribute__((noinline)) void nari_aot_register_enums(void *vm_ptr) {
@@ -207,6 +238,7 @@ extern "C" __attribute__((noinline)) void nari_aot_run_event_loop(void *vm_ptr) 
 
 extern "C" __attribute__((noinline)) uint64_t nari_aot_make_variant(void *vm_ptr, uint64_t desc_id, const void *args, uint64_t argc) {
     auto *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
+    vm->ensure_registered();
     Value result = vm->runtime->make_variant_value(static_cast<uint16_t>(desc_id), static_cast<const Value *>(args), static_cast<size_t>(argc));
     return result.raw_bits();
 }
@@ -226,10 +258,12 @@ nari_aot_instantiate_class(void *vm_ptr, const char *name, uint64_t name_len, co
     if (!Parser::get_registered_class(class_name)) {
         return 0;
     }
-    std::vector<Value> args;
+    NariVec<Value> args;
     if (argc > 0 && args_data) {
         const Value *vargs = static_cast<const Value *>(args_data);
-        args.assign(vargs, vargs + argc);
+        for (uint64_t i = 0; i < argc; ++i) {
+            args.push_back(vargs[i]);
+        }
     }
     Value result = vm->instantiate_class(class_name, std::move(args));
     if (out_bits) {
@@ -241,7 +275,9 @@ nari_aot_instantiate_class(void *vm_ptr, const char *name, uint64_t name_len, co
 } // namespace
 
 extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) {
+#ifndef NARI_AOT_NO_INTERPRETER
     std::set_new_handler([] { nari_oom_abort("heap allocation failed"); });
+#endif
 
     if (!module || module->abi_version != NARI_AOT_ABI_VERSION) {
         fprintf(stderr, "nari-aot: incompatible runtime/module ABI (got %u, want %u)\n", module ? module->abi_version : 0u, NARI_AOT_ABI_VERSION);
@@ -251,25 +287,29 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     Runtime::reset_shutdown_flag();
     Runtime::reset_runtime_error_flag();
 
-    std::unique_ptr<nari::bytecode::Chunk> chunk;
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (!module->metadata) {
+        fprintf(stderr, "nari-aot: embedded metadata is missing\n");
+        return 1;
+    }
+    nari::bytecode::Chunk *chunk = build_aot_metadata_chunk(module->metadata);
+#else
+    std::unique_ptr<nari::bytecode::Chunk> chunk_owner;
     if (module->metadata) {
-        chunk = build_aot_metadata_chunk(module->metadata);
+        chunk_owner = build_aot_metadata_chunk(module->metadata);
     } else {
-#ifndef NARI_AOT_NO_INTERPRETER
         if (!module->chunk_data || module->chunk_size == 0) {
             fprintf(stderr, "nari-aot: embedded bytecode chunk is missing\n");
             return 1;
         }
-        chunk.reset(nari::bytecode::BytecodeSerializer::deserialize(module->chunk_data, module->chunk_size));
-        if (!chunk) {
+        chunk_owner.reset(nari::bytecode::BytecodeSerializer::deserialize(module->chunk_data, module->chunk_size));
+        if (!chunk_owner) {
             fprintf(stderr, "nari-aot: failed to deserialize embedded bytecode\n");
             return 1;
         }
-#else
-        fprintf(stderr, "nari-aot: embedded metadata is missing\n");
-        return 1;
-#endif
     }
+    nari::bytecode::Chunk *chunk = chunk_owner.get();
+#endif
     if (!chunk) {
         fprintf(stderr, "nari-aot: failed to load embedded metadata\n");
         return 1;
@@ -306,14 +346,35 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     }
 
     // Materialize string constants for direct loads from generated code.
+#ifdef NARI_AOT_NO_INTERPRETER
+    for (uint32_t i = 0; i < chunk->strings.size(); ++i) {
+        chunk->get_const_string(i);
+    }
+    const uint64_t *string_const_table = reinterpret_cast<const uint64_t *>(chunk->const_string_cache.data());
+#else
     std::vector<uint64_t> string_const_table;
     string_const_table.reserve(chunk->strings.size());
     for (uint32_t i = 0; i < chunk->strings.size(); ++i) {
         string_const_table.push_back(chunk->get_const_string(i).raw_bits());
     }
+#endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    // The generated main returns immediately after nari_aot_run, so process
+    // teardown reclaims the VM and metadata without running destructors here.
+    auto *vm_owner = new nari::bytecode::VM(argc, argv, false);
+    nari::bytecode::VM &vm = *vm_owner;
+    const AotRuntimeHooks *hooks = static_cast<const AotRuntimeHooks *>(module->metadata->hooks);
+    nari_aot_set_runtime_hooks(hooks);
+    vm.runtime->set_aot_hooks(hooks);
+#else
     nari::bytecode::VM vm(argc, argv, false);
+#endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    vm.aot_string_consts = string_const_table;
+#else
     vm.aot_string_consts = string_const_table.data();
+#endif
 #ifdef NARI_AOT_NO_INTERPRETER
     vm.aot_instantiate_class = module->metadata ? module->metadata->instantiate_class : nullptr;
     vm.aot_register_enums = module->metadata ? module->metadata->register_enums : nullptr;

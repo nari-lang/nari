@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <string>
 #include <string_view>
@@ -259,17 +260,18 @@ inline uint64_t leaf_method_deopt_stub(VM *, void *) noexcept {
     return kLeafDeoptSentinel;
 }
 
-inline std::string strip_module_export_prefix(const std::string &name) {
-    constexpr const char *prefix = "__module_export_";
-    constexpr size_t prefix_len = sizeof("__module_export_") - 1;
-    if (starts_with(name, prefix)) {
-        size_t i = prefix_len;
-        while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
-            ++i;
-        }
-        if (i > prefix_len && name.compare(i, 2, "__") == 0 && i + 2 < name.size()) {
-            return name.substr(i + 2);
-        }
+inline std::string_view strip_module_export_prefix(const std::string &name) {
+    constexpr const char prefix[] = "__module_export_";
+    constexpr size_t prefix_len = sizeof(prefix) - 1;
+    if (name.size() <= prefix_len + 3 || std::memcmp(name.data(), prefix, prefix_len) != 0) {
+        return {};
+    }
+    size_t i = prefix_len;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+        ++i;
+    }
+    if (i > prefix_len && i + 2 < name.size() && name[i] == '_' && name[i + 1] == '_') {
+        return std::string_view(name.data() + i + 2, name.size() - i - 2);
     }
     return {};
 }
@@ -281,9 +283,7 @@ struct FunctionMeta {
     std::string name;
 #ifdef NARI_AOT_NO_INTERPRETER
     // Metadata used by the pure-native runtime and GC.
-    ByteArray code;
-    std::vector<Constant> constants;
-    std::vector<std::string> var_names;
+    uint32_t local_count = 0;
     uint8_t param_count = 0;
     uint16_t capture_count = 0;
     int8_t rest_param_index = -1;
@@ -325,8 +325,16 @@ struct FunctionMeta {
     mutable std::vector<std::pair<size_t, std::string>> module_ranges_;
 #endif
 
+    uint32_t num_locals() const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        return local_count;
+#else
+        return static_cast<uint32_t>(var_names.size());
+#endif
+    }
+
     // File containing pc_offset, via OP_MODULE_ENTRY markers
-    std::string source_file_for_pc(const std::vector<std::string> &strings, size_t pc_offset) const {
+    std::string source_file_for_pc(const NariVec<std::string> &strings, size_t pc_offset) const {
 #ifdef NARI_AOT_NO_INTERPRETER
         (void)strings;
         (void)pc_offset;
@@ -372,8 +380,8 @@ struct FunctionMeta {
         if (starts_with(name, top_level_pfx)) {
             return "<top level>";
         }
-        if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
-            return alias;
+        if (std::string_view alias = strip_module_export_prefix(name); !alias.empty()) {
+            return std::string(alias);
         }
         return name;
     }
@@ -400,6 +408,7 @@ struct FunctionMeta {
     }
 };
 
+#ifndef NARI_AOT_NO_INTERPRETER
 // Result of scanning a FunctionMeta for an inlineable body pattern.
 // `imm` holds the constant operand for MulConst/AddConst/SubConst and
 // ClosureAddConst; it is unused (0) for the other kinds.
@@ -540,6 +549,8 @@ inline InlineClassification jit_classify_inline(const FunctionMeta &func_meta) {
     return {JitInlineKind::None, 0};
 }
 
+#endif
+
 // serialized type field for FFI struct support
 struct TypeFieldInfo {
     std::string name;
@@ -569,8 +580,8 @@ template <typename K, typename V>
 class AotFlatPtrMap {
   public:
     using value_type = std::pair<K, V>;
-    using iterator = typename std::vector<value_type>::iterator;
-    using const_iterator = typename std::vector<value_type>::const_iterator;
+    using iterator = typename NariVec<value_type>::iterator;
+    using const_iterator = typename NariVec<value_type>::const_iterator;
     iterator begin() {
         return items_.begin();
     }
@@ -624,7 +635,7 @@ class AotFlatPtrMap {
     }
 
   private:
-    std::vector<value_type> items_;
+    NariVec<value_type> items_;
 };
 #endif
 
@@ -633,12 +644,12 @@ struct Chunk {
     // deque because eval() appends functions to a chunk that is already running,
     // and live CallFrames hold FunctionMeta* into this container
 #ifdef NARI_AOT_NO_INTERPRETER
-    std::vector<FunctionMeta> functions; // fixed size in pure-native AOT
+    NariVec<FunctionMeta> functions; // fixed size in pure-native AOT
 #else
     std::deque<FunctionMeta> functions; // all functions in this chunk
 #endif
-    std::vector<std::string> strings;
-    std::vector<TypeInfo> types; // FFI type decls
+    NariVec<std::string> strings;
+    NariVec<TypeInfo> types; // FFI type decls
     // Module export LUT for parser-compiled chunks.
 #ifndef NARI_AOT_NO_INTERPRETER
     ModExportBindingList module_exports;
@@ -659,8 +670,7 @@ struct Chunk {
 #endif
 
     // Lazy init shared immutable Value for each string-table entry
-    mutable std::vector<Value> const_string_cache;
-    mutable std::vector<uint8_t> const_string_valid;
+    mutable NariVec<Value> const_string_cache;
 
     Chunk() : main_func_idx(0) {
     }
@@ -668,15 +678,12 @@ struct Chunk {
     // Shared immutable Value for string-table entry `sidx` (lazily materialized).
     // LOAD_CONST of a string literal reuses this instead of re-allocating.
     const Value &get_const_string(uint32_t sidx) const {
-        if (const_string_valid.size() != strings.size()) {
-            const_string_cache.assign(strings.size(), Value());
-            const_string_valid.assign(strings.size(), 0);
+        const_string_cache.resize(strings.size());
+        Value &slot = const_string_cache[sidx];
+        if (slot.is_none()) {
+            slot = Value::make_const_string(strings[sidx]);
         }
-        if (!const_string_valid[sidx]) {
-            const_string_cache[sidx] = Value::make_const_string(strings[sidx]);
-            const_string_valid[sidx] = 1;
-        }
-        return const_string_cache[sidx];
+        return slot;
     }
 
     uint32_t add_string(const std::string &str) {
@@ -801,7 +808,14 @@ using PropStaticICArray = OwnedArray<PropStaticIC>;
 static_assert(std::is_standard_layout<PropStaticIC>::value, "PropStaticIC layout is part of the JIT ABI");
 static_assert(std::is_standard_layout<PropStaticICArray>::value, "PropStaticICArray layout is part of the JIT ABI");
 
+#ifdef NARI_AOT_NO_INTERPRETER
+void aot_collect_vm_roots(void *ctx, NariVec<const Value *> &roots);
+#endif
+
 class VM {
+#ifdef NARI_AOT_NO_INTERPRETER
+    friend void aot_collect_vm_roots(void *ctx, NariVec<const Value *> &roots);
+#endif
 #ifndef DISABLE_JIT
     friend class nari::jit::AsmJITMethodCompiler;
     friend class nari::jit::JitSession;
@@ -838,7 +852,11 @@ class VM {
         }
         CallFrame &frame = frames.back();
         frame.function = function;
+#ifdef NARI_AOT_NO_INTERPRETER
+        frame.ip = nullptr;
+#else
         frame.ip = function->code.data();
+#endif
         frame.slot_base = slot_base;
         frame.closure_root = closure_root;
         frame.receiver = Value::none();
@@ -893,7 +911,7 @@ class VM {
     // C++ locals that hold heap Values across a *nested* VM execution (e.g. OP_SPAWN running a task, callbacks, etc)
     // are not on the operand stack while that nested code runs,
     // so we mark them to prevent them from being unintentionally swept by the GC.
-    std::vector<const Value *> gc_temp_roots;
+    NariVec<const Value *> gc_temp_roots;
 
   public:
     struct TempRootScope {
@@ -947,14 +965,14 @@ class VM {
     // Builtin-method inline cache, keyed by CALL_METHOD's name_idx (string idx).
     // Resolves a method name to its runtime builtin member-function pointer once, repeated calls skip the hash lookup.
   public:
-    std::vector<ScriptRuntime::BuiltinFn> method_ic_fn;
-    std::vector<uint8_t> method_ic_state;
-    std::vector<uint32_t> property_field_ids;
-    std::vector<uint32_t> method_field_ids;
-    std::vector<const ObjectShape *> method_ic_shapes;
-    std::vector<uint32_t> method_ic_slots;
-    std::vector<const ObjectShape *> method_ic_shapes2;
-    std::vector<uint32_t> method_ic_slots2;
+    NariVec<ScriptRuntime::BuiltinFn> method_ic_fn;
+    NariVec<uint8_t> method_ic_state;
+    NariVec<uint32_t> property_field_ids;
+    NariVec<uint32_t> method_field_ids;
+    NariVec<const ObjectShape *> method_ic_shapes;
+    NariVec<uint32_t> method_ic_slots;
+    NariVec<const ObjectShape *> method_ic_shapes2;
+    NariVec<uint32_t> method_ic_slots2;
 
     // 2-way polymorphic ICs for ClassInstance method calls and field accesses, keyed by string table index.
     struct ClassMethodIC {
@@ -991,11 +1009,11 @@ class VM {
         uint32_t ctor_min_args = 0;
         uint32_t ctor_max_args = 0; // UINT32_MAX = rest param
     };
-    std::vector<ClassMethodIC> class_method_ic;
+    NariVec<ClassMethodIC> class_method_ic;
     ClassMethodIC *class_method_ic_data = nullptr;
-    std::vector<ClassPropIC> class_prop_ic;
+    NariVec<ClassPropIC> class_prop_ic;
     ClassPropIC *class_prop_ic_data = nullptr;
-    std::vector<NewInstanceIC> new_instance_ic;
+    NariVec<NewInstanceIC> new_instance_ic;
 
     // Per-site direct-mapped shape cache for OP_MAKE_OBJECT (object literals).
     struct MakeObjectIC {
@@ -1069,7 +1087,9 @@ class VM {
     // runtime error flag, set by JIT helpers or execute_instruction on unrecoverable error.
     bool has_error = false;
     // Last fatal panic text, for host-side recovery diagnostics.
+#ifndef NARI_AOT_NO_INTERPRETER
     std::string last_runtime_error;
+#endif
 
     // Value returned by the outermost frame, captured when OP_RETURN empties the frame stack.
     Value entry_result;
@@ -1085,12 +1105,12 @@ class VM {
     bool jit_bail = false;
 
     // JIT-only: borrowed capture views for the current closure call.
-    std::vector<CellRef> *jit_captures_raw = nullptr;
+    CaptureVec *jit_captures_raw = nullptr;
     Value *jit_capture0_raw = nullptr;
     Value *jit_capture1_raw = nullptr;
     Value *jit_capture2_raw = nullptr;
 
-    void set_jit_captures_raw(std::vector<CellRef> *captures) {
+    void set_jit_captures_raw(CaptureVec *captures) {
         jit_captures_raw = captures;
         jit_capture0_raw = captures && !captures->empty() ? (*captures)[0].get() : nullptr;
         jit_capture1_raw = captures && captures->size() > 1 ? (*captures)[1].get() : nullptr;
@@ -1125,24 +1145,43 @@ class VM {
     ValuesList builtins;
     // InternalBuiltin id -> builtin function value.
     // Deliberately separate from `builtins`, nothing here is reachable by name from script code.
-    std::vector<Value> internal_builtins;
-#ifdef NARI_AOT_NO_INTERPRETER
-    AotFlatMap<std::string, uint32_t> func_indices;
-#else
+    NariVec<Value> internal_builtins;
+#ifndef NARI_AOT_NO_INTERPRETER
     std::unordered_map<std::string, uint32_t> func_indices;
 #endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    ScriptRuntime *runtime = nullptr;
+#else
     std::unique_ptr<ScriptRuntime> runtime;
+#endif
+    ScriptRuntime *runtime_ptr() const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        return runtime;
+#else
+        return runtime.get();
+#endif
+    }
+    bool lookup_function_index(const std::string &name, uint32_t &out) const;
 
     // execution
     bool execute_instruction();
     NARI_ALWAYS_INLINE void drain_to_depth(size_t depth) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        (void)depth;
+#else
         while (frames.size() > depth) {
             if (!execute_instruction()) {
                 break;
             }
         }
+#endif
     }
     void drain_frames();
+#ifdef NARI_AOT_NO_INTERPRETER
+    static VM *create_minimal(int argc, char **argv);
+    int run_with_recovery(bool retry_on_caught, void (*fn)(void *), void *ctx);
+    int run_minimal(void (*entry)(VM *));
+#endif
     template <typename Fn>
     int run_with_recovery(bool retry_on_caught, Fn &&fn) {
         std::jmp_buf buf;
@@ -1229,11 +1268,11 @@ class VM {
     void register_chunk_functions(size_t from);
 
     // create and return a new class instance
-    Value instantiate_class(const std::string &class_name, std::vector<Value> args);
+    Value instantiate_class(const std::string &class_name, NariVec<Value> args);
     Value instantiate_class_cached(uint32_t name_idx, const Value *args, size_t argc);
 
     // call a named method on a class instance
-    Value call_class_method(ClassInstance *instance, const std::string &method_name, std::vector<Value> args);
+    Value call_class_method(ClassInstance *instance, const std::string &method_name, NariVec<Value> args);
     bool resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_idx, uint32_t &out_func_idx, bool &out_is_private);
     void refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout *layout);
 
@@ -1248,6 +1287,7 @@ class VM {
     // builtin registration
     void register_builtin(const std::string &name);
     void register_all_builtins();
+    void ensure_registered();
 
     // Optional AOT hooks, kept after layout-sensitive fields.
 #ifdef NARI_AOT_NO_INTERPRETER
@@ -1260,6 +1300,7 @@ class VM {
     AotVoidHookFn aot_run_event_loop = nullptr;
     AotMakeVariantFn aot_make_variant = nullptr;
     AotDelegateCallFn aot_delegate_call = nullptr;
+    bool aot_registered = false;
     void register_aot_enum_constructors();
 #endif
 

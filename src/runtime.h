@@ -1,6 +1,9 @@
 #pragma once
 
 #include "core_types.h"
+#ifdef NARI_AOT_NO_INTERPRETER
+#include "aot/aot_runtime_hooks.h"
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -66,7 +69,13 @@ using nari::Function;
 namespace nari {
 namespace bytecode {
 class VM;
-}
+#ifdef NARI_AOT_NO_INTERPRETER
+void aot_collect_vm_roots(void *ctx, NariVec<const Value *> &roots);
+Value aot_call_function_value(void *ctx, const Value &func_val, const std::vector<Value> &args, const Value *receiver);
+Value aot_call_function_value_span(void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver);
+Value aot_get_global(void *ctx, const std::string &name);
+#endif
+} // namespace bytecode
 } // namespace nari
 
 namespace Runtime {
@@ -104,14 +113,17 @@ class ScriptRuntime {
   public:
     // external GC roots provider (set by bytecode VM to include its state)
 #ifdef NARI_AOT_NO_INTERPRETER
-    AotFn<void(std::vector<const Value *> &)> external_gc_roots_provider;
+    void *aot_vm_ctx = nullptr;
+    void set_aot_hooks(const AotRuntimeHooks *hooks) {
+        aot_hooks = hooks;
+    }
 #else
-    std::function<void(std::vector<const Value *> &)> external_gc_roots_provider;
+    std::function<void(NariVec<const Value *> &)> external_gc_roots_provider;
 #endif
 
     // temporary GC roots for C++ locals in builtins that hold heap Values across a nested callback
-    std::vector<const Value *> gc_extra_value_roots;
-    std::vector<const std::vector<Value> *> gc_extra_vec_roots;
+    NariVec<const Value *> gc_extra_value_roots;
+    NariVec<const std::vector<Value> *> gc_extra_vec_roots;
     struct GcTempRoot {
         ScriptRuntime &rt;
         size_t vbase, cbase;
@@ -192,7 +204,23 @@ class ScriptRuntime {
     };
     std::array<Value, TY_COUNT> typeof_values;
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    void ensure_typeof_values() const {
+        if (!typeof_values[TY_NULL].is_none()) {
+            return;
+        }
+        static constexpr const char *type_names[] = {"null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes"};
+        auto *self = const_cast<ScriptRuntime *>(this);
+        for (size_t i = 0; i < typeof_values.size(); ++i) {
+            self->typeof_values[i] = Value::make_const_string(type_names[i]);
+        }
+    }
+#endif
+
     Value typeof_value(const Value &v) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+        ensure_typeof_values();
+#endif
         const uint16_t tag = v.tag_word();
         if (tag == Value::TAG_NONE) {
             return typeof_values[TY_NULL];
@@ -230,20 +258,14 @@ class ScriptRuntime {
     }
     // callback for dispatching function calls to the bytecode VM (for FFI callbacks)
 #ifdef NARI_AOT_NO_INTERPRETER
-    AotFn<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
-    AotFn<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
-#else
-    std::function<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
-    std::function<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
-#endif
-    Value (*fast_call_function_value_span)(void *, const Value &, const Value *, size_t, const Value *) = nullptr;
-    void *fast_call_vm_ctx = nullptr;
-    // resolve a global by name from the active execution tier
-#ifdef NARI_AOT_NO_INTERPRETER
-    AotFn<Value(const std::string &)> external_global_lookup;
     // compile+run parsed source in the active execution tier (backs eval())
     AotFn<Value(const FuncList &, const std::string &)> external_eval_source;
 #else
+    std::function<Value(const Value &, const std::vector<Value> &, const Value *)> external_call_function_value;
+    std::function<Value(const Value &, const Value *, size_t, const Value *)> external_call_function_value_span;
+    Value (*fast_call_function_value_span)(void *, const Value &, const Value *, size_t, const Value *) = nullptr;
+    void *fast_call_vm_ctx = nullptr;
+    // resolve a global by name from the active execution tier
     std::function<Value(const std::string &)> external_global_lookup;
     // compile+run parsed source in the active execution tier (backs eval())
     std::function<Value(const FuncList &, const std::string &)> external_eval_source;
@@ -254,8 +276,6 @@ class ScriptRuntime {
 #endif
 #ifdef NARI_AOT_NO_INTERPRETER
     AotFn<void()> external_before_exit;
-    // optional stdout sink used by the DAP server
-    AotFn<void(const std::string &)> stdout_writer;
 #else
     std::function<void()> external_before_exit;
     // optional stdout sink used by the DAP server
@@ -282,16 +302,22 @@ class ScriptRuntime {
     }
 
     ScriptRuntime(int argc = 0, char **argv = nullptr) : process_argc(argc) {
+#ifndef NARI_AOT_NO_INTERPRETER
         static constexpr const char *type_names[] = {"null", "int", "float", "string", "bool", "array", "object", "function", "regex", "handle", "bytes"};
         static_assert(sizeof(type_names) / sizeof(type_names[0]) == TY_COUNT, "type_names must match TypeofIdx");
         for (size_t i = 0; i < typeof_values.size(); ++i) {
             typeof_values[i] = Value::make_const_string(type_names[i]);
         }
+#else
+        process_argv_raw = argv;
+#endif
+#ifndef NARI_AOT_NO_INTERPRETER
         if (argv) {
             for (int i = 0; i < argc; ++i) {
                 process_argv.push_back(argv[i]);
             }
         }
+#endif
 #ifndef NO_THREADS
 #ifdef NARI_AOT_NO_INTERPRETER
         io_pool.init(4);
@@ -318,13 +344,14 @@ class ScriptRuntime {
         if (!func_val.is_function()) {
             return Value::none();
         }
-        const auto &fn = func_val.get_function();
-
-        (void)fn;
+#ifdef NARI_AOT_NO_INTERPRETER
+        return aot_vm_ctx ? nari::bytecode::aot_call_function_value(aot_vm_ctx, func_val, args, receiver) : Value::none();
+#else
         if (external_call_function_value) {
             return external_call_function_value(func_val, args, receiver);
         }
         return Value::none();
+#endif
     }
 
     // same resolution order, but this case passes the args straight through without making a vector<Value>.
@@ -332,9 +359,9 @@ class ScriptRuntime {
         if (!func_val.is_function()) {
             return Value::none();
         }
-        const auto &fn = func_val.get_function();
-
-        (void)fn;
+#ifdef NARI_AOT_NO_INTERPRETER
+        return aot_vm_ctx ? nari::bytecode::aot_call_function_value_span(aot_vm_ctx, func_val, args, argc, receiver) : Value::none();
+#else
         if (NARI_LIKELY(fast_call_function_value_span != nullptr)) {
             return fast_call_function_value_span(fast_call_vm_ctx, func_val, args, argc, receiver);
         }
@@ -345,14 +372,19 @@ class ScriptRuntime {
             return external_call_function_value(func_val, std::vector<Value>(args, args + argc), receiver);
         }
         return Value::none();
+#endif
     }
 
     // resolve a global by name from whichever execution tier is active
     Value resolve_global(const std::string &name) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        return aot_vm_ctx ? nari::bytecode::aot_get_global(aot_vm_ctx, name) : Value::none();
+#else
         if (external_global_lookup) {
             return external_global_lookup(name);
         }
         return Value::none();
+#endif
     }
 
     uint16_t ok_variant_desc() const noexcept {
@@ -951,13 +983,17 @@ class ScriptRuntime {
     int64_t pending_timeouts = 0;
 
     int process_argc;
+#ifdef NARI_AOT_NO_INTERPRETER
+    char **process_argv_raw = nullptr;
+#else
     std::vector<std::string> process_argv;
+#endif
 
 #ifndef DISABLE_HTTP
     // Script-visible fd values are stable IDs. Native handles stay at their full
     // platform width and never pass through Nari's 48-bit integer payload.
 #ifdef NARI_AOT_NO_INTERPRETER
-    std::vector<std::pair<int64_t, NariSocketPtr>> sockets;
+    NariVec<std::pair<int64_t, NariSocketPtr>> sockets;
 #else
     std::unordered_map<int64_t, NariSocketPtr> sockets;
 #endif
@@ -1270,6 +1306,11 @@ class ScriptRuntime {
     Value builtin_archive_list(Value *, size_t, const CallExpr *);
     Value builtin_archive_extract(Value *, size_t, const CallExpr *);
     Value builtin_archive_create(Value *, size_t, const CallExpr *);
+
+#ifdef NARI_AOT_NO_INTERPRETER
+  private:
+    const AotRuntimeHooks *aot_hooks = nullptr;
+#endif
 };
 
 constexpr size_t MAX_CALL_DEPTH = 1000;

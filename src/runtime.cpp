@@ -444,9 +444,15 @@ NariVec<const Value *> ScriptRuntime::collect_gc_roots() const {
         roots.push_back(&pending_throw_value);
     }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_vm_ctx) {
+        nari::bytecode::aot_collect_vm_roots(aot_vm_ctx, roots);
+    }
+#else
     if (external_gc_roots_provider) {
         external_gc_roots_provider(roots);
     }
+#endif
 
     for (const Value *v : gc_extra_value_roots) {
         if (v) {

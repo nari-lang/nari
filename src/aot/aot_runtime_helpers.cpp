@@ -33,7 +33,7 @@ uint64_t aot_coerce_index_raw(uint64_t raw) {
 
 uint64_t aot_call_builtin(VM *vm, void *fn_ptr, void *argv, uint64_t argc) {
     auto fn = reinterpret_cast<NariAotBuiltinThunk>(fn_ptr);
-    uint64_t raw = fn(vm->runtime.get(), argv, argc, nullptr);
+    uint64_t raw = fn(vm->runtime_ptr(), argv, argc, nullptr);
     if (NARI_UNLIKELY(Runtime::g_runtime_error_occurred.load())) {
         vm->has_error = true;
         vm->jit_bail = true;

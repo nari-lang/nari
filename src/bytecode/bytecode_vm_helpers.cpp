@@ -215,7 +215,7 @@ Value VM::make_object_cached(const uint8_t *site, uint32_t size) {
     // Slow path: materialize dynamic keys and establish the site's shape.
     uint64_t raw_keys[ObjectObj::kInlineFieldCap] = {};
     bool all_immutable_keys = (size <= ObjectObj::kInlineFieldCap);
-    std::vector<std::pair<std::string, Value>> pairs(size);
+    NariVec<std::pair<std::string, Value>> pairs(size);
     for (int i = static_cast<int>(size) - 1; i >= 0; i--) {
         pairs[i].second = pop();
         Value k = pop();
@@ -255,6 +255,10 @@ VM::~VM() {
 #if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     jit_session.reset();
 #endif
+#ifdef NARI_AOT_NO_INTERPRETER
+    // Standalone AOT executables exit right after run(). Release the runtime
+    // through normal member destruction without walking the GC heap at exit.
+#else
     // Stop I/O workers before the final sweep: in-flight ops can still
     // write through HandleData* and must finish while the heap is intact.
     // ~ScriptRuntime would do this, but only after this body runs.
@@ -268,39 +272,31 @@ VM::~VM() {
     globals.clear();
     builtins.clear();
     frames.clear();
-#ifndef NARI_AOT_NO_INTERPRETER
     try_stack.clear();
-#endif
     global_cache.clear();
     global_cache_valid.clear();
     // The chunk (caller-owned) and Parser static fields outlive this VM,
     // so their Values must survive the final sweep.
-    std::vector<const Value *> persistent_roots;
+    NariVec<const Value *> persistent_roots;
     if (chunk) {
-        for (size_t i = 0; i < chunk->const_string_cache.size() && i < chunk->const_string_valid.size(); i++) {
-            if (chunk->const_string_valid[i]) {
+        for (size_t i = 0; i < chunk->const_string_cache.size(); i++) {
+            if (!chunk->const_string_cache[i].is_none()) {
                 persistent_roots.push_back(&chunk->const_string_cache[i]);
             }
         }
     }
-#ifdef NARI_AOT_NO_INTERPRETER
-    if (runtime && runtime->aot_static_fields) {
-        const auto *fields = static_cast<const ValuesList *>(runtime->aot_static_fields());
-        for (const auto &[key, val] : *fields) {
-            (void)key;
-            persistent_roots.push_back(&val);
-        }
-    }
-#else
     for (const auto &[key, val] : Parser::get_static_fields()) {
         (void)key;
         persistent_roots.push_back(&val);
     }
-#endif
     GarbageCollector::instance().force_collect(persistent_roots);
+#endif
 }
 
 void VM::set_global(const std::string &name, const Value &val) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     globals[name] = val;
     // Compiled bytecode reads through an indexed global cache. Host-side
     // writes (extensions, recovery paths) must update that cache as well or
@@ -318,6 +314,9 @@ void VM::set_global(const std::string &name, const Value &val) {
 }
 
 Value VM::append_global_string(uint32_t name_idx) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     const std::string &name = chunk->strings[name_idx];
     Value rhs = pop();
     // Pop rhs before taking a reference into globals to avoid aliasing if the same variable is also the right-hand side.
@@ -351,7 +350,33 @@ Value VM::append_global_string(uint32_t name_idx) {
     return slot;
 }
 
+bool VM::lookup_function_index(const std::string &name, uint32_t &out) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (!chunk) {
+        return false;
+    }
+    for (uint32_t i = 0; i < chunk->functions.size(); ++i) {
+        const std::string &fn_name = chunk->functions[i].name;
+        if (fn_name.size() == name.size() && (name.empty() || std::memcmp(fn_name.data(), name.data(), name.size()) == 0)) {
+            out = i;
+            return true;
+        }
+    }
+    return false;
+#else
+    auto it = func_indices.find(name);
+    if (it == func_indices.end()) {
+        return false;
+    }
+    out = it->second;
+    return true;
+#endif
+}
+
 const Value &VM::get_global(const std::string &name) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     static const Value none_val;
 
     auto it = globals.find(name);
@@ -384,6 +409,9 @@ const Value &VM::get_global(const std::string &name) {
 }
 
 const Value &VM::get_internal_builtin(uint16_t id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     static const Value none_val;
     if (id < internal_builtins.size()) {
         return internal_builtins[id];
@@ -443,13 +471,14 @@ void VM::rebuild_global_cache() {
 }
 
 void VM::register_builtin(const std::string &name) {
-    builtins[name] = Value::make_function(name);
+    Value &slot = builtins[name];
+    slot = Value::make_function(name);
     // pre-resolve the runtime builtin member-fn pointer so that JIT call
     // sites can skip the per-call hash lookups in builtins.find + runtime->call_builtin.
     if (runtime) {
         ScriptRuntime::BuiltinFn func = runtime->lookup_builtin_member(name);
         if (func) {
-            auto &data = builtins[name].get_function();
+            auto &data = slot.get_function();
             data.jit_builtin_id = ScriptRuntime::intern_jit_builtin(func);
         }
     }
@@ -528,7 +557,10 @@ static void warn_bad_ctor_argc(const std::string &class_name, uint32_t min_args,
     }
 }
 
-Value VM::instantiate_class(const std::string &class_name, std::vector<Value> args) {
+Value VM::instantiate_class(const std::string &class_name, NariVec<Value> args) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     const nari::ClassDecl *class_decl = Parser::get_registered_class(class_name);
     if (!class_decl) {
         fprintf(stderr, "bytecode: unknown class '%s'\n", class_name.c_str());
@@ -574,7 +606,12 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
         ensure_string_ic_caches();
     }
     if (NARI_UNLIKELY(name_idx >= new_instance_ic.size())) {
-        std::vector<Value> vargs(args, args + argc);
+        NariVec<Value> vargs;
+        if (args && argc > 0) {
+            for (size_t i = 0; i < argc; ++i) {
+                vargs.push_back(args[i]);
+            }
+        }
         return instantiate_class(chunk->strings[name_idx], std::move(vargs));
     }
     const std::string &class_name = chunk->strings[name_idx];
@@ -617,7 +654,10 @@ Value VM::instantiate_class_cached(uint32_t name_idx, const Value *args, size_t 
     return Value::from_class_instance(instance);
 }
 
-Value VM::call_class_method(ClassInstance *instance, const std::string &method_name, std::vector<Value> args) {
+Value VM::call_class_method(ClassInstance *instance, const std::string &method_name, NariVec<Value> args) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    ensure_registered();
+#endif
     const nari::ClassDecl *class_decl = Parser::get_registered_class(instance->class_name);
     if (!class_decl) {
         return bytecode_runtime_fatal("Unknown class '" + instance->class_name + "'!", "");
@@ -667,8 +707,8 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
     }
     if (instance->layout && method_name_idx < class_method_ic.size() && instance->layout->index.find(method_name) == instance->layout->index.end()) {
         FunctionMeta *meta = &chunk->functions[out_func_idx];
-        const bool fast_ok = !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 &&
-                             meta->var_names.size() <= 8;
+        const bool fast_ok =
+            !out_is_private && instance->layout->private_fields.empty() && meta->rest_param_index < 0 && meta->capture_count == 0 && meta->num_locals() <= 8;
         ClassMethodIC &ic = class_method_ic[method_name_idx];
         const LeafMethodFn leaf = (fast_ok && meta->leaf_method) ? meta->leaf_method : &nari::bytecode::leaf_method_deopt_stub;
         if (ic.layout0 == nullptr || ic.layout0 == instance->layout) {
@@ -677,7 +717,7 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
             ic.compiled0 = nullptr;
             ic.leaf0 = leaf;
             ic.func_idx0 = out_func_idx;
-            ic.locals0 = static_cast<uint32_t>(meta->var_names.size());
+            ic.locals0 = meta->num_locals();
             ic.priv0 = out_is_private ? 1 : 0;
             ic.fast0 = fast_ok ? 1 : 0;
         } else {
@@ -686,7 +726,7 @@ bool VM::resolve_class_method_ic(ClassInstance *instance, uint32_t method_name_i
             ic.compiled1 = nullptr;
             ic.leaf1 = leaf;
             ic.func_idx1 = out_func_idx;
-            ic.locals1 = static_cast<uint32_t>(meta->var_names.size());
+            ic.locals1 = meta->num_locals();
             ic.priv1 = out_is_private ? 1 : 0;
             ic.fast1 = fast_ok ? 1 : 0;
         }
@@ -725,6 +765,20 @@ void VM::refresh_class_method_ic_jit(uint32_t method_name_idx, const ClassLayout
 #endif
 }
 
+void VM::ensure_registered() {
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_registered) {
+        return;
+    }
+    aot_registered = true;
+    register_all_builtins();
+    if (chunk) {
+        register_chunk_functions(0);
+        rebuild_global_cache();
+    }
+#endif
+}
+
 void VM::register_all_builtins() {
     // Public globals only!
 #ifdef NARI_AOT_NO_INTERPRETER
@@ -737,12 +791,24 @@ void VM::register_all_builtins() {
 #undef REGISTER_BUILTIN
 #endif
     // Module-scoped internal builtins
-    internal_builtins.assign(static_cast<size_t>(InternalBuiltin::Count), Value{});
+    internal_builtins.clear();
+    internal_builtins.resize(static_cast<size_t>(InternalBuiltin::Count));
+#ifdef NARI_AOT_NO_INTERPRETER
+    for (uint64_t i = 0; i < nari_aot_internal_builtin_count; ++i) {
+        const NariAotInternalBuiltin &entry = nari_aot_internal_builtins[i];
+        if (entry.id < internal_builtins.size()) {
+            Value v = Value::make_function(entry.name);
+            v.get_function().jit_builtin_id = ScriptRuntime::intern_jit_builtin(entry.fn);
+            internal_builtins[entry.id] = v;
+        }
+    }
+#else
     for (uint16_t id = 1; id < static_cast<uint16_t>(InternalBuiltin::Count); id++) {
         if (ScriptRuntime::internal_builtin_fn(id)) {
             internal_builtins[id] = ScriptRuntime::make_internal_function(id);
         }
     }
+#endif
     // also register any extension builtins added via ScriptRuntime::register_extension()
     for (auto &[name, _] : ScriptRuntime::get_extension_table()) {
         register_builtin(name);
@@ -800,7 +866,7 @@ void VM::call_user_function(
     uint32_t func_idx, const std::vector<Value> &args, const std::vector<Value> *captures, const CapturesList &cell_captures, const Value *receiver
 ) {
     if (captures && !captures->empty() && !cell_captures) {
-        auto cells = std::make_shared<std::vector<CellRef>>();
+        auto cells = make_captures();
         cells->reserve(captures->size());
         for (const auto &v : *captures) {
             cells->push_back(CellRef::make(v));
@@ -876,11 +942,8 @@ void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t 
         if (i < rest_idx) {
             stack.push_back(i < argc ? args[i] : missing_arg);
         } else if (i == rest_idx) {
-            std::vector<Value> rest_arr;
-            for (size_t j = rest_idx; j < argc; j++) {
-                rest_arr.push_back(args[j]);
-            }
-            stack.push_back(Value::make_array(std::move(rest_arr)));
+            const size_t rest_count = argc > rest_idx ? argc - rest_idx : 0;
+            stack.push_back(Value::make_array(rest_count ? args + rest_idx : nullptr, rest_count));
         } else {
             stack.push_back(Value::none());
         }
@@ -912,7 +975,7 @@ void VM::finish_call_frame(
         frame.captures = cell_captures;
     }
 
-#ifndef NARI_BYTECODE_ONLY
+#if !defined(NARI_BYTECODE_ONLY) && !defined(NARI_AOT_NO_INTERPRETER)
     if (NARI_UNLIKELY(gdb_nari_active)) {
         gdb_nari_note_function(*this, func_idx);
     }
@@ -936,7 +999,7 @@ void VM::call_user_function_stack(uint32_t func_idx, size_t args_base, size_t ar
     auto compiled = resolve_jit_method(func_idx, cell_captures);
 #endif
 
-    size_t locals_needed = func->var_names.size();
+    size_t locals_needed = func->num_locals();
     const size_t param_count = func->param_count;
     const Value missing_arg = Value::none();
 
@@ -1007,17 +1070,17 @@ void VM::call_user_function_span(uint32_t func_idx, const Value *args, size_t ar
 #endif
 
     size_t slot_base = stack.size();
-    size_t locals_needed = func->var_names.size();
+    size_t locals_needed = func->num_locals();
     const size_t param_count = func->param_count;
     const Value missing_arg = Value::none();
 
     if (NARI_UNLIKELY(func->rest_param_index >= 0)) {
-        std::vector<Value> argv(args, args + argc);
+        NariVec<Value> argv(args, args + argc);
         pack_rest_args(argv.data(), argv.size(), func->rest_param_index, locals_needed);
     } else {
         size_t need = slot_base + locals_needed;
         Value arg_buf[8];
-        std::vector<Value> arg_vec;
+        NariVec<Value> arg_vec;
         if (NARI_UNLIKELY(need > stack.capacity())) {
             // growing would invalidate a span that points into the stack
             if (argc <= 8) {
