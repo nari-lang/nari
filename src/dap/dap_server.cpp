@@ -4,6 +4,7 @@
 #include "bytecode_serializer.h"
 #include "core_types.h"
 #include "debugger.h"
+#include "file_io.h"
 #include "nari_fs.h"
 #include "parser_api.h"
 #include "runtime.h"
@@ -16,11 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iostream>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,9 +42,11 @@ void write_message(const json &msg) {
     // error_handler_t::replace: program output and file paths can carry
     // arbitrary bytes, which dump() would otherwise report by throwing.
     std::string body = msg.dump();
+    std::string header = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
     std::lock_guard<std::mutex> lock(g_out_mtx);
-    std::cout << "Content-Length: " << body.size() << "\r\n\r\n" << body;
-    std::cout.flush();
+    std::fwrite(header.data(), 1, header.size(), stdout);
+    std::fwrite(body.data(), 1, body.size(), stdout);
+    std::fflush(stdout);
 }
 
 void send_response(int request_seq, const std::string &command, bool success, json body = json::object(), const std::string &msg = std::string()) {
@@ -160,13 +160,11 @@ SourceLineIndex g_line_index;
 // TODO: deduplicate this
 // Load script -> Chunk, same as the interpreter's load path but with logs to stderr stuff removed
 static bytecode::Chunk *compile_source_for_debug(const std::string &path) {
-    std::ifstream f(path);
-    if (!f) {
+    std::string source;
+    std::error_code ec;
+    if (!nari::read_file(path, source, ec)) {
         return nullptr;
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string source = ss.str();
     // Set the parser's thread-local filename so every AST node carries the absolute path.
     Parser::set_source_filename(path);
     auto funcs = Parser::parse_program_from_source(source);
@@ -175,13 +173,11 @@ static bytecode::Chunk *compile_source_for_debug(const std::string &path) {
 }
 
 static bytecode::Chunk *load_naric(const std::string &path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
+    std::string data;
+    std::error_code ec;
+    if (!nari::read_file(path, data, ec)) {
         return nullptr;
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string data = ss.str();
     return bytecode::BytecodeSerializer::deserialize(reinterpret_cast<const uint8_t *>(data.data()), data.size());
 }
 
@@ -199,14 +195,11 @@ static void prime_parser_state_for_vm_thread(const std::string &path) {
         return;
     }
 
-    std::ifstream f(path);
-    if (!f) {
+    std::string source;
+    std::error_code ec;
+    if (!nari::read_file(path, source, ec)) {
         return;
     }
-
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string source = ss.str();
 
     Parser::reset_parse_session();
     Parser::set_source_filename(path);
@@ -1024,7 +1017,7 @@ int run_dap_server(std::string initial_script, std::vector<std::string> argv) {
     server.argv = std::move(argv);
 
     std::string body;
-    while (protocol::read_message(std::cin, body)) {
+    while (protocol::read_message(stdin, body)) {
         // allow_exceptions=false: malformed input yields a discarded value
         // instead of throwing, which this codebase does not use.
         json msg = json::parse(body);

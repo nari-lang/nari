@@ -17,6 +17,37 @@ inline bool is_one_of(std::string_view value, std::initializer_list<std::string_
     return false;
 }
 
+// Iterate newline-delimited lines with getline-compatible boundaries.
+inline bool next_line(std::string_view text, size_t &pos, std::string_view &line) {
+    if (pos >= text.size()) {
+        return false;
+    }
+    const size_t newline = text.find('\n', pos);
+    if (newline == std::string_view::npos) {
+        line = text.substr(pos);
+        pos = text.size();
+        return true;
+    }
+    line = text.substr(pos, newline - pos);
+    pos = newline + 1;
+    return true;
+}
+
+// Return one zero-based line without its trailing newline.
+inline bool line_at(std::string_view text, size_t line_index, std::string_view &out) {
+    size_t pos = 0;
+    size_t current = 0;
+    std::string_view line;
+    while (next_line(text, pos, line)) {
+        if (current == line_index) {
+            out = line;
+            return true;
+        }
+        ++current;
+    }
+    return false;
+}
+
 // trim leading/trailing whitespace.
 // single definition shared by the lexer and the module resolver, which each had their own identical copy.
 inline std::string trim_ascii(std::string_view s) {

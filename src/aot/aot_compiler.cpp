@@ -14,7 +14,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #ifdef __linux__
 #include <glob.h>
 #endif
@@ -2578,8 +2577,14 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
 
             if (keep_ll) {
                 std::string ll_p = options.output_path + "_s" + std::to_string(k) + ".ll";
-                std::ofstream ofs(ll_p, std::ios::binary | std::ios::trunc);
-                if (!ofs || !ofs.write(ir_text.data(), static_cast<std::streamsize>(ir_text.size()))) {
+                FILE *ofs = std::fopen(ll_p.c_str(), "wb");
+                if (!ofs) {
+                    error = "failed to write LLVM IR file: " + ll_p;
+                    return false;
+                }
+                const bool wrote = std::fwrite(ir_text.data(), 1, ir_text.size(), ofs) == ir_text.size();
+                const bool closed = std::fclose(ofs) == 0;
+                if (!wrote || !closed) {
                     error = "failed to write LLVM IR file: " + ll_p;
                     return false;
                 }

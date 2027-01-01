@@ -1,6 +1,5 @@
 #include "common.h"
 #include "compat.h" // nari::compat::endian for the no-__BYTE_ORDER path (MSVC)
-#include <iostream>
 #ifndef _WIN32
 #include <unistd.h> // _exit
 #endif
@@ -260,7 +259,7 @@ Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nar
     if (argc >= 1 && argvals[0].is_int()) {
         exit_code = static_cast<int>(argvals[0].get_int());
     }
-    // Stop native file work before flushing CRT streams. A pending writer may
+    // Stop native file work before flushing stdio buffers. A pending writer may
     // hold a stream lock, and _exit bypasses both destructors and atexit hooks.
     if (io_pool) {
         io_pool->shutdown();

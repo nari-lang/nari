@@ -5,10 +5,10 @@
 
 #include "common_data.h"
 #include "lsp_server.h"
+#include "util.h"
 
 #include <functional>
 #include <set>
-#include <sstream>
 #include <tuple>
 
 // Semantic token type indices must match the legend emitted by handle_initialize.
@@ -365,16 +365,10 @@ void NariLspServer::handle_completion(const json &id, const json &params) {
     // dot-completion: detect "receiver.prefix"
     // get the source line so we can inspect the character before the word.
     std::string src_line;
-    if (docs.count(uri)) {
-        std::istringstream _ss(docs[uri].content);
-        std::string _ln;
-        int _cur = 0;
-        while (std::getline(_ss, _ln)) {
-            if (_cur == line) {
-                src_line = _ln;
-                break;
-            }
-            _cur++;
+    if (docs.count(uri) && line >= 0) {
+        std::string_view line_view;
+        if (line_at(docs[uri].content, static_cast<size_t>(line), line_view)) {
+            src_line.assign(line_view);
         }
     }
     std::string receiver;

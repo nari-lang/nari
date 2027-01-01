@@ -6,13 +6,13 @@
 #include "lsp_analysis.h"
 #include "builtins/builtin_lists.h"
 #include "common_data.h"
+#include "file_io.h"
 #include "module_origin.h"
 #include "prelude_enums.h"
 #include "type_checker/checker.h"
+#include "util.h"
 
 #include <cctype>
-#include <fstream>
-#include <sstream>
 
 #ifndef DISABLE_PARSER
 extern const std::string &nari_std_module_source(const std::string &name);
@@ -1059,15 +1059,17 @@ std::filesystem::path find_package_declarations(const std::string &specifier, co
 }
 
 bool load_package_declarations(const std::filesystem::path &path, const std::string &binding_name, SymInfo &binding, std::vector<ClassInfo> &classes) {
-    std::ifstream input(path);
-    if (!input) {
+    std::string content;
+    std::error_code read_error;
+    if (!nari::read_file(path.string(), content, read_error)) {
         return false;
     }
-    std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     std::string default_name;
     std::vector<std::string> source_lines;
-    std::istringstream lines(content);
-    for (std::string line; std::getline(lines, line);) {
+    size_t line_pos = 0;
+    std::string_view line_view;
+    while (next_line(content, line_pos, line_view)) {
+        std::string line(line_view);
         source_lines.push_back(line);
         size_t marker = default_name.empty() ? line.find("// @default ") : std::string::npos;
         if (marker != std::string::npos) {
@@ -1166,10 +1168,11 @@ std::string infer_expr_type(const nari::Expr *e, const ExprInferContext &ctx) {
                 }
                 if (starts_with(obj_sym->source_file, "<std>/")) {
                     const std::string &src = nari_std_module_source(obj_sym->source_file.substr(6));
-                    std::istringstream ss(src);
-                    std::string line;
                     const std::string prefix = "export func " + member->member + "(";
-                    while (std::getline(ss, line)) {
+                    size_t line_pos = 0;
+                    std::string_view line_view;
+                    while (next_line(src, line_pos, line_view)) {
+                        std::string line(line_view);
                         line = trim_lsp_type(line);
                         if (!starts_with(line, prefix)) {
                             continue;
@@ -1803,15 +1806,12 @@ std::string lsp_trim_export_detail(std::string_view raw) {
 }
 
 static bool get_line_at(const std::string &text, int line0, std::string &out) {
-    std::istringstream ss(text);
-    int cur = 0;
-    while (std::getline(ss, out)) {
-        if (cur == line0) {
-            return true;
-        }
-        ++cur;
+    std::string_view line;
+    if (line0 < 0 || !line_at(text, static_cast<size_t>(line0), line)) {
+        return false;
     }
-    return false;
+    out.assign(line);
+    return true;
 }
 
 // Text utilities

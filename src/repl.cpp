@@ -7,13 +7,13 @@
 #include "bytecode.h"
 #include "parser_api.h"
 #include "runtime.h"
+#include "stdio_utils.h"
 
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 #include <memory>
 #include <string>
 
@@ -625,7 +625,7 @@ static void run_repl_plain(const std::string &stdlib_src, bool tty, bool use_col
             fflush(stdout);
         }
         std::string line;
-        if (!std::getline(std::cin, line)) {
+        if (!nari::read_line(stdin, line)) {
             if (tty) {
                 printf("\n");
             }
