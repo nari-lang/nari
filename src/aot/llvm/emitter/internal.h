@@ -2,7 +2,7 @@
 #ifndef DISABLE_JIT
 
 #include "aot/aot_abi.h"
-#include "aot/llvm_emitter.h"
+#include "aot/llvm/emitter/emitter.h"
 #include "bytecode/bytecode.h"
 #include "core_types.h"
 #include "jit/abi.h"

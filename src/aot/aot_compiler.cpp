@@ -1,7 +1,7 @@
 #include "aot/aot_compiler.h"
 #include "aot/aot_abi.h"
-#include "aot/llvm_dyn.h"
-#include "aot/llvm_emitter.h"
+#include "aot/llvm/dyn.h"
+#include "aot/llvm/emitter/emitter.h"
 
 #include "bytecode/bytecode.h"
 #include "bytecode/bytecode_serializer.h"

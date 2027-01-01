@@ -1,6 +1,6 @@
 #ifndef DISABLE_JIT
 
-#include "aot/llvm_emitter_internal.h"
+#include "aot/llvm/emitter/internal.h"
 
 #include <algorithm>
 #include <cstdio>

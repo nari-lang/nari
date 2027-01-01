@@ -1,5 +1,5 @@
 // Experimental in-process LLVM backend loaded at runtime.
-#include "aot/llvm_dyn.h"
+#include "aot/llvm/dyn.h"
 
 #include <algorithm>
 #include <cstdio>

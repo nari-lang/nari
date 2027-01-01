@@ -1761,7 +1761,7 @@ uint64_t aot_make_string_from_buf(const char *data, uint64_t len) {
     return Value::make_string_sv(data, static_cast<size_t>(len)).raw_bits();
 }
 
-// descriptor layout shared with llvm_emitter.cpp
+// descriptor layout shared with the LLVM emitter
 struct AotJsonFieldDesc {
     const char *prefix;
     uint32_t prefix_len;
