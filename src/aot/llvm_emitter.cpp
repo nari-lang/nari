@@ -11263,7 +11263,7 @@ void LlvmModuleEmitter::emit_module_entry(
     }
 
     if (leaves.empty()) {
-        line("@nari_aot_leaf_table = private unnamed_addr constant [1 x %struct.NariAotLeafFunction] zeroinitializer, align 8");
+        // Empty leaf table is represented by a null pointer.
     } else {
         out_.append("@nari_aot_leaf_table = private unnamed_addr constant [");
         out_.append(std::to_string(leaves.size()));
@@ -11291,7 +11291,7 @@ void LlvmModuleEmitter::emit_module_entry(
        << "  ptr @nari_aot_fn_table,\n"
        << "  i64 " << functions.size() << ",\n"
        << "  ptr @nari_aot_source_path,\n"
-       << "  ptr @nari_aot_leaf_table,\n"
+       << "  ptr " << (leaves.empty() ? "null" : "@nari_aot_leaf_table") << ",\n"
        << "  i64 " << leaves.size() << ",\n"
        << "  ptr " << (static_metadata ? "@nari_aot_metadata" : "null") << "\n"
        << "}, align 8\n\n";
