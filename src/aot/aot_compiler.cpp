@@ -270,6 +270,268 @@ struct SubsystemUsage {
     bool uses_delegate = false;
 };
 
+static bool is_noop_bytecode(const nari::bytecode::FunctionMeta &fn) {
+    using namespace nari::bytecode;
+    for (size_t pc = 0; pc < fn.code.size();) {
+        const OpCode op = static_cast<OpCode>(fn.code[pc]);
+        const size_t size = decoded_instruction_size(fn.code, pc);
+        if (size == 0) {
+            return false;
+        }
+        switch (op) {
+            case OpCode::OP_LOAD_NONE:
+            case OpCode::OP_RETURN:
+            case OpCode::OP_POP:
+            case OpCode::OP_LOAD_VAR:
+            case OpCode::OP_STORE_VAR:
+                break;
+            default:
+                return false;
+        }
+        pc += size;
+    }
+    return true;
+}
+
+struct RuntimeFeatureUsage {
+    AotRuntimeFeatures features;
+};
+
+// Conservative whole-program value-kind analysis for pure-native runtime
+// support. Anything outside simple string/bool/null flow keeps the full
+// runtime formatter.
+static RuntimeFeatureUsage analyze_runtime_features(const nari::bytecode::Chunk &chunk) {
+    using namespace nari::bytecode;
+    RuntimeFeatureUsage result;
+    AotRuntimeFeatures &f = result.features;
+    f.minimal_entry = false;
+    f.needs_value_format = true;
+    f.needs_print_format = true;
+    if (chunk.functions.empty() || chunk.main_func_idx >= chunk.functions.size()) {
+        return result;
+    }
+
+    bool simple_values = true;
+    bool needs_print_format = false;
+    bool minimal_candidate = chunk.functions.size() == 1 && chunk.main_func_idx == 0 && chunk.types.empty() && chunk.method_func_idx.empty() &&
+                             chunk.class_init_idx.empty() && chunk.class_static_init_idx.empty();
+
+    for (const FunctionMeta &fn : chunk.functions) {
+        const ByteArray &code = fn.code;
+        for (size_t pc = 0; pc < code.size();) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t size = decoded_instruction_size(code, pc);
+            if (size == 0) {
+                break;
+            }
+            if (op == OpCode::OP_CALL && pc + 4 <= code.size()) {
+                const uint8_t argc = code[pc + 1];
+                const uint16_t callee_idx = static_cast<uint16_t>((static_cast<uint16_t>(code[pc + 2]) << 8) | code[pc + 3]);
+                const bool is_print = callee_idx < chunk.strings.size() && chunk.strings[callee_idx] == "print";
+                if (!is_print || argc > 1) {
+                    needs_print_format = true;
+                }
+            } else if (op == OpCode::OP_CALL_SPREAD) {
+                needs_print_format = true;
+            }
+            pc += size;
+        }
+    }
+
+    for (const FunctionMeta &fn : chunk.functions) {
+        if (!fn.variant_name.empty() || fn.capture_count != 0 || fn.is_lambda) {
+            simple_values = false;
+            minimal_candidate = false;
+        }
+        if (!fn.variant_name.empty() || fn.capture_count != 0 || fn.is_lambda) {
+            continue;
+        }
+        for (const Constant &c : fn.constants) {
+            if (c.type != Constant::Type::STRING && c.type != Constant::Type::NONE) {
+                simple_values = false;
+                minimal_candidate = false;
+            }
+        }
+        enum Kind : uint8_t {
+            KString = 0,
+            KBool = 1,
+            KNone = 2,
+            KPrintFn = 3
+        };
+        std::vector<uint8_t> stack;
+        std::vector<uint8_t> locals(fn.var_names.size(), 0xFF);
+        const ByteArray &code = fn.code;
+        auto pop_kind = [&]() -> int {
+            if (stack.empty()) {
+                return -1;
+            }
+            const int kind = stack.back();
+            stack.pop_back();
+            return kind;
+        };
+        for (size_t pc = 0; pc < code.size() && simple_values;) {
+            const OpCode op = static_cast<OpCode>(code[pc]);
+            const size_t size = decoded_instruction_size(code, pc);
+            if (size == 0) {
+                simple_values = false;
+                break;
+            }
+            auto read_u16 = [&](size_t off) -> uint16_t { return static_cast<uint16_t>((static_cast<uint16_t>(code[pc + off]) << 8) | code[pc + off + 1]); };
+            switch (op) {
+                case OpCode::OP_LOAD_CONST: {
+                    if (pc + 3 > code.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const uint16_t cidx = read_u16(1);
+                    if (cidx >= fn.constants.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const Constant &c = fn.constants[cidx];
+                    if (c.type == Constant::Type::STRING) {
+                        stack.push_back(KString);
+                    } else if (c.type == Constant::Type::NONE) {
+                        stack.push_back(KNone);
+                    } else {
+                        simple_values = false;
+                    }
+                    break;
+                }
+                case OpCode::OP_LOAD_VAR: {
+                    if (pc + 3 > code.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const uint16_t idx = read_u16(1);
+                    if (idx >= locals.size() || locals[idx] == 0xFF) {
+                        simple_values = false;
+                    } else {
+                        stack.push_back(locals[idx]);
+                    }
+                    break;
+                }
+                case OpCode::OP_STORE_VAR: {
+                    if (pc + 3 > code.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const uint16_t idx = read_u16(1);
+                    const int kind = pop_kind();
+                    if (idx >= locals.size() || kind < 0 || kind == KPrintFn) {
+                        simple_values = false;
+                    } else {
+                        locals[idx] = static_cast<uint8_t>(kind);
+                    }
+                    break;
+                }
+                case OpCode::OP_LOAD_NONE:
+                    stack.push_back(KNone);
+                    break;
+                case OpCode::OP_LOAD_TRUE:
+                case OpCode::OP_LOAD_FALSE:
+                    stack.push_back(KBool);
+                    break;
+                case OpCode::OP_LOAD_GLOBAL: {
+                    if (pc + 3 > code.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const uint16_t sidx = read_u16(1);
+                    if (sidx < chunk.strings.size() && chunk.strings[sidx] == "print" && chunk.functions.size() == 1) {
+                        stack.push_back(KPrintFn);
+                    } else {
+                        simple_values = false;
+                    }
+                    break;
+                }
+                case OpCode::OP_POP: {
+                    if (pop_kind() < 0) {
+                        simple_values = false;
+                    }
+                    break;
+                }
+                case OpCode::OP_DUP:
+                    if (stack.empty()) {
+                        simple_values = false;
+                    } else {
+                        stack.push_back(stack.back());
+                    }
+                    break;
+                case OpCode::OP_RETURN:
+                    if (!stack.empty()) {
+                        pop_kind();
+                    }
+                    break;
+                case OpCode::OP_MODULE_ENTRY:
+                    break;
+                case OpCode::OP_CALL: {
+                    if (pc + 4 > code.size()) {
+                        simple_values = false;
+                        break;
+                    }
+                    const uint8_t argc = code[pc + 1];
+                    const uint16_t callee_idx = read_u16(2);
+                    const bool is_print = callee_idx < chunk.strings.size() && chunk.strings[callee_idx] == "print";
+                    if (!is_print) {
+                        needs_print_format = true;
+                    }
+                    if (argc > 1) {
+                        needs_print_format = true;
+                    }
+                    if (stack.size() < static_cast<size_t>(argc) + 1) {
+                        simple_values = false;
+                        break;
+                    }
+                    const size_t base = stack.size() - (static_cast<size_t>(argc) + 1);
+                    if (stack[base] != KPrintFn) {
+                        simple_values = false;
+                        break;
+                    }
+                    for (size_t ai = 0; ai < argc; ++ai) {
+                        const uint8_t kind = stack[base + 1 + ai];
+                        if (kind == KPrintFn) {
+                            simple_values = false;
+                            break;
+                        }
+                    }
+                    if (!simple_values) {
+                        break;
+                    }
+                    stack.resize(base);
+                    if (is_print) {
+                        stack.push_back(KNone);
+                    } else {
+                        simple_values = false;
+                    }
+                    break;
+                }
+                case OpCode::OP_CALL_SPREAD:
+                    needs_print_format = true;
+                    simple_values = false;
+                    break;
+                default:
+                    simple_values = false;
+                    break;
+            }
+            pc += size;
+        }
+        if (!simple_values) {
+            minimal_candidate = false;
+        }
+    }
+
+    if (!simple_values) {
+        f.needs_value_format = true;
+        f.minimal_entry = false;
+    } else {
+        f.needs_value_format = needs_print_format;
+        f.minimal_entry = minimal_candidate && !needs_print_format;
+    }
+    f.needs_print_format = needs_print_format;
+    return result;
+}
+
 static SubsystemUsage analyze_subsystems(const nari::bytecode::Chunk &chunk) {
     using namespace nari::bytecode;
     SubsystemUsage u;
@@ -1468,6 +1730,8 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     stats.pruned_functions = pruned_count;
     const nari::bytecode::Chunk &chunk = compact_chunk;
     const SubsystemUsage usage = analyze_subsystems(chunk);
+    RuntimeFeatureUsage feature_usage = analyze_runtime_features(chunk);
+    feature_usage.features.debug_codegen = options.opt_level == 0;
 
     nari::bytecode::Chunk out_chunk = chunk;
 
@@ -2207,10 +2471,12 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             shards[k]->emit_shard_footer();
         }
         shards[num_code_shards]->emit_module_entry(
-            out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves
+            out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, feature_usage.features, options.source_path, functions, leaves
         );
     } else {
-        shards[0]->emit_module_entry(out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, options.source_path, functions, leaves);
+        shards[0]->emit_module_entry(
+            out_chunk, chunk_bytes, emit_static_metadata, usage.uses_io, usage.uses_delegate, feature_usage.features, options.source_path, functions, leaves
+        );
     }
 
     // resolve the persistent cache directory

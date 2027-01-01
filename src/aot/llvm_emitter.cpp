@@ -10712,7 +10712,7 @@ bool LlvmModuleEmitter::emit_function(
     return true;
 }
 
-void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate) {
+void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate, const AotRuntimeFeatures &features) {
     using namespace nari::bytecode;
     line("%struct.NariAotString = type { i32, i32 }");
     line("%struct.NariAotConstant = type { i32, i32, i64 }");
@@ -10724,7 +10724,7 @@ void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk,
     line("%struct.NariAotClassDecl = type { %struct.NariAotString, %struct.NariAotString, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 }");
     line("%struct.NariAotEnumVariant = type { %struct.NariAotString, i64, ptr, i64 }");
     line("%struct.NariAotEnumDecl = type { %struct.NariAotString, ptr, i64, ptr, i64 }");
-    line("%struct.NariAotMetadata = type { ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr }");
+    line("%struct.NariAotMetadata = type { ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr }");
 
     std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> str_cache;
     std::string string_blob;
@@ -11009,6 +11009,31 @@ void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk,
         string_blob.push_back('\0');
     }
     emit_private_bytes_global("@nari_aot_metadata_string_blob", reinterpret_cast<const uint8_t *>(string_blob.data()), string_blob.size(), 1);
+
+    const bool need_value_hooks = features.needs_value_format || !used_enums.empty();
+    const bool need_entry_error_hook = !used_enums.empty();
+    std::string hooks_sym = "null";
+    if (need_value_hooks || features.needs_print_format || need_entry_error_hook) {
+        if (need_value_hooks) {
+            line("declare void @nari_aot_format_value_impl(ptr, i1, ptr)");
+            line("declare void @nari_aot_print_value_impl(ptr)");
+        }
+        if (features.needs_print_format) {
+            line("declare void @nari_aot_print_format_impl(ptr, i64)");
+        }
+        if (need_entry_error_hook) {
+            line("declare i1 @nari_aot_report_entry_error_impl(ptr, ptr)");
+        }
+        line("%struct.AotRuntimeHooks = type { ptr, ptr, ptr, ptr }");
+        line("@nari_aot_runtime_hooks = private unnamed_addr constant %struct.AotRuntimeHooks {");
+        line(std::string("  ptr ") + (need_value_hooks ? "@nari_aot_format_value_impl" : "null") + ",");
+        line(std::string("  ptr ") + (need_value_hooks ? "@nari_aot_print_value_impl" : "null") + ",");
+        line(std::string("  ptr ") + (features.needs_print_format ? "@nari_aot_print_format_impl" : "null") + ",");
+        line(std::string("  ptr ") + (need_entry_error_hook ? "@nari_aot_report_entry_error_impl" : "null"));
+        line("}, align 8");
+        hooks_sym = "@nari_aot_runtime_hooks";
+    }
+
     line("@nari_aot_metadata = private unnamed_addr constant %struct.NariAotMetadata {");
     line("  ptr @nari_aot_metadata_strings,");
     line("  i64 " + std::to_string(chunk.strings.size()) + ",");
@@ -11030,8 +11055,41 @@ void LlvmModuleEmitter::emit_static_metadata(const nari::bytecode::Chunk &chunk,
     line(std::string("  ptr ") + (has_async ? "@nari_aot_run_event_loop" : "null") + ",");
     line(std::string("  ptr ") + (used_enums.empty() ? "null" : "@nari_aot_make_variant") + ",");
     line(std::string("  ptr ") + (has_delegate ? "@nari_aot_delegate_call" : "null") + ",");
-    line("  ptr @nari_aot_metadata_string_blob");
+    line("  ptr @nari_aot_metadata_string_blob,");
+    line("  ptr " + hooks_sym);
     line("}, align 8");
+
+    auto emit_run_hook = [&](const char *symbol, const char *fn_name, bool skip_noop) {
+        for (size_t i = 0; i < chunk.functions.size(); ++i) {
+            const FunctionMeta &fn = chunk.functions[i];
+            if (fn.name != fn_name) {
+                continue;
+            }
+            if (skip_noop) {
+                bool noop = true;
+                for (size_t pc = 0; pc < fn.code.size();) {
+                    const OpCode op = static_cast<OpCode>(fn.code[pc]);
+                    const size_t sz = decoded_instruction_size(fn.code, pc);
+                    if (sz == 0 || (op != OpCode::OP_LOAD_NONE && op != OpCode::OP_RETURN && op != OpCode::OP_POP && op != OpCode::OP_LOAD_VAR &&
+                                    op != OpCode::OP_STORE_VAR)) {
+                        noop = false;
+                        break;
+                    }
+                    pc += sz;
+                }
+                if (noop) {
+                    return;
+                }
+            }
+            line(std::string("define i64 @") + symbol + "(ptr %vm) {");
+            line("  %r = call i64 @aot_call_user_slow(ptr %vm, i32 " + std::to_string(i) + ", i32 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0)");
+            line("  ret i64 %r");
+            line("}");
+            return;
+        }
+    };
+    emit_run_hook("nari_aot_run_start", "start", false);
+    emit_run_hook("nari_aot_run_stdlib_init", "__stdlib_init__", true);
 }
 
 void LlvmModuleEmitter::emit_module_entry(

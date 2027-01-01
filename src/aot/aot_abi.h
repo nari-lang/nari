@@ -156,6 +156,7 @@ struct NariAotMetadata {
     uint64_t (*make_variant)(void *, uint64_t, const void *, uint64_t);
     uint64_t (*delegate_call)(void *, uint64_t, const void *, uint64_t);
     const char *string_blob;
+    const void *hooks;
 };
 
 struct NariAotModule {

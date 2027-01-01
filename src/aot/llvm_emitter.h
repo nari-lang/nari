@@ -27,6 +27,14 @@ struct LlvmLeafDesc {
     std::string symbol;
 };
 
+// Whole-program feature selection for optional pure-native runtime support.
+struct AotRuntimeFeatures {
+    bool minimal_entry = false;
+    bool debug_codegen = false;
+    bool needs_value_format = true;
+    bool needs_print_format = true;
+};
+
 struct LlvmLeafMethodInfo {
     uint32_t func_index = 0;
     uint32_t method_name_idx = UINT32_MAX;
@@ -95,6 +103,7 @@ class LlvmModuleEmitter {
         bool static_metadata,
         bool has_async,
         bool has_delegate,
+        const AotRuntimeFeatures &features,
         const std::string &source_path,
         const std::vector<LlvmFunctionDesc> &functions,
         const std::vector<LlvmLeafDesc> &leaves
@@ -126,7 +135,7 @@ class LlvmModuleEmitter {
     std::string tmp(const char *prefix = "t");
     void line(const std::string &s);
     void emit_private_bytes_global(const std::string &symbol, const uint8_t *data, size_t len, int align = 1);
-    void emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate);
+    void emit_static_metadata(const nari::bytecode::Chunk &chunk, bool has_async, bool has_delegate, const AotRuntimeFeatures &features);
 };
 
 } // namespace aot
