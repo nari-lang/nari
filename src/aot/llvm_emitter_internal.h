@@ -161,6 +161,7 @@ struct LoweringContext {
     const std::vector<nari::jit::ir::Ty> &slot_types;
     const std::unordered_map<uint32_t, std::vector<LlvmLeafMethodInfo>> &leaf_methods_by_name;
     const std::unordered_set<uint32_t> &fast_call_funcs;
+    const nari::jit::ir::GlobalIntMap &global_const_ints;
     const nari::jit::ir::ImmutableGlobalFuncMap &immutable_global_funcs;
     const std::unordered_set<uint32_t> &int48_param_fast_funcs;
     const AotMethodIndices &methods;
@@ -259,7 +260,6 @@ struct LoweringContext {
     std::function<std::string(const std::string &, nari::jit::ir::Ty)> convert_from_boxed;
     std::function<void()> emit_check_bail;
     std::function<std::string(const char *, const std::vector<nari::jit::ir::ValueId> &, const std::string &, bool, nari::jit::ir::Ty, bool)> stack_helper_fn;
-    std::function<std::string(const std::string &, int, const std::string &, const std::string &, const std::string &, bool, uint32_t)> delegate_trap_fn;
     std::function<void(nari::jit::ir::BlockId, nari::jit::ir::BlockId)> phi_stores_fn;
     std::function<void()> backedge_poll_fn;
 
@@ -300,9 +300,7 @@ struct LoweringContext {
         const std::string &l_miss,
         bool prepared = false,
         uint32_t devirt_fn_idx = UINT32_MAX
-    ) {
-        return delegate_trap_fn(dptr, trap_id, a1, a2, l_miss, prepared, devirt_fn_idx);
-    }
+    );
     void emit_phi_stores(nari::jit::ir::BlockId from_bid, nari::jit::ir::BlockId to_bid) {
         phi_stores_fn(from_bid, to_bid);
     }
@@ -315,6 +313,25 @@ struct LoweringContext {
     void emit_load_index_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
     void emit_store_index_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
     void emit_load_property_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_iadd_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_imod_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_ineg_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_iand_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_inot_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_fadd_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_icmplt_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_fcmplt_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_not_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_isnone_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_dynadd_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_dyncmplt_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_makearray_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_makeobject_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_strconcat_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_strconcatn_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_substrtonumber_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_iterarray_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
+    void emit_checktype_case(const nari::jit::ir::Block &b, nari::jit::ir::ValueId vid, const nari::jit::ir::Inst &in);
 };
 
 struct FunctionPrep {

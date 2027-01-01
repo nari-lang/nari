@@ -1752,8 +1752,6 @@ bool LlvmModuleEmitter::emit_function(
             }
 
             JsonSpecInfo json_info = analyze_json_specialization(chunk, fm, f, orig_slots, obj_site_id_, module_globals_);
-            const uint32_t json_stringify_fn_idx = json_info.json_stringify_fn_idx;
-            const uint32_t json_parse_fn_idx = json_info.json_parse_fn_idx;
             auto &fused_json_producer = json_info.fused_json_producer;
             auto &fused_json_unwrap = json_info.fused_json_unwrap;
             auto &spec_json_stringify = json_info.spec_json_stringify;
@@ -1768,138 +1766,6 @@ bool LlvmModuleEmitter::emit_function(
             // emit inline DelegateData trap call for a get, set or has trap
             // call aot_fast_entry directly
             // fall back to l_miss if a guard fails, otherwise return the raw result
-            auto emit_delegate_trap_fast = [&](const std::string &dptr,
-                                               int trap_id,
-                                               const std::string &a1,
-                                               const std::string &a2,
-                                               const std::string &l_miss,
-                                               bool prepared = false,
-                                               uint32_t devirt_fn_idx = UINT32_MAX) -> std::string {
-                if (prepared) {
-                    std::string fnp = tmp("dlfnp"), fnv = tmp("dlfnv"), fnok = tmp("dlfnok");
-                    std::string gdboff = tmp("dlgdb"), gdbv = tmp("dlgdbv"), nogdb = tmp("dlnogdb");
-                    std::string dpp = tmp("dldpp"), dv0 = tmp("dldv0"), dok = tmp("dldok"), ck = tmp("dlck");
-                    std::string l_call = "dlcl_" + std::to_string(tmp_id_++);
-                    line("  " + fnp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapFastEntryOff + trap_id * 8));
-                    line("  " + fnv + " = load ptr, ptr " + fnp + ", !tbaa !5");
-                    line("  " + fnok + " = icmp ne ptr " + fnv + ", null");
-                    line("  " + gdboff + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
-                    line("  " + gdbv + " = load i8, ptr " + gdboff);
-                    line("  " + nogdb + " = icmp eq i8 " + gdbv + ", 0");
-                    line("  " + dpp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMJitCallDepthOff));
-                    line("  " + dv0 + " = load i32, ptr " + dpp);
-                    line("  " + dok + " = icmp ult i32 " + dv0 + ", 512");
-                    line("  " + ck + " = and i1 " + fnok + ", " + nogdb);
-                    std::string ck2 = tmp("dlck2");
-                    line("  " + ck2 + " = and i1 " + ck + ", " + dok);
-                    line("  br i1 " + ck2 + ", label %" + l_call + ", label %" + l_miss + ", !prof !7");
-                    line(l_call + ":");
-                    std::string tgp = tmp("dltgp"), tgv = tmp("dltgv"), dv1 = tmp("dldv1"), rv = tmp("dlrv");
-                    line("  " + tgp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTargetOff));
-                    line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
-                    line("  " + dv1 + " = add i32 " + dv0 + ", 1");
-                    line("  store i32 " + dv1 + ", ptr " + dpp);
-                    if (devirt_fn_idx != UINT32_MAX && !sharded_) {
-                        std::string dsym = "@nari_aot_cfast_" + std::to_string(devirt_fn_idx);
-                        std::string isd = tmp("dlisd"), rvd = tmp("dlrvd"), rvi = tmp("dlrvi");
-                        std::string l_dir = "dldir_" + std::to_string(tmp_id_++);
-                        std::string l_ind = "dlind_" + std::to_string(tmp_id_++);
-                        std::string l_jn = "dljn_" + std::to_string(tmp_id_++);
-                        line("  " + isd + " = icmp eq ptr " + fnv + ", " + dsym);
-                        line("  br i1 " + isd + ", label %" + l_dir + ", label %" + l_ind + ", !prof !7");
-                        line(l_dir + ":");
-                        line("  " + rvd + " = call i64 " + dsym + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ") alwaysinline");
-                        line("  br label %" + l_jn);
-                        line(l_ind + ":");
-                        line("  " + rvi + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
-                        line("  br label %" + l_jn);
-                        line(l_jn + ":");
-                        line("  " + rv + " = phi i64 [ " + rvd + ", %" + l_dir + " ], [ " + rvi + ", %" + l_ind + " ]");
-                    } else {
-                        line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
-                    }
-                    line("  store i32 " + dv0 + ", ptr " + dpp);
-                    emit_check_bail();
-                    return rv;
-                }
-                std::string hp = tmp("dlhp"), hv = tmp("dlhv"), hih = tmp("dlhih");
-                std::string l_obj = "dlo_" + std::to_string(tmp_id_++);
-                std::string l_chk_d = "dlcd_" + std::to_string(tmp_id_++);
-                std::string l_chk_t = "dlct_" + std::to_string(tmp_id_++);
-                std::string l_chk_f = "dlcf_" + std::to_string(tmp_id_++);
-                std::string l_call = "dlcl_" + std::to_string(tmp_id_++);
-                line("  " + hp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateHandlerOff));
-                line("  " + hv + " = load i64, ptr " + hp + ", !tbaa !5");
-                line("  " + hih + " = call i1 @nb_is_heap(i64 " + hv + ")");
-                line("  br i1 " + hih + ", label %" + l_obj + ", label %" + l_miss + ", !prof !7");
-                line(l_obj + ":");
-                std::string ho = tmp("dlho"), htt = tmp("dlhtt"), httv = tmp("dlhttv"), isobj = tmp("dliso");
-                line("  " + ho + " = call ptr @nb_heap_ptr(i64 " + hv + ")");
-                line("  " + htt + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
-                line("  " + httv + " = load i8, ptr " + htt + ", !tbaa !5");
-                line("  " + isobj + " = icmp eq i8 " + httv + ", " + std::to_string(static_cast<int>(ValueTag::Object)));
-                line("  br i1 " + isobj + ", label %" + l_chk_d + ", label %" + l_miss + ", !prof !7");
-                line(l_chk_d + ":");
-                std::string dmp = tmp("dldmp"), dmv = tmp("dldmv"), lmp = tmp("dllmp"), lmv = tmp("dllmv");
-                std::string hsp = tmp("dlhsp"), hsv = tmp("dlhsv"), tsp = tmp("dltsp"), tsv = tmp("dltsv");
-                std::string nodm = tmp("dlnodm"), nolm = tmp("dlnolm"), shok = tmp("dlshok"), ok1 = tmp("dlok1"), ok2 = tmp("dlok2");
-                line("  " + dmp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjDictModeOff));
-                line("  " + dmv + " = load i8, ptr " + dmp + ", !tbaa !5");
-                line("  " + nodm + " = icmp eq i8 " + dmv + ", 0");
-                line("  " + lmp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjLazyMaskOff));
-                line("  " + lmv + " = load i64, ptr " + lmp + ", !tbaa !5");
-                line("  " + nolm + " = icmp eq i64 " + lmv + ", 0");
-                line("  " + hsp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjShapeOff));
-                line("  " + hsv + " = load ptr, ptr " + hsp + ", !tbaa !5");
-                line("  " + tsp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapShapeOff));
-                line("  " + tsv + " = load ptr, ptr " + tsp + ", !tbaa !5");
-                line("  " + shok + " = icmp eq ptr " + hsv + ", " + tsv);
-                line("  " + ok1 + " = and i1 " + nodm + ", " + nolm);
-                line("  " + ok2 + " = and i1 " + ok1 + ", " + shok);
-                line("  br i1 " + ok2 + ", label %" + l_chk_t + ", label %" + l_miss + ", !prof !7");
-                line(l_chk_t + ":");
-                std::string slp = tmp("dlslp"), slv = tmp("dlslv"), slok = tmp("dlslok");
-                line("  " + slp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapSlotsOff + trap_id * 4));
-                line("  " + slv + " = load i32, ptr " + slp + ", !tbaa !5");
-                line("  " + slok + " = icmp sge i32 " + slv + ", 0");
-                line("  br i1 " + slok + ", label %" + l_chk_f + ", label %" + l_miss + ", !prof !7");
-                line(l_chk_f + ":");
-                std::string sl64 = tmp("dlsl64"), fbp = tmp("dlfbp"), fbv = tmp("dlfbv"), fep = tmp("dlfep"), fev = tmp("dlfev");
-                std::string frp = tmp("dlfrp"), frv = tmp("dlfrv"), fnp = tmp("dlfnp"), fnv = tmp("dlfnv");
-                std::string fmatch = tmp("dlfm"), fnok = tmp("dlfnok"), gdboff = tmp("dlgdb"), gdbv = tmp("dlgdbv"), nogdb = tmp("dlnogdb");
-                std::string dpp = tmp("dldpp"), dv0 = tmp("dldv0"), dok = tmp("dldok"), ck1 = tmp("dlck1"), ck2 = tmp("dlck2"), ck3 = tmp("dlck3");
-                line("  " + sl64 + " = sext i32 " + slv + " to i64");
-                line("  " + fbp + " = getelementptr inbounds i8, ptr " + ho + ", i64 " + std::to_string(ObjFieldsStartOff));
-                line("  " + fbv + " = load ptr, ptr " + fbp + ", !tbaa !5");
-                line("  " + fep + " = getelementptr inbounds i64, ptr " + fbv + ", i64 " + sl64);
-                line("  " + fev + " = load i64, ptr " + fep + ", !tbaa !6");
-                line("  " + frp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapFnRawOff + trap_id * 8));
-                line("  " + frv + " = load i64, ptr " + frp + ", !tbaa !5");
-                line("  " + fmatch + " = icmp eq i64 " + fev + ", " + frv);
-                line("  " + fnp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTrapFastEntryOff + trap_id * 8));
-                line("  " + fnv + " = load ptr, ptr " + fnp + ", !tbaa !5");
-                line("  " + fnok + " = icmp ne ptr " + fnv + ", null");
-                line("  " + gdboff + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMGdbNariActiveOff));
-                line("  " + gdbv + " = load i8, ptr " + gdboff);
-                line("  " + nogdb + " = icmp eq i8 " + gdbv + ", 0");
-                line("  " + dpp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(kVMJitCallDepthOff));
-                line("  " + dv0 + " = load i32, ptr " + dpp);
-                line("  " + dok + " = icmp ult i32 " + dv0 + ", 512");
-                line("  " + ck1 + " = and i1 " + fmatch + ", " + fnok);
-                line("  " + ck2 + " = and i1 " + nogdb + ", " + dok);
-                line("  " + ck3 + " = and i1 " + ck1 + ", " + ck2);
-                line("  br i1 " + ck3 + ", label %" + l_call + ", label %" + l_miss + ", !prof !7");
-                line(l_call + ":");
-                std::string tgp = tmp("dltgp"), tgv = tmp("dltgv"), dv1 = tmp("dldv1"), rv = tmp("dlrv");
-                line("  " + tgp + " = getelementptr inbounds i8, ptr " + dptr + ", i64 " + std::to_string(kDelegateTargetOff));
-                line("  " + tgv + " = load i64, ptr " + tgp + ", !tbaa !5");
-                line("  " + dv1 + " = add i32 " + dv0 + ", 1");
-                line("  store i32 " + dv1 + ", ptr " + dpp);
-                line("  " + rv + " = call i64 " + fnv + "(ptr %vm, i64 " + tgv + ", i64 " + a1 + ", i64 " + a2 + ")");
-                line("  store i32 " + dv0 + ", ptr " + dpp);
-                emit_check_bail();
-                return rv;
-            };
 
             LoweringContext lowering{
                 *this,
@@ -1909,6 +1775,7 @@ bool LlvmModuleEmitter::emit_function(
                 slot_types,
                 leaf_methods_by_name,
                 fast_call_funcs,
+                global_const_ints,
                 immutable_global_funcs,
                 int48_param_fast_funcs,
                 methods,
@@ -2007,7 +1874,6 @@ bool LlvmModuleEmitter::emit_function(
             lowering.convert_from_boxed = convert_from_boxed;
             lowering.emit_check_bail = emit_check_bail;
             lowering.stack_helper_fn = emit_stack_helper;
-            lowering.delegate_trap_fn = emit_delegate_trap_fast;
             lowering.phi_stores_fn = emit_phi_stores;
             lowering.backedge_poll_fn = emit_backedge_poll;
 
@@ -2389,147 +2255,15 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::IAdd:
                     case Op::ISub:
                     case Op::IMul: {
-                        std::string a = as_i64(in.operands[0]);
-                        std::string b_op = as_i64(in.operands[1]);
-                        if (in.type == Ty::Int48 && in.proven_int48) {
-                            std::string r = tmp("ia");
-                            const char *opname = (in.op == Op::IAdd) ? "add nsw" : (in.op == Op::ISub ? "sub nsw" : "mul nsw");
-                            line("  " + r + " = " + std::string(opname) + " i64 " + a + ", " + b_op);
-                            vname[vid] = r;
-                        } else {
-                            // promote checked Int48 to boxed Float on overflow
-                            std::string res_raw = tmp("ci_res");
-                            std::string ovf;
-                            std::string iv = tmp("ci_v");
-                            if (in.op == Op::IMul) {
-                                std::string pair = tmp("mp");
-                                std::string ov64 = tmp("mov");
-                                line("  " + pair + " = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 " + a + ", i64 " + b_op + ")");
-                                line("  " + iv + " = extractvalue { i64, i1 } " + pair + ", 0");
-                                line("  " + ov64 + " = extractvalue { i64, i1 } " + pair + ", 1");
-                                std::string sh = tmp("sh"), as = tmp("as"), ov48 = tmp("ov48");
-                                line("  " + sh + " = shl i64 " + iv + ", 16");
-                                line("  " + as + " = ashr i64 " + sh + ", 16");
-                                line("  " + ov48 + " = icmp ne i64 " + as + ", " + iv);
-                                ovf = tmp("ov");
-                                line("  " + ovf + " = or i1 " + ov64 + ", " + ov48);
-                            } else {
-                                const char *opname = (in.op == Op::IAdd) ? "add" : "sub";
-                                line("  " + iv + " = " + std::string(opname) + " i64 " + a + ", " + b_op);
-                                std::string sh = tmp("sh"), as = tmp("as");
-                                line("  " + sh + " = shl i64 " + iv + ", 16");
-                                line("  " + as + " = ashr i64 " + sh + ", 16");
-                                ovf = tmp("ov");
-                                line("  " + ovf + " = icmp ne i64 " + as + ", " + iv);
-                            }
-                            std::string l_ov = "ovf_" + std::to_string(tmp_id_++);
-                            std::string l_ok = "ovok_" + std::to_string(tmp_id_++);
-                            std::string l_dn = "ovdn_" + std::to_string(tmp_id_++);
-                            const std::string slot = "%tmp_i64";
-                            line("  br i1 " + ovf + ", label %" + l_ov + ", label %" + l_ok);
-                            line(l_ok + ":");
-                            std::string bx = tmp("obx");
-                            line("  " + bx + " = call i64 @nb_box_int(i64 " + iv + ")");
-                            line("  store i64 " + bx + ", ptr " + slot);
-                            line("  br label %" + l_dn);
-                            line(l_ov + ":");
-                            std::string fa = tmp("fa"), fb = tmp("fb"), fr = tmp("fr"), fbx = tmp("fbx");
-                            const char *fop = (in.op == Op::IAdd) ? "fadd" : (in.op == Op::ISub ? "fsub" : "fmul");
-                            line("  " + fa + " = sitofp i64 " + a + " to double");
-                            line("  " + fb + " = sitofp i64 " + b_op + " to double");
-                            line("  " + fr + " = " + std::string(fop) + " double " + fa + ", " + fb);
-                            line("  " + fbx + " = call i64 @nb_box_float(double " + fr + ")");
-                            line("  store i64 " + fbx + ", ptr " + slot);
-                            line("  br label %" + l_dn);
-                            line(l_dn + ":");
-                            line("  " + res_raw + " = load i64, ptr " + slot);
-                            vname[vid] = convert_from_boxed(res_raw, in.type);
-                        }
+                        lowering.emit_iadd_case(b, vid, in);
                         break;
                     }
                     case Op::IMod: {
-                        std::string a = as_i64(in.operands[0]);
-                        std::string b_op = as_i64(in.operands[1]);
-                        if (in.type == Ty::Int48) {
-                            // fast non-negative modulo for 2147483647
-                            int64_t mod_c = 0;
-                            const Inst &bi = f.inst(in.operands[1]);
-                            if (bi.op == Op::IConst) {
-                                mod_c = bi.imm_int;
-                            } else if (bi.op == Op::LoadGlobal && global_const_ints.count(bi.imm_u32)) {
-                                mod_c = global_const_ints.at(bi.imm_u32);
-                            }
-                            if (mod_c == 2147483647LL) {
-                                std::string nn = tmp("mnn");
-                                std::string l_pos = "mpos_" + std::to_string(tmp_id_++);
-                                std::string l_neg = "mneg_" + std::to_string(tmp_id_++);
-                                std::string l_dn = "mdn_" + std::to_string(tmp_id_++);
-                                line("  " + nn + " = icmp sge i64 " + a + ", 0");
-                                line("  br i1 " + nn + ", label %" + l_pos + ", label %" + l_neg + ", !prof !7");
-                                line(l_pos + ":");
-                                std::string lo1 = tmp("mlo1"), hi1 = tmp("mhi1"), t1 = tmp("mt1");
-                                std::string lo2 = tmp("mlo2"), hi2 = tmp("mhi2"), t2 = tmp("mt2");
-                                std::string is_m = tmp("mism"), rp = tmp("mrp");
-                                line("  " + lo1 + " = and i64 " + a + ", 2147483647");
-                                line("  " + hi1 + " = lshr i64 " + a + ", 31");
-                                line("  " + t1 + " = add nuw nsw i64 " + lo1 + ", " + hi1);
-                                line("  " + lo2 + " = and i64 " + t1 + ", 2147483647");
-                                line("  " + hi2 + " = lshr i64 " + t1 + ", 31");
-                                line("  " + t2 + " = add nuw nsw i64 " + lo2 + ", " + hi2);
-                                line("  " + is_m + " = icmp eq i64 " + t2 + ", 2147483647");
-                                line("  " + rp + " = select i1 " + is_m + ", i64 0, i64 " + t2);
-                                line("  br label %" + l_dn);
-                                line(l_neg + ":");
-                                std::string rn = tmp("mrn");
-                                line("  " + rn + " = srem i64 " + a + ", 2147483647");
-                                line("  br label %" + l_dn);
-                                line(l_dn + ":");
-                                std::string r = tmp("im");
-                                line("  " + r + " = phi i64 [ " + rp + ", %" + l_pos + " ], [ " + rn + ", %" + l_neg + " ]");
-                                vname[vid] = r;
-                                break;
-                            }
-                            std::string r = tmp("im");
-                            line("  " + r + " = srem i64 " + a + ", " + b_op);
-                            vname[vid] = r;
-                        } else {
-                            const std::string slot = "%tmp_i64";
-                            std::string z = tmp("mz");
-                            std::string l_z = "mz_" + std::to_string(tmp_id_++);
-                            std::string l_nz = "mnz_" + std::to_string(tmp_id_++);
-                            std::string l_dn = "mdn_" + std::to_string(tmp_id_++);
-                            line("  " + z + " = icmp eq i64 " + b_op + ", 0");
-                            line("  br i1 " + z + ", label %" + l_z + ", label %" + l_nz);
-                            line(l_z + ":");
-                            line("  store i64 9221120237041090560, ptr " + slot);
-                            line("  br label %" + l_dn);
-                            line(l_nz + ":");
-                            std::string rem = tmp("rem"), bx = tmp("mbx");
-                            line("  " + rem + " = srem i64 " + a + ", " + b_op);
-                            line("  " + bx + " = call i64 @nb_box_int(i64 " + rem + ")");
-                            line("  store i64 " + bx + ", ptr " + slot);
-                            line("  br label %" + l_dn);
-                            line(l_dn + ":");
-                            std::string res = tmp("mr");
-                            line("  " + res + " = load i64, ptr " + slot);
-                            vname[vid] = res;
-                        }
+                        lowering.emit_imod_case(b, vid, in);
                         break;
                     }
                     case Op::INeg: {
-                        if (in.type == Ty::Float) {
-                            std::string a = as_f64(in.operands[0]);
-                            std::string r = tmp("fneg");
-                            line("  " + r + " = fneg double " + a);
-                            vname[vid] = r;
-                        } else if (in.type == Ty::Int48) {
-                            std::string a = as_i64(in.operands[0]);
-                            std::string r = tmp("neg");
-                            line("  " + r + " = sub i64 0, " + a);
-                            vname[vid] = r;
-                        } else {
-                            vname[vid] = emit_stack_helper("jit_neg_op", in.operands, "", true, in.type);
-                        }
+                        lowering.emit_ineg_case(b, vid, in);
                         break;
                     }
                     case Op::IAnd:
@@ -2537,70 +2271,18 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::IXor:
                     case Op::IShl:
                     case Op::IShr: {
-                        if (f.inst(in.operands[0]).type != Ty::Int48 || f.inst(in.operands[1]).type != Ty::Int48) {
-                            const char *helper = (in.op == Op::IAnd)   ? "jit_bit_and"
-                                                 : (in.op == Op::IOr)  ? "jit_bit_or"
-                                                 : (in.op == Op::IXor) ? "jit_bit_xor"
-                                                 : (in.op == Op::IShl) ? "jit_lshift"
-                                                                       : "jit_rshift";
-                            vname[vid] = emit_stack_helper(helper, in.operands, "", true, in.type);
-                            break;
-                        }
-                        // bitwise ops use signed 32-bit integers
-                        std::string a = as_i64(in.operands[0]);
-                        std::string b_op = as_i64(in.operands[1]);
-                        std::string a32 = tmp("a32"), b32 = tmp("b32"), r32 = tmp("r32"), r64 = tmp("r64");
-                        line("  " + a32 + " = trunc i64 " + a + " to i32");
-                        line("  " + b32 + " = trunc i64 " + b_op + " to i32");
-                        if (in.op == Op::IAnd) {
-                            line("  " + r32 + " = and i32 " + a32 + ", " + b32);
-                        } else if (in.op == Op::IOr) {
-                            line("  " + r32 + " = or i32 " + a32 + ", " + b32);
-                        } else if (in.op == Op::IXor) {
-                            line("  " + r32 + " = xor i32 " + a32 + ", " + b32);
-                        } else if (in.op == Op::IShl) {
-                            std::string sh = tmp("sh");
-                            line("  " + sh + " = and i32 " + b32 + ", 31");
-                            line("  " + r32 + " = shl i32 " + a32 + ", " + sh);
-                        } else {
-                            std::string sh = tmp("sh");
-                            line("  " + sh + " = and i32 " + b32 + ", 31");
-                            line("  " + r32 + " = ashr i32 " + a32 + ", " + sh);
-                        }
-                        line("  " + r64 + " = sext i32 " + r32 + " to i64");
-                        vname[vid] = r64;
+                        lowering.emit_iand_case(b, vid, in);
                         break;
                     }
                     case Op::INot: {
-                        if (f.inst(in.operands[0]).type != Ty::Int48) {
-                            vname[vid] = emit_stack_helper("jit_bit_not", in.operands, "", true, in.type);
-                            break;
-                        }
-                        std::string a = as_i64(in.operands[0]);
-                        std::string a32 = tmp("a32"), r32 = tmp("r32"), r64 = tmp("r64");
-                        line("  " + a32 + " = trunc i64 " + a + " to i32");
-                        line("  " + r32 + " = xor i32 " + a32 + ", -1");
-                        line("  " + r64 + " = sext i32 " + r32 + " to i64");
-                        vname[vid] = r64;
+                        lowering.emit_inot_case(b, vid, in);
                         break;
                     }
                     case Op::FAdd:
                     case Op::FSub:
                     case Op::FMul:
                     case Op::FDiv: {
-                        std::string a = as_f64(in.operands[0]);
-                        std::string b_op = as_f64(in.operands[1]);
-                        std::string r = tmp("f");
-                        const char *fop =
-                            (in.op == Op::FAdd) ? "fadd contract" : (in.op == Op::FSub ? "fsub contract" : (in.op == Op::FMul ? "fmul contract" : "fdiv"));
-                        line("  " + r + " = " + std::string(fop) + " double " + a + ", " + b_op);
-                        if (in.type == Ty::Float) {
-                            vname[vid] = r;
-                        } else {
-                            std::string bx = tmp("fb");
-                            line("  " + bx + " = call i64 @nb_box_float(double " + r + ")");
-                            vname[vid] = bx;
-                        }
+                        lowering.emit_fadd_case(b, vid, in);
                         break;
                     }
                     case Op::ICmpLt:
@@ -2609,17 +2291,7 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::ICmpGe:
                     case Op::ICmpEq:
                     case Op::ICmpNe: {
-                        std::string a = as_i64(in.operands[0]);
-                        std::string b_op = as_i64(in.operands[1]);
-                        const char *pred = (in.op == Op::ICmpLt)   ? "slt"
-                                           : (in.op == Op::ICmpLe) ? "sle"
-                                           : (in.op == Op::ICmpGt) ? "sgt"
-                                           : (in.op == Op::ICmpGe) ? "sge"
-                                           : (in.op == Op::ICmpEq) ? "eq"
-                                                                   : "ne";
-                        std::string r = tmp("ic");
-                        line("  " + r + " = icmp " + std::string(pred) + " i64 " + a + ", " + b_op);
-                        vname[vid] = r;
+                        lowering.emit_icmplt_case(b, vid, in);
                         break;
                     }
                     case Op::FCmpLt:
@@ -2628,39 +2300,15 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::FCmpGe:
                     case Op::FCmpEq:
                     case Op::FCmpNe: {
-                        std::string a = as_f64(in.operands[0]);
-                        std::string b_op = as_f64(in.operands[1]);
-                        const char *pred = (in.op == Op::FCmpLt)   ? "olt"
-                                           : (in.op == Op::FCmpLe) ? "ole"
-                                           : (in.op == Op::FCmpGt) ? "ogt"
-                                           : (in.op == Op::FCmpGe) ? "oge"
-                                           : (in.op == Op::FCmpEq) ? "oeq"
-                                                                   : "une";
-                        std::string r = tmp("fc");
-                        line("  " + r + " = fcmp " + std::string(pred) + " double " + a + ", " + b_op);
-                        vname[vid] = r;
+                        lowering.emit_fcmplt_case(b, vid, in);
                         break;
                     }
                     case Op::Not: {
-                        std::string c = as_i1(in.operands[0]);
-                        std::string r = tmp("not");
-                        line("  " + r + " = xor i1 " + c + ", true");
-                        vname[vid] = r;
+                        lowering.emit_not_case(b, vid, in);
                         break;
                     }
                     case Op::IsNone: {
-                        const Ty ot = f.inst(in.operands[0]).type;
-                        if (ot == Ty::None) {
-                            vname[vid] = "true";
-                        } else if (ot == Ty::Int48 || ot == Ty::Float || ot == Ty::Bool) {
-                            vname[vid] = "false";
-                        } else {
-                            std::string v = as_boxed(in.operands[0]);
-                            std::string t = tmp("nt"), r = tmp("isn");
-                            line("  " + t + " = lshr i64 " + v + ", 48");
-                            line("  " + r + " = icmp eq i64 " + t + ", " + std::to_string(tag._none));
-                            vname[vid] = r;
-                        }
+                        lowering.emit_isnone_case(b, vid, in);
                         break;
                     }
                     case Op::DynAdd:
@@ -2668,168 +2316,7 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::DynMul:
                     case Op::DynMod:
                     case Op::DynDiv: {
-                        auto is_scalar_numeric = [&](ValueId v) {
-                            const Ty t = f.inst(v).type;
-                            return (t == Ty::Int48 || t == Ty::Float || t == Ty::Number) && is_provably_scalar(v, 0);
-                        };
-                        if (in.type == Ty::Float && in.operands.size() == 2 && is_scalar_numeric(in.operands[0]) && is_scalar_numeric(in.operands[1])) {
-                            const std::string a = as_f64(in.operands[0]);
-                            const std::string b_op = as_f64(in.operands[1]);
-                            const std::string r = tmp("f");
-                            if (in.op == Op::DynDiv) {
-                                const std::string nz = tmp("fdnz"), q = tmp("fdq"), nanv = tmp("fdnan");
-                                line("  " + nz + " = fcmp une double " + b_op + ", 0.000000e+00");
-                                line("  " + q + " = fdiv double " + a + ", " + b_op);
-                                line("  " + nanv + " = bitcast i64 9221120237041090560 to double");
-                                line("  " + r + " = select i1 " + nz + ", double " + q + ", double " + nanv);
-                            } else if (in.op == Op::DynMod) {
-                                line("  " + r + " = frem double " + a + ", " + b_op);
-                            } else {
-                                const char *fop = (in.op == Op::DynAdd) ? "fadd contract" : (in.op == Op::DynSub ? "fsub contract" : "fmul contract");
-                                line("  " + r + " = " + std::string(fop) + " double " + a + ", " + b_op);
-                            }
-                            vname[vid] = r;
-                            break;
-                        }
-                        if (in.op == Op::DynDiv) {
-                            vname[vid] = emit_stack_helper("jit_div_op", in.operands, "", true, in.type);
-                            break;
-                        }
-                        // skip DynAdd when its only real use is a fused modulo 2147483647
-                        if (in.op == Op::DynAdd && in.operands.size() == 2) {
-                            int uses = 0;
-                            bool fused_to_m31 = false;
-                            for (const Block &ub : f.blocks) {
-                                for (ValueId uvid : ub.insts) {
-                                    const Inst &ui = f.inst(uvid);
-                                    if (ui.op == Op::Pop) {
-                                        continue;
-                                    }
-                                    for (size_t oi = 0; oi < ui.operands.size(); ++oi) {
-                                        if (ui.operands[oi] == vid) {
-                                            uses++;
-                                            if (oi == 0 && ui.op == Op::DynMod && ui.operands.size() == 2) {
-                                                const Inst &mbi = f.inst(ui.operands[1]);
-                                                int64_t mc = 0;
-                                                if (mbi.op == Op::IConst) {
-                                                    mc = mbi.imm_int;
-                                                } else if (mbi.op == Op::LoadGlobal && global_const_ints.count(mbi.imm_u32)) {
-                                                    mc = global_const_ints.at(mbi.imm_u32);
-                                                }
-                                                if (mc == 2147483647LL) {
-                                                    fused_to_m31 = true;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (ub.terminator != InvalidValue) {
-                                    const Inst &ti = f.inst(ub.terminator);
-                                    for (ValueId opv : ti.operands) {
-                                        if (opv == vid) {
-                                            uses++;
-                                        }
-                                    }
-                                }
-                            }
-                            if (uses == 1 && fused_to_m31) {
-                                break;
-                            }
-                        }
-                        const bool both_scalar = is_provably_scalar(in.operands[0], 0) && is_provably_scalar(in.operands[1], 0);
-                        std::string raw = tmp("dar");
-                        if (in.op == Op::DynMod) {
-                            int64_t mod_c = 0;
-                            const Inst &bi = f.inst(in.operands[1]);
-                            if (bi.op == Op::IConst) {
-                                mod_c = bi.imm_int;
-                            } else if (bi.op == Op::LoadGlobal && global_const_ints.count(bi.imm_u32)) {
-                                mod_c = global_const_ints.at(bi.imm_u32);
-                            }
-                            if (mod_c == 2147483647LL) {
-                                // fused Int48 add, sub or small mul with mod M31 always fits in Int48
-                                const Inst &ai = f.inst(in.operands[0]);
-                                bool fused = false;
-                                if ((ai.op == Op::IAdd || ai.op == Op::ISub || ai.op == Op::IMul) && ai.operands.size() == 2 &&
-                                    f.inst(ai.operands[0]).type == Ty::Int48 && f.inst(ai.operands[1]).type == Ty::Int48) {
-                                    bool safe_i64 = (ai.op != Op::IMul);
-                                    if (ai.op == Op::IMul) {
-                                        const Inst &mc0 = f.inst(ai.operands[0]);
-                                        const Inst &mc1 = f.inst(ai.operands[1]);
-                                        if (mc1.op == Op::IConst && mc1.imm_int >= -65535 && mc1.imm_int <= 65535) {
-                                            safe_i64 = true;
-                                        } else if (mc0.op == Op::IConst && mc0.imm_int >= -65535 && mc0.imm_int <= 65535) {
-                                            safe_i64 = true;
-                                        }
-                                    }
-                                    if (safe_i64) {
-                                        std::string x = as_i64(ai.operands[0]);
-                                        std::string y = as_i64(ai.operands[1]);
-                                        std::string av = tmp("mfa");
-                                        const char *aop = (ai.op == Op::IAdd) ? "add nsw" : (ai.op == Op::ISub) ? "sub nsw" : "mul nsw";
-                                        line("  " + av + " = " + std::string(aop) + " i64 " + x + ", " + y);
-                                        std::string nn = tmp("mfnn"), l_p = "mfp_" + std::to_string(tmp_id_++);
-                                        std::string l_n = "mfn_" + std::to_string(tmp_id_++), l_d = "mfd_" + std::to_string(tmp_id_++);
-                                        std::string lo1 = tmp("mfl1"), hi1 = tmp("mfh1"), t1 = tmp("mft1");
-                                        std::string lo2 = tmp("mfl2"), hi2 = tmp("mfh2"), t2 = tmp("mft2");
-                                        std::string ism = tmp("mfi"), rp = tmp("mfrp"), rn = tmp("mfrn"), res = tmp("mfr");
-                                        line("  " + nn + " = icmp sge i64 " + av + ", 0");
-                                        line("  br i1 " + nn + ", label %" + l_p + ", label %" + l_n + ", !prof !7");
-                                        line(l_p + ":");
-                                        line("  " + lo1 + " = and i64 " + av + ", 2147483647");
-                                        line("  " + hi1 + " = lshr i64 " + av + ", 31");
-                                        line("  " + t1 + " = add nuw nsw i64 " + lo1 + ", " + hi1);
-                                        line("  " + lo2 + " = and i64 " + t1 + ", 2147483647");
-                                        line("  " + hi2 + " = lshr i64 " + t1 + ", 31");
-                                        line("  " + t2 + " = add nuw nsw i64 " + lo2 + ", " + hi2);
-                                        line("  " + ism + " = icmp eq i64 " + t2 + ", 2147483647");
-                                        line("  " + rp + " = select i1 " + ism + ", i64 0, i64 " + t2);
-                                        line("  br label %" + l_d);
-                                        line(l_n + ":");
-                                        line("  " + rn + " = srem i64 " + av + ", 2147483647");
-                                        line("  br label %" + l_d);
-                                        line(l_d + ":");
-                                        line("  " + res + " = phi i64 [ " + rp + ", %" + l_p + " ], [ " + rn + ", %" + l_n + " ]");
-                                        if (in.type == Ty::Int48) {
-                                            vname[vid] = res;
-                                        } else {
-                                            std::string bx = tmp("mfbx");
-                                            line("  " + bx + " = call i64 @nb_box_int(i64 " + res + ")");
-                                            vname[vid] = convert_from_boxed(bx, in.type);
-                                        }
-                                        fused = true;
-                                    }
-                                }
-                                if (fused) {
-                                    break;
-                                }
-                                if (ai.op == Op::DynAdd && ai.operands.size() == 2) {
-                                    std::string da = as_boxed(ai.operands[0]);
-                                    std::string db = as_boxed(ai.operands[1]);
-                                    line("  " + raw + " = call i64 @aot_dyn_add_mod_m31(ptr %vm, i64 " + da + ", i64 " + db + ")");
-                                    if (!both_scalar) {
-                                        emit_check_bail();
-                                    }
-                                    vname[vid] = convert_from_boxed(raw, in.type);
-                                    break;
-                                }
-                                std::string ab = as_boxed(in.operands[0]);
-                                line("  " + raw + " = call i64 @aot_dyn_mod_m31(ptr %vm, i64 " + ab + ")");
-                            } else {
-                                std::string ab = as_boxed(in.operands[0]);
-                                std::string bb = as_boxed(in.operands[1]);
-                                line("  " + raw + " = call i64 @aot_dyn_mod(ptr %vm, i64 " + ab + ", i64 " + bb + ")");
-                            }
-                        } else {
-                            const char *dfn = (in.op == Op::DynAdd) ? "@aot_dyn_add" : (in.op == Op::DynSub) ? "@aot_dyn_sub" : "@aot_dyn_mul";
-                            std::string ab = as_boxed(in.operands[0]);
-                            std::string bb = as_boxed(in.operands[1]);
-                            line("  " + raw + " = call i64 " + std::string(dfn) + "(ptr %vm, i64 " + ab + ", i64 " + bb + ")");
-                        }
-                        if (!both_scalar) {
-                            emit_check_bail();
-                        }
-                        vname[vid] = convert_from_boxed(raw, in.type);
+                        lowering.emit_dynadd_case(b, vid, in);
                         break;
                     }
                     case Op::DynCmpLt:
@@ -2840,148 +2327,7 @@ bool LlvmModuleEmitter::emit_function(
                     case Op::DynCmpNe:
                     case Op::DynStrictCmpEq:
                     case Op::DynStrictCmpNe: {
-                        const bool is_eq_op = (in.op == Op::DynCmpEq || in.op == Op::DynCmpNe || in.op == Op::DynStrictCmpEq || in.op == Op::DynStrictCmpNe);
-                        const bool eq_true = (in.op == Op::DynCmpEq || in.op == Op::DynStrictCmpEq);
-                        // unboxed int array element never equals Int48 for a hole or out of bounds value
-                        if (is_eq_op) {
-                            const ValueId op0 = in.operands[0];
-                            const ValueId op1 = in.operands[1];
-                            const bool l_ua_r_i48 = !ua_raw_i64[op0].empty() && f.inst(op1).type == Ty::Int48;
-                            const bool l_i48_r_ua = !ua_raw_i64[op1].empty() && f.inst(op0).type == Ty::Int48;
-                            if (l_ua_r_i48 || l_i48_r_ua) {
-                                const std::string lhs = l_ua_r_i48 ? ua_raw_i64[op0] : as_i64(op0);
-                                const std::string rhs = l_ua_r_i48 ? as_i64(op1) : ua_raw_i64[op1];
-                                std::string r = tmp("uaeq");
-                                line("  " + r + " = icmp " + std::string(eq_true ? "eq" : "ne") + " i64 " + lhs + ", " + rhs);
-                                vname[vid] = r;
-                                break;
-                            }
-                        }
-                        std::string ab = as_boxed(in.operands[0]);
-                        std::string bb = as_boxed(in.operands[1]);
-                        const char *pred = (in.op == Op::DynCmpLt)                                  ? "slt"
-                                           : (in.op == Op::DynCmpLe)                                ? "sle"
-                                           : (in.op == Op::DynCmpGt)                                ? "sgt"
-                                           : (in.op == Op::DynCmpGe)                                ? "sge"
-                                           : (in.op == Op::DynCmpEq || in.op == Op::DynStrictCmpEq) ? "eq"
-                                                                                                    : "ne";
-                        const char *helper = (in.op == Op::DynCmpLt)         ? "jit_lt"
-                                             : (in.op == Op::DynCmpLe)       ? "jit_le"
-                                             : (in.op == Op::DynCmpGt)       ? "jit_gt"
-                                             : (in.op == Op::DynCmpGe)       ? "jit_ge"
-                                             : (in.op == Op::DynCmpEq)       ? "jit_eq"
-                                             : (in.op == Op::DynCmpNe)       ? "jit_ne"
-                                             : (in.op == Op::DynStrictCmpEq) ? "jit_strict_eq"
-                                                                             : "jit_strict_ne";
-                        const std::string slot = "%tmp_i1";
-                        std::string l_fast = "dcf_" + std::to_string(tmp_id_++);
-                        std::string l_slow = "dcs_" + std::to_string(tmp_id_++);
-                        std::string l_done = "dcd_" + std::to_string(tmp_id_++);
-                        if (is_eq_op) {
-                            // fast equality for equal non-float values
-                            std::string er = tmp("dcer"), nf = tmp("dcnf"), eok = tmp("dceok");
-                            std::string l_eq_hit = "dceh_" + std::to_string(tmp_id_++);
-                            std::string l_chk_int = "dcci_" + std::to_string(tmp_id_++);
-                            line("  " + er + " = icmp eq i64 " + ab + ", " + bb);
-                            line("  " + nf + " = icmp uge i64 " + ab + ", 18445336698825998336");
-                            line("  " + eok + " = and i1 " + er + ", " + nf);
-                            line("  br i1 " + eok + ", label %" + l_eq_hit + ", label %" + l_chk_int);
-                            line(l_eq_hit + ":");
-                            line("  store i1 " + std::string(eq_true ? "true" : "false") + ", ptr " + slot);
-                            line("  br label %" + l_done);
-                            line(l_chk_int + ":");
-                            // fast unequal check for string literals
-                            const Inst &in0 = f.inst(in.operands[0]);
-                            const Inst &in1 = f.inst(in.operands[1]);
-                            const bool a_cstr =
-                                (in0.op == Op::LoadConst && in0.imm_u32 < fm.constants.size() && fm.constants[in0.imm_u32].type == Constant::Type::STRING &&
-                                 fm.constants[in0.imm_u32].string_idx < chunk.strings.size());
-                            const bool b_cstr =
-                                (in1.op == Op::LoadConst && in1.imm_u32 < fm.constants.size() && fm.constants[in1.imm_u32].type == Constant::Type::STRING &&
-                                 fm.constants[in1.imm_u32].string_idx < chunk.strings.size());
-                            if (a_cstr != b_cstr) {
-                                const std::string &other = a_cstr ? bb : ab;
-                                const uint32_t lit_len = static_cast<uint32_t>(chunk.strings[fm.constants[(a_cstr ? in0 : in1).imm_u32].string_idx].size());
-                                std::string oih = tmp("dsoh"), ohp = tmp("dshp"), ottp = tmp("dstp"), ott = tmp("dstt"), ois = tmp("dsis");
-                                std::string oslp = tmp("dslp"), osl = tmp("dsll"), dlen = tmp("dsdl");
-                                std::string l_chk_str = "dcschk_" + std::to_string(tmp_id_++);
-                                std::string l_chk_len = "dcslen_" + std::to_string(tmp_id_++);
-                                std::string l_ne_str = "dcsne_" + std::to_string(tmp_id_++);
-                                line("  " + oih + " = call i1 @nb_is_heap(i64 " + other + ")");
-                                line("  br i1 " + oih + ", label %" + l_chk_str + ", label %" + l_slow + ", !prof !7");
-                                line(l_chk_str + ":");
-                                line("  " + ohp + " = call ptr @nb_heap_ptr(i64 " + other + ")");
-                                line("  " + ottp + " = getelementptr inbounds i8, ptr " + ohp + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
-                                line("  " + ott + " = load i8, ptr " + ottp + ", !tbaa !5");
-                                line("  " + ois + " = icmp eq i8 " + ott + ", " + std::to_string(tag._string));
-                                line("  br i1 " + ois + ", label %" + l_chk_len + ", label %" + l_slow + ", !prof !7");
-                                line(l_chk_len + ":");
-                                line("  " + oslp + " = getelementptr inbounds i8, ptr " + ohp + ", i64 " + std::to_string(StringObjLenOff));
-                                line("  " + osl + " = load i64, ptr " + oslp + ", !tbaa !5");
-                                line("  " + dlen + " = icmp ne i64 " + osl + ", " + std::to_string(lit_len));
-                                line("  br i1 " + dlen + ", label %" + l_ne_str + ", label %" + l_slow + ", !prof !7");
-                                line(l_ne_str + ":");
-                                line("  store i1 " + std::string(eq_true ? "false" : "true") + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_slow + ":");
-                                std::string sv = emit_stack_helper(helper, in.operands, "", true, Ty::Bool, true);
-                                line("  store i1 " + sv + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_done + ":");
-                                std::string r = tmp("dcr");
-                                line("  " + r + " = load i1, ptr " + slot);
-                                vname[vid] = r;
-                                break;
-                            }
-                            // fast check against None for Int48 and Bool values
-                            const bool a_none = (f.inst(in.operands[0]).type == Ty::None);
-                            const bool b_none = (f.inst(in.operands[1]).type == Ty::None);
-                            if (a_none || b_none) {
-                                std::string other = a_none ? bb : ab;
-                                std::string oii = tmp("dcoi");
-                                std::string l_ne_hit = "dcnh_" + std::to_string(tmp_id_++);
-                                line("  " + oii + " = call i1 @nb_is_int(i64 " + other + ")");
-                                line("  br i1 " + oii + ", label %" + l_ne_hit + ", label %" + l_slow);
-                                line(l_ne_hit + ":");
-                                line("  store i1 " + std::string(eq_true ? "false" : "true") + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_slow + ":");
-                                std::string sv = emit_stack_helper(helper, in.operands, "", true, Ty::Bool, true);
-                                line("  store i1 " + sv + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_done + ":");
-                                std::string r = tmp("dcr");
-                                line("  " + r + " = load i1, ptr " + slot);
-                                vname[vid] = r;
-                                break;
-                            }
-                        }
-                        std::string ia = tmp("dc_ia"), ib = tmp("dc_ib"), both = tmp("dc_b");
-                        line("  " + ia + " = call i1 @nb_is_int(i64 " + ab + ")");
-                        line("  " + ib + " = call i1 @nb_is_int(i64 " + bb + ")");
-                        line("  " + both + " = and i1 " + ia + ", " + ib);
-                        line("  br i1 " + both + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
-                        line(l_fast + ":");
-                        if (is_eq_op) {
-                            // unequal Int48 values are guaranteed not equal
-                            line("  store i1 " + std::string(eq_true ? "false" : "true") + ", ptr " + slot);
-                            line("  br label %" + l_done);
-                        } else {
-                            std::string ua = tmp("ua"), ub = tmp("ub"), cr = tmp("cr");
-                            line("  " + ua + " = call i64 @nb_unbox_int(i64 " + ab + ")");
-                            line("  " + ub + " = call i64 @nb_unbox_int(i64 " + bb + ")");
-                            line("  " + cr + " = icmp " + std::string(pred) + " i64 " + ua + ", " + ub);
-                            line("  store i1 " + cr + ", ptr " + slot);
-                            line("  br label %" + l_done);
-                        }
-                        line(l_slow + ":");
-                        std::string sv = emit_stack_helper(helper, in.operands, "", true, Ty::Bool, true);
-                        line("  store i1 " + sv + ", ptr " + slot);
-                        line("  br label %" + l_done);
-                        line(l_done + ":");
-                        std::string r = tmp("dcr");
-                        line("  " + r + " = load i1, ptr " + slot);
-                        vname[vid] = r;
+                        lowering.emit_dyncmplt_case(b, vid, in);
                         break;
                     }
                     case Op::LoadIndex: {
@@ -3004,108 +2350,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_call_spread", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                         break;
                     case Op::MakeArray: {
-                        if (skipped_json_make_arr.count(vid)) {
-                            vname[vid] = "0";
-                            break;
-                        }
-                        if (auto f2a = flat2d_ma_adj.find(vid); f2a != flat2d_ma_adj.end()) {
-                            const auto &fi = flat2d_infos[f2a->second];
-                            std::string id = std::to_string(fi.adj_slot);
-                            std::string cp = tmp("f2cp");
-                            line("  " + cp + " = load ptr, ptr %f2p_" + id);
-                            line("  call void @free(ptr " + cp + ")");
-                            line("  store ptr null, ptr %f2p_" + id);
-                            line("  store i64 0, ptr %f2r_" + id);
-                            line("  store i64 0, ptr %f2c_" + id);
-                            vname[vid] = "0";
-                            break;
-                        }
-                        if (auto f2r = flat2d_ma_row.find(vid); f2r != flat2d_ma_row.end()) {
-                            const auto &fi = flat2d_infos[f2r->second];
-                            line("  store i64 0, ptr %f2rl_" + std::to_string(fi.adj_slot));
-                            vname[vid] = "0";
-                            break;
-                        }
-                        auto mit = make_array_ua_slot.find(vid);
-                        if (mit != make_array_ua_slot.end()) {
-                            if (const_int_arr_global.count(mit->second)) {
-                                vname[vid] = "0";
-                                break;
-                            }
-                            std::string ss_id = std::to_string(mit->second);
-                            std::string curp = tmp("uacp");
-                            line("  " + curp + " = load ptr, ptr %uap_" + ss_id);
-                            line("  call void @aot_ua_free(ptr " + curp + ", ptr %uas_" + ss_id + ")");
-                            line("  store ptr %uas_" + ss_id + ", ptr %uap_" + ss_id);
-                            line("  store i64 64, ptr %uac_" + ss_id);
-                            const bool is_i32_ua = slot_ua_is_i32[mit->second];
-                            const size_t n = in.operands.size();
-                            if (n > 64) {
-                                std::string gr = tmp("uagr"), np = tmp("uanp"), nc = tmp("uanc");
-                                line(
-                                    "  " + gr + " = call { ptr, i64 } " + std::string(is_i32_ua ? "@aot_ua_grow32" : "@aot_ua_grow") + "(ptr %uas_" + ss_id +
-                                    ", ptr %uas_" + ss_id + ", i64 0, i64 64, i64 " + std::to_string(n) + ") #0"
-                                );
-                                line("  " + np + " = extractvalue { ptr, i64 } " + gr + ", 0");
-                                line("  " + nc + " = extractvalue { ptr, i64 } " + gr + ", 1");
-                                line("  store ptr " + np + ", ptr %uap_" + ss_id);
-                                line("  store i64 " + nc + ", ptr %uac_" + ss_id);
-                            }
-                            if (n > 0) {
-                                std::string wp = tmp("uawp");
-                                line("  " + wp + " = load ptr, ptr %uap_" + ss_id);
-                                for (size_t i = 0; i < n; ++i) {
-                                    std::string v = slot_ua_is_boxed[mit->second] ? as_boxed(in.operands[i]) : as_i64(in.operands[i]);
-                                    std::string ep = tmp("uaep");
-                                    if (is_i32_ua) {
-                                        std::string v32 = tmp("uav32");
-                                        line("  " + v32 + " = trunc i64 " + v + " to i32");
-                                        line("  " + ep + " = getelementptr inbounds i32, ptr " + wp + ", i64 " + std::to_string(i));
-                                        line("  store i32 " + v32 + ", ptr " + ep);
-                                    } else {
-                                        line("  " + ep + " = getelementptr inbounds i64, ptr " + wp + ", i64 " + std::to_string(i));
-                                        line("  store i64 " + v + ", ptr " + ep);
-                                    }
-                                }
-                            }
-                            line("  store i64 " + std::to_string(n) + ", ptr %ual_" + ss_id);
-                            vname[vid] = "0";
-                            break;
-                        }
-                        if ((in.imm_u32 == 0 && in.operands.empty() && !fast_no_stack) || (in.imm_u32 == 3 && in.operands.size() == 3 && !fast_no_stack)) {
-                            std::string av = tmp("arrv");
-                            if (in.imm_u32 == 0) {
-                                line("  " + av + " = call i64 @jit_make_array_reserved_raw(i32 4)");
-                            } else {
-                                std::string a0 = as_boxed(in.operands[0]);
-                                std::string a1 = as_boxed(in.operands[1]);
-                                std::string a2 = as_boxed(in.operands[2]);
-                                line("  " + av + " = call i64 @aot_make_array_3_raw(i64 " + a0 + ", i64 " + a1 + ", i64 " + a2 + ")");
-                            }
-                            std::string gtp = tmp("agtp"), gt = tmp("agt"), gtv = tmp("agtv"), gtc = tmp("agtc");
-                            std::string l_gc = "agc_" + std::to_string(tmp_id_++);
-                            std::string l_ok = "agok_" + std::to_string(tmp_id_++);
-                            line("  " + gtp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(VMAotGcTriggerOff));
-                            line("  " + gt + " = load ptr, ptr " + gtp);
-                            line("  " + gtv + " = load i8, ptr " + gt);
-                            line("  " + gtc + " = icmp ne i8 " + gtv + ", 0");
-                            line("  br i1 " + gtc + ", label %" + l_gc + ", label %" + l_ok + ", !prof !8");
-                            line(l_gc + ":");
-                            std::string gbase = tmp("agsp"), gep = tmp("agep"), gne = tmp("agne"), gepp = tmp("agepp");
-                            line("  " + gbase + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
-                            line("  " + gep + " = getelementptr i64, ptr " + gbase + ", i64 0");
-                            line("  store i64 " + av + ", ptr " + gep);
-                            line("  " + gne + " = getelementptr i64, ptr " + gbase + ", i64 1");
-                            line("  " + gepp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
-                            line("  store ptr " + gne + ", ptr " + gepp);
-                            line("  call void @jit_safepoint_keep(ptr %vm) #0");
-                            line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
-                            line("  br label %" + l_ok);
-                            line(l_ok + ":");
-                            vname[vid] = convert_from_boxed(av, in.type);
-                            break;
-                        }
-                        vname[vid] = emit_stack_helper("jit_make_array", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
+                        lowering.emit_makearray_case(b, vid, in);
                         break;
                     }
                     case Op::ArrayPush:
@@ -3115,118 +2360,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_array_spread", in.operands, "", true, in.type);
                         break;
                     case Op::MakeObject: {
-                        if (skipped_json_make_obj.count(vid)) {
-                            vname[vid] = "0";
-                            break;
-                        }
-                        const uint32_t n_pairs = in.imm_u32;
-                        bool can_shape_inline = (n_pairs >= 1 && n_pairs <= 6 && in.operands.size() == n_pairs * 2);
-                        uint32_t sidx[6] = {0, 0, 0, 0, 0, 0};
-                        if (can_shape_inline) {
-                            for (uint32_t p = 0; p < n_pairs; ++p) {
-                                const Inst &kin = f.inst(in.operands[p * 2]);
-                                if (kin.op != Op::LoadConst || kin.imm_u32 >= fm.constants.size() || fm.constants[kin.imm_u32].type != Constant::Type::STRING) {
-                                    can_shape_inline = false;
-                                    break;
-                                }
-                                sidx[p] = fm.constants[kin.imm_u32].string_idx;
-                                for (uint32_t q = 0; q < p; ++q) {
-                                    if (sidx[q] == sidx[p]) {
-                                        can_shape_inline = false;
-                                        break;
-                                    }
-                                }
-                                if (!can_shape_inline) {
-                                    break;
-                                }
-                            }
-                        }
-                        if (can_shape_inline) {
-                            std::string v[6] = {"0", "0", "0", "0", "0", "0"};
-                            for (uint32_t p = 0; p < n_pairs; ++p) {
-                                v[p] = as_boxed(in.operands[p * 2 + 1]);
-                            }
-                            uint64_t site_id = obj_site_id_++;
-                            std::string gname = "@aot_obj_shape_" + std::to_string(site_id);
-                            module_globals_.push_back(gname + " = internal global ptr null, align 8");
-                            uint64_t s01 = static_cast<uint64_t>(sidx[0]) | (static_cast<uint64_t>(sidx[1]) << 32);
-                            uint64_t s23 = static_cast<uint64_t>(sidx[2]) | (static_cast<uint64_t>(sidx[3]) << 32);
-                            uint64_t s45 = static_cast<uint64_t>(sidx[4]) | (static_cast<uint64_t>(sidx[5]) << 32);
-                            std::string sh0 = tmp("osh0"), isnull = tmp("oshn"), sh1 = tmp("osh1"), sh = tmp("osh");
-                            std::string l_init = "oshi_" + std::to_string(tmp_id_++);
-                            std::string l_alloc = "osha_" + std::to_string(tmp_id_++);
-                            line("  " + sh0 + " = load ptr, ptr " + gname);
-                            line("  " + isnull + " = icmp eq ptr " + sh0 + ", null");
-                            line("  br i1 " + isnull + ", label %" + l_init + ", label %" + l_alloc + ", !prof !8");
-                            line(l_init + ":");
-                            if (n_pairs <= 4) {
-                                line(
-                                    "  " + sh1 + " = call ptr @aot_object_shape_for_site(ptr %vm, ptr " + gname + ", i32 " + std::to_string(n_pairs) +
-                                    ", i64 " + std::to_string(s01) + ", i64 " + std::to_string(s23) + ") #0"
-                                );
-                            } else {
-                                line(
-                                    "  " + sh1 + " = call ptr @aot_object_shape_for_site6(ptr %vm, ptr " + gname + ", i32 " + std::to_string(n_pairs) +
-                                    ", i64 " + std::to_string(s01) + ", i64 " + std::to_string(s23) + ", i64 " + std::to_string(s45) + ") #0"
-                                );
-                            }
-                            line("  store ptr " + sh1 + ", ptr " + gname);
-                            line("  br label %" + l_alloc);
-                            line(l_alloc + ":");
-                            line("  " + sh + " = load ptr, ptr " + gname);
-                            std::string objv = tmp("objv");
-                            if (n_pairs <= 4) {
-                                line(
-                                    "  " + objv + " = call i64 @aot_make_object_shaped_direct(ptr " + sh + ", i32 " + std::to_string(n_pairs) + ", i64 " +
-                                    v[0] + ", i64 " + v[1] + ", i64 " + v[2] + ", i64 " + v[3] + ")"
-                                );
-                            } else {
-                                line(
-                                    "  " + objv + " = call i64 @jit_make_object_shaped_raw6(ptr " + sh + ", i32 " + std::to_string(n_pairs) + ", i64 " + v[0] +
-                                    ", i64 " + v[1] + ", i64 " + v[2] + ", i64 " + v[3] + ", i64 " + v[4] + ", i64 " + v[5] + ")"
-                                );
-                            }
-                            // check GC trigger byte after allocation
-                            std::string gtp = tmp("gtp"), gt = tmp("gt"), gtv = tmp("gtv"), gtc = tmp("gtc");
-                            std::string l_gc = "ogc_" + std::to_string(tmp_id_++);
-                            std::string l_ok = "ogok_" + std::to_string(tmp_id_++);
-                            line("  " + gtp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(VMAotGcTriggerOff));
-                            line("  " + gt + " = load ptr, ptr " + gtp);
-                            line("  " + gtv + " = load i8, ptr " + gt);
-                            line("  " + gtc + " = icmp ne i8 " + gtv + ", 0");
-                            line("  br i1 " + gtc + ", label %" + l_gc + ", label %" + l_ok + ", !prof !8");
-                            line(l_gc + ":");
-                            if (lazy_1slot_gc) {
-                                std::string edp = tmp("ogedp"), ed = tmp("oged"), gne = tmp("ogne");
-                                line("  " + edp + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
-                                line("  " + ed + " = load ptr, ptr " + edp);
-                                line("  store i64 " + objv + ", ptr " + ed);
-                                line("  " + gne + " = getelementptr i64, ptr " + ed + ", i64 1");
-                                line("  store ptr " + gne + ", ptr " + edp);
-                                line("  call void @jit_safepoint_keep(ptr %vm) #0");
-                                std::string ed2 = tmp("oged2"), edr = tmp("ogedr");
-                                line("  " + ed2 + " = load ptr, ptr " + edp);
-                                line("  " + edr + " = getelementptr i64, ptr " + ed2 + ", i64 -1");
-                                line("  store ptr " + edr + ", ptr " + edp);
-                            } else {
-                                std::string gbase = tmp("gsp"), gep = tmp("gep"), gne = tmp("gne"), gepp = tmp("gepp");
-                                line("  " + gbase + " = call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
-                                line("  store i64 " + objv + ", ptr " + gbase);
-                                line("  " + gne + " = getelementptr inbounds i64, ptr " + gbase + ", i64 1");
-                                line("  " + gepp + " = getelementptr inbounds i8, ptr %vm, i64 " + std::to_string(VMStackFinishOff));
-                                line("  store ptr " + gne + ", ptr " + gepp);
-                                line("  call void @jit_safepoint_keep(ptr %vm) #0");
-                                line("  call ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 " + std::to_string(num_slots) + ")");
-                            }
-                            line("  br label %" + l_ok);
-                            line(l_ok + ":");
-                            vname[vid] = convert_from_boxed(objv, in.type);
-                            break;
-                        }
-                        std::string site_name = "@aot_obj_site_" + std::to_string(obj_site_id_++);
-                        module_globals_.push_back(site_name + " = internal global i8 0, align 1");
-                        vname[vid] =
-                            emit_stack_helper("aot_make_object_site", in.operands, ", i32 " + std::to_string(in.imm_u32) + ", ptr " + site_name, true, in.type);
+                        lowering.emit_makeobject_case(b, vid, in);
                         break;
                     }
                     case Op::ObjectSpread:
@@ -3251,187 +2385,15 @@ bool LlvmModuleEmitter::emit_function(
                         break;
                     }
                     case Op::StrConcat: {
-                        if (in.imm_u32 == 0 && in.operands.size() == 2 && f.inst(in.operands[1]).type == Ty::Int48) {
-                            std::string sb = as_boxed(in.operands[0]);
-                            std::string iv = as_i64(in.operands[1]);
-                            // per-site cache for short constant string plus small int concatenation
-                            const Inst &lhs_in = f.inst(in.operands[0]);
-                            bool has_site_cache = false;
-                            std::string sc_gname;
-                            if (lhs_in.op == Op::LoadConst && lhs_in.imm_u32 < fm.constants.size() &&
-                                fm.constants[lhs_in.imm_u32].type == Constant::Type::STRING) {
-                                const uint32_t sidx = fm.constants[lhs_in.imm_u32].string_idx;
-                                if (sidx < chunk.strings.size() && chunk.strings[sidx].size() >= 1 && chunk.strings[sidx].size() <= 4) {
-                                    has_site_cache = true;
-                                    sc_gname = "@aot_sc_" + std::to_string(obj_site_id_++);
-                                    module_globals_.push_back(sc_gname + " = internal global [16 x i64] zeroinitializer, align 8");
-                                }
-                            }
-                            if (has_site_cache) {
-                                std::string rng = tmp("scrng"), sc_ep = tmp("scep"), sc_v = tmp("scv"), sc_ok = tmp("scok");
-                                std::string l_chk = "scck_" + std::to_string(tmp_id_++);
-                                std::string l_hit = "scht_" + std::to_string(tmp_id_++);
-                                std::string l_miss = "scms_" + std::to_string(tmp_id_++);
-                                std::string l_mfill = "scmf_" + std::to_string(tmp_id_++);
-                                std::string l_mslow = "scml_" + std::to_string(tmp_id_++);
-                                std::string l_msjoin = "scmj_" + std::to_string(tmp_id_++);
-                                std::string l_done = "scdn_" + std::to_string(tmp_id_++);
-                                line("  " + rng + " = icmp ult i64 " + iv + ", 16");
-                                line("  br i1 " + rng + ", label %" + l_chk + ", label %" + l_miss + ", !prof !7");
-                                line(l_chk + ":");
-                                line("  " + sc_ep + " = getelementptr inbounds [16 x i64], ptr " + sc_gname + ", i64 0, i64 " + iv);
-                                line("  " + sc_v + " = load i64, ptr " + sc_ep + ", !tbaa !4");
-                                line("  " + sc_ok + " = icmp ne i64 " + sc_v + ", 0");
-                                line("  br i1 " + sc_ok + ", label %" + l_hit + ", label %" + l_miss + ", !prof !7");
-                                line(l_hit + ":");
-                                line("  br label %" + l_done);
-                                line(l_miss + ":");
-                                std::string cv = tmp("scsi"), cok = tmp("scsok");
-                                line("  " + cv + " = call i64 @aot_str_concat_str_int_raw(i64 " + sb + ", i64 " + iv + ")");
-                                line("  " + cok + " = icmp ne i64 " + cv + ", -1");
-                                line("  br i1 " + cok + ", label %" + l_mfill + ", label %" + l_mslow + ", !prof !7");
-                                line(l_mfill + ":");
-                                std::string l_st = "scst_" + std::to_string(tmp_id_++), l_nost = "scns_" + std::to_string(tmp_id_++);
-                                line("  br i1 " + rng + ", label %" + l_st + ", label %" + l_nost + ", !prof !7");
-                                line(l_st + ":");
-                                std::string st_ep = tmp("scsep");
-                                line("  " + st_ep + " = getelementptr inbounds [16 x i64], ptr " + sc_gname + ", i64 0, i64 " + iv);
-                                line("  store i64 " + cv + ", ptr " + st_ep + ", !tbaa !4");
-                                line("  br label %" + l_done);
-                                line(l_nost + ":");
-                                line("  br label %" + l_done);
-                                line(l_mslow + ":");
-                                std::string sv = emit_stack_helper("jit_str_concat", in.operands, "", true, Ty::Unknown, true);
-                                line("  br label %" + l_msjoin);
-                                line(l_msjoin + ":");
-                                line("  br label %" + l_done);
-                                line(l_done + ":");
-                                std::string raw = tmp("scsir");
-                                line(
-                                    "  " + raw + " = phi i64 [ " + sc_v + ", %" + l_hit + " ], [ " + cv + ", %" + l_st + " ], [ " + cv + ", %" + l_nost +
-                                    " ], [ " + sv + ", %" + l_msjoin + " ]"
-                                );
-                                vname[vid] = convert_from_boxed(raw, in.type);
-                                break;
-                            }
-                            std::string cv = tmp("scsi"), cok = tmp("scsok");
-                            std::string l_fast = "scsif_" + std::to_string(tmp_id_++);
-                            std::string l_slow = "scsis_" + std::to_string(tmp_id_++);
-                            std::string l_sjoin = "scsij_" + std::to_string(tmp_id_++);
-                            std::string l_done = "scsid_" + std::to_string(tmp_id_++);
-                            line("  " + cv + " = call i64 @aot_str_concat_str_int_raw(i64 " + sb + ", i64 " + iv + ")");
-                            line("  " + cok + " = icmp ne i64 " + cv + ", -1");
-                            line("  br i1 " + cok + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
-                            line(l_fast + ":");
-                            line("  br label %" + l_done);
-                            line(l_slow + ":");
-                            std::string sv = emit_stack_helper("jit_str_concat", in.operands, "", true, Ty::Unknown, true);
-                            line("  br label %" + l_sjoin);
-                            line(l_sjoin + ":");
-                            line("  br label %" + l_done);
-                            line(l_done + ":");
-                            std::string raw = tmp("scsir");
-                            line("  " + raw + " = phi i64 [ " + cv + ", %" + l_fast + " ], [ " + sv + ", %" + l_sjoin + " ]");
-                            vname[vid] = convert_from_boxed(raw, in.type);
-                            break;
-                        }
-                        // choose the concat mode for in-place or chain heads
-                        const char *fn = (in.imm_u32 == 1) ? "jit_str_concat_inplace" : (in.imm_u32 == 2) ? "jit_str_concat_chain_head" : "jit_str_concat";
-                        vname[vid] = emit_stack_helper(fn, in.operands, "", true, in.type);
+                        lowering.emit_strconcat_case(b, vid, in);
                         break;
                     }
                     case Op::StrConcatN: {
-                        auto sit = strconcat_stack_slot.find(vid);
-                        if (sit != strconcat_stack_slot.end()) {
-                            std::string ss_id = std::to_string(sit->second);
-                            for (size_t i = 0; i < in.operands.size(); ++i) {
-                                std::string bv = as_boxed(in.operands[i]);
-                                std::string ap = tmp("ssap");
-                                line("  " + ap + " = getelementptr inbounds i64, ptr %ssa_" + ss_id + ", i64 " + std::to_string(i));
-                                line("  store i64 " + bv + ", ptr " + ap);
-                            }
-                            std::string rlen = tmp("ssrl"), ok = tmp("ssrok");
-                            std::string l_slow = "scns_" + std::to_string(tmp_id_++);
-                            std::string l_done = "scnd_" + std::to_string(tmp_id_++);
-                            line(
-                                "  " + rlen + " = call i64 @aot_str_concat_to_buf(ptr %ssa_" + ss_id + ", i32 " + std::to_string(in.imm_u32) + ", ptr %ssb_" +
-                                ss_id + ", i64 512)"
-                            );
-                            line("  store i64 " + rlen + ", ptr %ssl_" + ss_id);
-                            line("  " + ok + " = icmp sge i64 " + rlen + ", 0");
-                            line("  store i64 " + std::to_string(nb.none_tag) + ", ptr %tmp_i64");
-                            line("  br i1 " + ok + ", label %" + l_done + ", label %" + l_slow + ", !prof !7");
-                            line(l_slow + ":");
-                            std::string sv = emit_stack_helper("jit_str_concat_n", in.operands, ", i32 " + std::to_string(in.imm_u32), true, Ty::Unknown, true);
-                            line("  store i64 " + sv + ", ptr %tmp_i64");
-                            line("  br label %" + l_done);
-                            line(l_done + ":");
-                            std::string raw = tmp("scnr");
-                            line("  " + raw + " = load i64, ptr %tmp_i64");
-                            vname[vid] = raw;
-                            break;
-                        }
-                        vname[vid] = emit_stack_helper("jit_str_concat_n", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
+                        lowering.emit_strconcatn_case(b, vid, in);
                         break;
                     }
                     case Op::SubstrToNumber: {
-                        if (in.operands.size() == 2 && f.inst(in.operands[1]).type == Ty::Int48) {
-                            int sl_s = sslice_slot_of(in.operands[0]);
-                            if (sl_s >= 0) {
-                                std::string sl_id = std::to_string(sl_s);
-                                std::string pos = as_i64(in.operands[1]);
-                                const std::string slot = "%tmp_i64";
-                                std::string ln = tmp("stsln"), okb = tmp("stsok");
-                                std::string l_buf = "stsb_" + std::to_string(tmp_id_++);
-                                std::string l_fast = "stsf_" + std::to_string(tmp_id_++);
-                                std::string l_slow = "stss_" + std::to_string(tmp_id_++);
-                                std::string l_done = "stsd_" + std::to_string(tmp_id_++);
-                                line("  " + ln + " = load i64, ptr %sll_" + sl_id);
-                                line("  " + okb + " = icmp sge i64 " + ln + ", 0");
-                                line("  br i1 " + okb + ", label %" + l_buf + ", label %" + l_slow + ", !prof !7");
-                                line(l_buf + ":");
-                                std::string sp = tmp("stsp"), rv = tmp("stsrv"), ok = tmp("stsrok");
-                                line("  " + sp + " = load ptr, ptr %slp_" + sl_id);
-                                line("  " + rv + " = call i64 @aot_slice_substr_to_number_raw(ptr " + sp + ", i64 " + ln + ", i64 " + pos + ")");
-                                line("  " + ok + " = icmp ne i64 " + rv + ", -1");
-                                line("  br i1 " + ok + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
-                                line(l_fast + ":");
-                                line("  store i64 " + rv + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_slow + ":");
-                                std::string sv = emit_stack_helper("jit_substr_to_number", in.operands, "", true, Ty::Unknown, true);
-                                line("  store i64 " + sv + ", ptr " + slot);
-                                line("  br label %" + l_done);
-                                line(l_done + ":");
-                                std::string raw = tmp("stsrw");
-                                line("  " + raw + " = load i64, ptr " + slot);
-                                vname[vid] = convert_from_boxed(raw, in.type);
-                                break;
-                            }
-                            std::string sb = as_boxed(in.operands[0]);
-                            std::string pos = as_i64(in.operands[1]);
-                            const std::string slot = "%tmp_i64";
-                            std::string rv = tmp("stnr"), ok = tmp("stnok");
-                            std::string l_fast = "stnf_" + std::to_string(tmp_id_++);
-                            std::string l_slow = "stns_" + std::to_string(tmp_id_++);
-                            std::string l_done = "stnd_" + std::to_string(tmp_id_++);
-                            line("  " + rv + " = call i64 @aot_substr_to_number_raw(i64 " + sb + ", i64 " + pos + ")");
-                            line("  " + ok + " = icmp ne i64 " + rv + ", -1");
-                            line("  br i1 " + ok + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
-                            line(l_fast + ":");
-                            line("  store i64 " + rv + ", ptr " + slot);
-                            line("  br label %" + l_done);
-                            line(l_slow + ":");
-                            std::string sv = emit_stack_helper("jit_substr_to_number", in.operands, "", true, Ty::Unknown, true);
-                            line("  store i64 " + sv + ", ptr " + slot);
-                            line("  br label %" + l_done);
-                            line(l_done + ":");
-                            std::string raw = tmp("stnrw");
-                            line("  " + raw + " = load i64, ptr " + slot);
-                            vname[vid] = convert_from_boxed(raw, in.type);
-                            break;
-                        }
-                        vname[vid] = emit_stack_helper("jit_substr_to_number", in.operands, "", true, in.type);
+                        lowering.emit_substrtonumber_case(b, vid, in);
                         break;
                     }
                     case Op::StrAppendSlot: {
@@ -3452,50 +2414,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_format_value", in.operands, ", i32 " + std::to_string(in.imm_u32), true, in.type);
                         break;
                     case Op::IterArray: {
-                        // skip allocation when IterArray receives an ArrayObj
-                        std::string xb = as_boxed(in.operands[0]);
-                        const std::string slot = "%tmp_i64";
-                        std::string ih = tmp("iah");
-                        std::string l_hp = "iahp_" + std::to_string(tmp_id_++);
-                        std::string l_fast = "iaf_" + std::to_string(tmp_id_++);
-                        std::string l_slow = "ias_" + std::to_string(tmp_id_++);
-                        std::string l_done = "iad_" + std::to_string(tmp_id_++);
-                        line("  " + ih + " = call i1 @nb_is_heap(i64 " + xb + ")");
-                        line("  br i1 " + ih + ", label %" + l_hp + ", label %" + l_slow + ", !prof !7");
-                        line(l_hp + ":");
-                        std::string hp = tmp("iahp"), ttp = tmp("iattp"), tt = tmp("iatt"), isa = tmp("iaisa");
-                        line("  " + hp + " = call ptr @nb_heap_ptr(i64 " + xb + ")");
-                        line("  " + ttp + " = getelementptr inbounds i8, ptr " + hp + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
-                        line("  " + tt + " = load i8, ptr " + ttp + ", !tbaa !5");
-                        line("  " + isa + " = icmp eq i8 " + tt + ", " + std::to_string(tag._array));
-                        line("  br i1 " + isa + ", label %" + l_fast + ", label %" + l_slow + ", !prof !7");
-                        line(l_fast + ":");
-                        line("  store i64 " + xb + ", ptr " + slot);
-                        line("  br label %" + l_done);
-                        line(l_slow + ":");
-                        std::string sv = emit_stack_helper("jit_iter_array", in.operands, "", true, Ty::Unknown, true);
-                        line("  store i64 " + sv + ", ptr " + slot);
-                        line("  br label %" + l_done);
-                        line(l_done + ":");
-                        std::string raw = tmp("iar");
-                        line("  " + raw + " = load i64, ptr " + slot);
-                        if (auto ias = iter_arr_def_slot.find(vid); ias != iter_arr_def_slot.end()) {
-                            const std::string sid = std::to_string(ias->second);
-                            std::string ahp = tmp("iahdr"), bp = tmp("iabp"), ep = tmp("iaep");
-                            std::string bg = tmp("iabg"), ed = tmp("iaed"), bi = tmp("iabi"), ei = tmp("iaei"), df = tmp("iadf"), ln = tmp("ialn");
-                            line("  " + ahp + " = call ptr @nb_heap_ptr(i64 " + raw + ")");
-                            line("  " + bp + " = getelementptr inbounds i8, ptr " + ahp + ", i64 " + std::to_string(ArrayVecStartOff));
-                            line("  " + ep + " = getelementptr inbounds i8, ptr " + ahp + ", i64 " + std::to_string(ArrayVecFinishOff));
-                            line("  " + bg + " = load ptr, ptr " + bp + ", !tbaa !5");
-                            line("  " + ed + " = load ptr, ptr " + ep + ", !tbaa !5");
-                            line("  " + bi + " = ptrtoint ptr " + bg + " to i64");
-                            line("  " + ei + " = ptrtoint ptr " + ed + " to i64");
-                            line("  " + df + " = sub i64 " + ei + ", " + bi);
-                            line("  " + ln + " = lshr i64 " + df + ", 3");
-                            line("  store ptr " + bg + ", ptr %ia_beg_" + sid);
-                            line("  store i64 " + ln + ", ptr %ia_len_" + sid);
-                        }
-                        vname[vid] = convert_from_boxed(raw, in.type);
+                        lowering.emit_iterarray_case(b, vid, in);
                         break;
                     }
                     case Op::LoadProperty: {
@@ -3551,134 +2470,7 @@ bool LlvmModuleEmitter::emit_function(
                         vname[vid] = emit_stack_helper("jit_make_kv_pairs", in.operands, "", true, in.type);
                         break;
                     case Op::CheckType: {
-                        if (skipped_json_transparent.count(vid)) {
-                            const ValueId src = in.operands[0];
-                            if (in.type == f.inst(src).type) {
-                                vname[vid] = get_val(src);
-                            } else if (in.type == Ty::Int48) {
-                                vname[vid] = as_i64(src);
-                            } else if (in.type == Ty::Float) {
-                                vname[vid] = as_f64(src);
-                            } else if (in.type == Ty::Bool) {
-                                vname[vid] = as_i1(src);
-                            } else {
-                                vname[vid] = as_boxed(src);
-                            }
-                            break;
-                        }
-                        const std::string tn = (in.imm_u32 < chunk.strings.size()) ? chunk.strings[in.imm_u32] : "";
-                        if (!in.operands.empty()) {
-                            const Inst &src = f.inst(in.operands[0]);
-                            if (src.op == Op::LoadSlot && src.imm_u32 < orig_slots && slot_unboxed_arr[src.imm_u32] &&
-                                ua_check_type_satisfied(in.imm_u32, !slot_ua_is_boxed[src.imm_u32])) {
-                                vname[vid] = "0";
-                                break;
-                            }
-                        }
-                        if (tn == "any" || tn == "unknown") {
-                            // top types are always satisfied
-                            if (in.type == f.inst(in.operands[0]).type) {
-                                vname[vid] = vname[in.operands[0]];
-                            } else {
-                                vname[vid] = convert_from_boxed(as_boxed(in.operands[0]), in.type);
-                            }
-                            break;
-                        }
-                        Ty expected_ty = Ty::Unknown;
-                        if (tn == "int") {
-                            expected_ty = Ty::Int48;
-                        } else if (tn == "float") {
-                            expected_ty = Ty::Float;
-                        } else if (tn == "number") {
-                            expected_ty = Ty::Number;
-                        } else if (tn == "bool") {
-                            expected_ty = Ty::Bool;
-                        } else if (tn == "null") {
-                            expected_ty = Ty::None;
-                        }
-
-                        const Ty src_ty = f.inst(in.operands[0]).type;
-                        const bool satisfied =
-                            (expected_ty != Ty::Unknown && src_ty == expected_ty) ||
-                            ((expected_ty == Ty::Float || expected_ty == Ty::Number) && (src_ty == Ty::Int48 || src_ty == Ty::Float || src_ty == Ty::Number));
-                        if (satisfied) {
-                            // type check is known at compile time
-                            if (in.type == src_ty) {
-                                vname[vid] = vname[in.operands[0]];
-                            } else {
-                                vname[vid] = convert_from_boxed(as_boxed(in.operands[0]), in.type);
-                            }
-                            break;
-                        }
-                        auto emit_check_fail_slow = [&](const std::string &bx, const std::string &l_ok, const std::string &l_fail) {
-                            line(l_fail + ":");
-                            const uint64_t ctx_pc = (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
-                            emit_stack_helper(
-                                "jit_check_type_aot",
-                                in.operands,
-                                ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc),
-                                true,
-                                Ty::Unknown,
-                                true
-                            );
-                            line("  br label %" + l_ok);
-                            line(l_ok + ":");
-                            vname[vid] = convert_from_boxed(bx, in.type);
-                        };
-                        if (tn == "string" || tn == "array" || tn == "Array" || tn == "any[]") {
-                            const auto expected_tag = (tn == "string") ? tag._string : tag._array;
-                            std::string bx = as_boxed(in.operands[0]);
-                            std::string ih = tmp("cts_h"), hp = tmp("cts_p"), ttp = tmp("cts_tp"), tt = tmp("cts_t"), iss = tmp("cts_ok");
-                            std::string l_hp = "ctsh_" + std::to_string(tmp_id_++);
-                            std::string l_ok = "ctok_" + std::to_string(tmp_id_++);
-                            std::string l_fail = "ctfl_" + std::to_string(tmp_id_++);
-                            line("  " + ih + " = call i1 @nb_is_heap(i64 " + bx + ")");
-                            line("  br i1 " + ih + ", label %" + l_hp + ", label %" + l_fail + ", !prof !7");
-                            line(l_hp + ":");
-                            line("  " + hp + " = call ptr @nb_heap_ptr(i64 " + bx + ")");
-                            line("  " + ttp + " = getelementptr inbounds i8, ptr " + hp + ", i64 " + std::to_string(kHeapHeaderTypeTagOff));
-                            line("  " + tt + " = load i8, ptr " + ttp + ", !tbaa !5");
-                            line("  " + iss + " = icmp eq i8 " + tt + ", " + std::to_string(expected_tag));
-                            line("  br i1 " + iss + ", label %" + l_ok + ", label %" + l_fail + ", !prof !7");
-                            emit_check_fail_slow(bx, l_ok, l_fail);
-                            break;
-                        }
-                        if (expected_ty != Ty::Unknown) {
-                            // inline tag check with cold helper fallback
-                            std::string bx = as_boxed(in.operands[0]);
-                            std::string ok_c;
-                            if (expected_ty == Ty::Int48) {
-                                ok_c = tmp("cti");
-                                line("  " + ok_c + " = call i1 @nb_is_int(i64 " + bx + ")");
-                            } else if (expected_ty == Ty::Bool) {
-                                std::string sh = tmp("ctsh");
-                                ok_c = tmp("ctb");
-                                line("  " + sh + " = lshr i64 " + bx + ", 48");
-                                line("  " + ok_c + " = icmp eq i64 " + sh + ", " + std::to_string(tag._bool));
-                            } else if (expected_ty == Ty::None) {
-                                std::string sh = tmp("ctsh");
-                                ok_c = tmp("ctn");
-                                line("  " + sh + " = lshr i64 " + bx + ", 48");
-                                line("  " + ok_c + " = icmp eq i64 " + sh + ", " + std::to_string(tag._none));
-                            } else if (expected_ty == Ty::Number || expected_ty == Ty::Float) {
-                                std::string sh = tmp("ctsh"), isf = tmp("ctfl"), isi = tmp("ctin");
-                                ok_c = tmp("ctnm");
-                                line("  " + sh + " = lshr i64 " + bx + ", 48");
-                                line("  " + isf + " = icmp ult i64 " + sh + ", " + std::to_string(tag._heap));
-                                line("  " + isi + " = call i1 @nb_is_int(i64 " + bx + ")");
-                                line("  " + ok_c + " = or i1 " + isf + ", " + isi);
-                            }
-                            std::string l_ok = "ctok_" + std::to_string(tmp_id_++);
-                            std::string l_fail = "ctfl_" + std::to_string(tmp_id_++);
-                            line("  br i1 " + ok_c + ", label %" + l_ok + ", label %" + l_fail + ", !prof !7");
-                            emit_check_fail_slow(bx, l_ok, l_fail);
-                            break;
-                        }
-                        const uint64_t ctx_pc = (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
-                        const char *chk_helper = aot_type_check_is_simple(tn) ? "jit_check_type_aot" : "jit_check_type";
-                        vname[vid] = emit_stack_helper(
-                            chk_helper, in.operands, ", i32 " + std::to_string(in.imm_u32) + ", i64 " + std::to_string(ctx_pc), true, in.type
-                        );
+                        lowering.emit_checktype_case(b, vid, in);
                         break;
                     }
                     case Op::CloseUpvalues:
