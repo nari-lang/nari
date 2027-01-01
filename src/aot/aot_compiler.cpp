@@ -2281,6 +2281,9 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     if (prepared.size() >= 16 && hw_threads > 1 && std::getenv("NARI_AOT_NO_SHARD") == nullptr) {
         num_code_shards = std::min<size_t>(std::min<size_t>(hw_threads, 16), std::max<size_t>(4, prepared.size() / 4));
     }
+    if (feature_usage.features.debug_codegen) {
+        num_code_shards = 1;
+    }
     const bool is_sharded = num_code_shards > 1;
     const size_t total_shards = is_sharded ? (num_code_shards + 1) : 1; // last shard holds shared entry code
 

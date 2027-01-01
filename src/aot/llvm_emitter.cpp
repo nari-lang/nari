@@ -6126,6 +6126,9 @@ bool LlvmModuleEmitter::emit_function(
                                 line("  " + tbl + " = load ptr, ptr " + tbl_ptr);
                                 line("  " + ep + " = getelementptr i64, ptr " + tbl + ", i64 " + std::to_string(c.string_idx));
                                 line("  " + val + " = load i64, ptr " + ep);
+                                if (debug_codegen_) {
+                                    line("  store volatile ptr @.dstr_" + std::to_string(c.string_idx) + ", ptr @nari_aot_debug_literal_sink");
+                                }
                                 vname[vid] = val;
                                 break;
                             }
@@ -11215,6 +11218,21 @@ void LlvmModuleEmitter::emit_module_entry(
     std::vector<uint8_t> src_bytes(source_path.begin(), source_path.end());
     src_bytes.push_back(0);
     emit_private_bytes_global("@nari_aot_source_path", src_bytes.data(), src_bytes.size(), 8);
+
+    if (features.debug_codegen) {
+        std::vector<uint32_t> debug_string_idxs(runtime_string_consts_.begin(), runtime_string_consts_.end());
+        std::sort(debug_string_idxs.begin(), debug_string_idxs.end());
+        for (uint32_t idx : debug_string_idxs) {
+            if (idx >= chunk.strings.size()) {
+                continue;
+            }
+            const std::string &text = chunk.strings[idx];
+            std::vector<uint8_t> bytes(text.begin(), text.end());
+            bytes.push_back(0);
+            emit_private_bytes_global("@.dstr_" + std::to_string(idx), bytes.data(), bytes.size(), 1);
+        }
+        module_globals_.push_back("@nari_aot_debug_literal_sink = private global ptr null, align 8");
+    }
 
     // NariAotFunction layout
     line("%struct.NariAotFunction = type { i32, i32, ptr, ptr }");
