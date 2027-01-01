@@ -8,4 +8,8 @@
 #define _LIBCPP_STRING_COMMON_EXTERN_TEMPLATE_LIST(Func, CharT)
 #define _LIBCPP_STRING_V1_EXTERN_TEMPLATE_LIST(Func, CharT)
 #define _LIBCPP_STRING_UNSTABLE_EXTERN_TEMPLATE_LIST(Func, CharT)
+
+// No-exception abort paths only need to terminate. Avoid pulling libc++'s
+// descriptive format strings and variadic abort helper into AOT binaries.
+#define _LIBCPP_VERBOSE_ABORT(...) __builtin_trap()
 #endif

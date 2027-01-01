@@ -2,6 +2,7 @@
 
 #ifndef DISABLE_FFI
 
+#include "aot_vector.h"
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -515,7 +516,7 @@ class FFICallbackManager {
     void free_callback(void *code_ptr);
 
     // every live callback holds a Nari function Value that native code may invoke at any time, so it must stay alive.
-    void collect_roots(std::vector<const Value *> &roots) const {
+    void collect_roots(NariVec<const Value *> &roots) const {
         for (const auto &[code, cb] : callbacks) {
             if (cb) {
                 roots.push_back(&cb->nari_function);

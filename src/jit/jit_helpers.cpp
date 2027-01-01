@@ -1817,7 +1817,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
         // Fallback: own field shadowing or slow class method resolution.
         method = inst->get_field(method_name);
         if (!method) {
-            std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+            NariVec<Value> args(vm->stack.begin() + args_base, vm->stack.end());
             vm->stack.resize(obj_idx);
             vm->push(vm->call_class_method(inst, method_name, std::move(args)));
             jit_finish_call(vm);
@@ -1836,7 +1836,7 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
                 }
             }
             if (found) {
-                std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+                NariVec<Value> args(vm->stack.begin() + args_base, vm->stack.end());
                 vm->stack.resize(obj_idx);
                 Value result = Value::none();
                 auto mit = vm->chunk->method_func_idx.find(found);
@@ -2626,7 +2626,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     bool tracking = capture_count >= 1 && hit && hit->size() == static_cast<size_t>(capture_count);
     bool cacheable = true;
     auto detach_cache = [&](uint16_t upto) {
-        captures = std::make_shared<std::vector<CellRef>>(capture_count);
+        captures = make_captures(capture_count);
         for (uint16_t k = 0; k < upto; k++) {
             (*captures)[k] = (*hit)[k];
         }
@@ -2660,7 +2660,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
             detach_cache(i);
         }
         if (!captures) {
-            captures = std::make_shared<std::vector<CellRef>>(capture_count);
+            captures = make_captures(capture_count);
         }
         (*captures)[i] = std::move(cell);
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aot_vector.h"
 #include <cstdint>
 #include <cstdlib>
 #include <unordered_map>
@@ -50,8 +51,8 @@ class GarbageCollector {
 
     // collection
     size_t sweep();
-    size_t collect(const std::vector<const Value *> &roots);
-    size_t force_collect(const std::vector<const Value *> &roots);
+    size_t collect(const NariVec<const Value *> &roots);
+    size_t force_collect(const NariVec<const Value *> &roots);
 
     // statistics
     size_t get_tracked_count() const {
@@ -141,9 +142,9 @@ class GarbageCollector {
     uint8_t *tracked_fls = nullptr;
     size_t tracked_count = 0;
     size_t tracked_cap = 0;
-    std::vector<StringObj *> recycled_strings;
-    std::vector<StringObj *> recycled_strings_heap;
-    std::vector<ArrayObj *> recycled_arrays;
+    NariVec<StringObj *> recycled_strings;
+    NariVec<StringObj *> recycled_strings_heap;
+    NariVec<ArrayObj *> recycled_arrays;
 
     size_t allocation_count = 0;
     size_t collection_threshold = 32768;
@@ -162,5 +163,5 @@ class GarbageCollector {
     size_t estimated_memory_usage = 0;
 
     // mark-phase worklist
-    std::vector<uint64_t> mark_stack;
+    NariVec<uint64_t> mark_stack;
 };

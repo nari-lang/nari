@@ -142,7 +142,7 @@ Value ScriptRuntime::builtin_register_variant_methods(Value *argvals, size_t arg
     if (!table) {
         return runtime_fatal(err, call);
     }
-    std::vector<std::pair<std::string, Value>> methods;
+    NariVec<std::pair<std::string, Value>> methods;
     for (const auto &key : table->get_keys()) {
         if (const Value *v = table->get_field(key)) {
             methods.push_back({key, *v});

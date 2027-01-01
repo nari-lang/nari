@@ -343,7 +343,7 @@ size_t GarbageCollector::sweep() {
 }
 
 // full collection
-size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
+size_t GarbageCollector::collect(const NariVec<const Value *> &roots) {
     if (!this->enabled) {
         return 0;
     }
@@ -358,7 +358,8 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
     }
     // don't retain a pathologically grown worklist across collections (512KB cap)
     if (this->mark_stack.capacity() > 65536) {
-        this->mark_stack.shrink_to_fit();
+        NariVec<uint64_t> empty;
+        this->mark_stack.swap(empty);
     }
     size_t collected = sweep();
     this->total_collected += collected;
@@ -370,7 +371,7 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
     return collected;
 }
 
-size_t GarbageCollector::force_collect(const std::vector<const Value *> &roots) {
+size_t GarbageCollector::force_collect(const NariVec<const Value *> &roots) {
     bool old = trigger_collection;
     trigger_collection = true;
     size_t r = collect(roots);

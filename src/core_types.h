@@ -22,9 +22,13 @@
 #include <utility>
 #include <vector>
 
+#include "aot_vector.h"
 #include "ast.h"
 #include "compiler_support.h"
 #include "gc.h"
+
+template <class T>
+class OwnedArray;
 
 #ifdef NARI_AOT_NO_INTERPRETER
 #define VM AotContext
@@ -34,8 +38,8 @@ template <typename K, typename V>
 class AotFlatMap {
   public:
     using value_type = std::pair<K, V>;
-    using iterator = typename std::vector<value_type>::iterator;
-    using const_iterator = typename std::vector<value_type>::const_iterator;
+    using iterator = typename NariVec<value_type>::iterator;
+    using const_iterator = typename NariVec<value_type>::const_iterator;
 
     iterator begin() {
         return items_.begin();
@@ -112,11 +116,11 @@ class AotFlatMap {
     }
 
   private:
-    std::vector<value_type> items_;
+    NariVec<value_type> items_;
     // Preserve VM/AotContext field offsets stored in the generated-code ABI.
     static constexpr size_t kShadowSize = sizeof(std::unordered_map<K, V>);
-    static constexpr size_t kVectorSize = sizeof(std::vector<value_type>);
-    char abi_padding_[kShadowSize > kVectorSize ? kShadowSize - kVectorSize : 1] = {};
+    static constexpr size_t kVectorSize = sizeof(NariVec<value_type>);
+    char abi_padding_[kShadowSize > kVectorSize ? kShadowSize - kVectorSize : 0] = {};
 };
 #endif
 
@@ -125,8 +129,6 @@ namespace chrono = std::chrono;
 using StringMap = std::map<std::string, std::string>;
 
 struct Value;
-template <class T>
-class OwnedArray;
 using Array = OwnedArray<Value>;
 using ByteArray = OwnedArray<uint8_t>;
 
@@ -314,7 +316,101 @@ class Rc {
     }
 };
 using CellRef = Rc<Value>;
-using CapturesList = std::shared_ptr<std::vector<CellRef>>;
+
+#ifdef NARI_AOT_NO_INTERPRETER
+struct AotCaptureBlock {
+    uint32_t refs = 1;
+    uint32_t reserved = 0;
+    NariVec<CellRef> cells;
+};
+
+class AotCaptures {
+    AotCaptureBlock *block_ = nullptr;
+    [[maybe_unused]] void *reserved_ = nullptr;
+
+  public:
+    using vector_type = NariVec<CellRef>;
+
+    AotCaptures() noexcept = default;
+    AotCaptures(const AotCaptures &other) noexcept : block_(other.block_) {
+        if (block_) {
+            ++block_->refs;
+        }
+    }
+    AotCaptures(AotCaptures &&other) noexcept : block_(other.block_) {
+        other.block_ = nullptr;
+    }
+    AotCaptures &operator=(const AotCaptures &other) noexcept {
+        if (this != &other) {
+            if (other.block_) {
+                ++other.block_->refs;
+            }
+            release();
+            block_ = other.block_;
+        }
+        return *this;
+    }
+    AotCaptures &operator=(AotCaptures &&other) noexcept {
+        if (this != &other) {
+            release();
+            block_ = other.block_;
+            other.block_ = nullptr;
+        }
+        return *this;
+    }
+    ~AotCaptures() {
+        release();
+    }
+
+    static AotCaptures make(size_t n = 0) {
+        AotCaptures result;
+        result.block_ = new AotCaptureBlock();
+        if (n > 0) {
+            result.block_->cells.resize(n);
+        }
+        return result;
+    }
+
+    void reset() noexcept {
+        release();
+    }
+    vector_type &operator*() const noexcept {
+        return block_->cells;
+    }
+    vector_type *operator->() const noexcept {
+        return &block_->cells;
+    }
+    vector_type *get() const noexcept {
+        return block_ ? &block_->cells : nullptr;
+    }
+    explicit operator bool() const noexcept {
+        return block_ != nullptr;
+    }
+
+  private:
+    void release() noexcept {
+        if (block_ && --block_->refs == 0) {
+            delete block_;
+        }
+        block_ = nullptr;
+    }
+};
+
+using CaptureVec = NariVec<CellRef>;
+using CapturesList = AotCaptures;
+#else
+using CaptureVec = std::vector<CellRef>;
+using CapturesList = std::shared_ptr<CaptureVec>;
+#endif
+
+inline CapturesList make_captures(size_t n = 0) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    return CapturesList::make(n);
+#else
+    return std::make_shared<CaptureVec>(n);
+#endif
+}
+
 using FuncList = std::vector<nari::FunctionPtr>;
 
 enum class ValueTag : uint8_t {
@@ -544,7 +640,9 @@ struct Value {
     double as_number() const;
     bool as_bool() const;
     std::string to_string(bool in_container_context = false) const;
-    std::string to_string_impl(bool in_container_context, std::vector<const void *> &seen) const;
+#ifndef NARI_AOT_NO_INTERPRETER
+    std::string to_string_impl(bool in_container_context, NariVec<const void *> &seen) const;
+#endif
     static bool values_equal(const Value &a, const Value &b);
     // Deep payload comparison for variant equality (struct/tuple payloads).
     static bool variant_payload_equal(const Value &a, const Value &b);
@@ -559,6 +657,40 @@ struct Value {
 static_assert(sizeof(Value) == sizeof(uint64_t), "Value must stay NaN-boxed to 8 bytes!");
 // Keep Value trivially copyable for generated stack and frame operations.
 static_assert(std::is_trivially_copyable<Value>::value, "Value must stay trivially copyable for memcpy relocation");
+
+#ifdef NARI_AOT_NO_INTERPRETER
+class NariStringBuilder {
+    char small_[128];
+    char *data_ = small_;
+    size_t size_ = 0;
+    size_t cap_ = sizeof(small_);
+
+  public:
+    NariStringBuilder() = default;
+    ~NariStringBuilder();
+    __attribute__((noinline)) void append(const char *p, size_t n);
+    __attribute__((noinline)) void append(const std::string &s);
+    __attribute__((noinline)) void push(char c);
+    bool empty() const {
+        return size_ == 0;
+    }
+    const char *data() const {
+        return data_;
+    }
+    size_t size() const {
+        return size_;
+    }
+    __attribute__((noinline)) std::string str() const;
+
+  private:
+    __attribute__((noinline)) void grow(size_t need);
+};
+
+struct AotRuntimeHooks;
+extern const AotRuntimeHooks *g_aot_runtime_hooks;
+void nari_aot_set_runtime_hooks(const AotRuntimeHooks *hooks);
+std::string nari_aot_value_to_string(const Value &v, bool in_container_context);
+#endif
 
 // owned contiguous storage with an explicit layout shared with generated code.
 template <class T>
@@ -960,7 +1092,7 @@ const std::string &field_name(uint32_t id);
 inline const std::string &field_name(uint32_t id);
 
 struct ObjectShape {
-    std::vector<uint32_t> field_ids;
+    NariVec<uint32_t> field_ids;
 #ifdef NARI_AOT_NO_INTERPRETER
     mutable AotFlatMap<uint32_t, const ObjectShape *> transitions;
 #else
@@ -973,7 +1105,7 @@ struct ObjectShape {
         uint32_t len;
     };
     mutable std::string json_key_arena;
-    mutable std::vector<JsonKeySlice> json_key_slices;
+    mutable NariVec<JsonKeySlice> json_key_slices;
     // Lazily populated by JSON.parse: 0 = unknown, 1 = all keys safe for raw memcmp, 2 = has special chars.
     mutable uint8_t json_keys_clean = 0;
 
@@ -1005,13 +1137,13 @@ class ObjectShapeRegistry {
 
   private:
     const ObjectShape *empty = nullptr;
-    std::vector<std::unique_ptr<ObjectShape>> shapes;
+    NariVec<std::unique_ptr<ObjectShape>> shapes;
 };
 
 #ifndef NARI_AOT_NO_INTERPRETER
 std::unordered_map<std::string, uint32_t> &field_intern_map();
 #endif
-std::vector<std::string> &field_intern_names();
+NariVec<std::string> &field_intern_names();
 ObjectShapeRegistry &object_shape_registry();
 
 void delete_object_dict(ObjectDict *p) noexcept;
@@ -1024,7 +1156,7 @@ struct ObjectExtras : PooledHeapObject<ObjectExtras> {
     using LazyFieldInvoker = bool (*)(void *, const ObjectObj *, uint32_t, const Value *, size_t, Value &);
 
     std::string native_struct_type;
-    std::vector<uint8_t> native_struct_storage;
+    NariVec<uint8_t> native_struct_storage;
     void *lazy_field_context = nullptr;
     LazyFieldFactory lazy_field_factory = nullptr;
     LazyFieldInvoker lazy_field_invoker = nullptr;
@@ -1135,6 +1267,10 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     // Header free-list pool (see PooledHeapObject in core_types.cpp).
     // Only the fixed-size header block is recycled
     std::vector<std::string> get_keys() const;
+    size_t iter_field_count() const noexcept;
+    uint32_t iter_field_id(size_t i) const noexcept;
+    const std::string &iter_field_name(size_t i) const noexcept;
+    const Value *iter_field_value(size_t i) const;
     Value *get_field(const std::string &name) noexcept;
     const Value *get_field(const std::string &name) const noexcept;
     // Lookup by a pre-interned field id, skipping the per-call intern_field() string hash.
@@ -1151,7 +1287,7 @@ struct ObjectObj : HeapHeader, PooledHeapObject<ObjectObj> {
     bool dict_has_cached(StringObj *sk) const noexcept;
     const Value *dict_get_cached(StringObj *sk) const noexcept;
     void dict_set_cached(StringObj *sk, Value val);
-    const std::vector<Value> &dict_values() const noexcept;
+    const NariVec<Value> &dict_values() const noexcept;
     bool is_empty() const noexcept;
     size_t field_count() const noexcept;
     bool is_managed_native_struct() const noexcept {
@@ -1190,7 +1326,7 @@ struct FunctionData : HeapHeader, PooledHeapObject<FunctionData> {
     // Lazily resolved on first call; mutable so const call paths can populate the cache.
     mutable int32_t jit_func_idx = -1;
     uint32_t jit_locals_count = 0;
-    std::vector<CellRef> *jit_captures_raw = nullptr;
+    CaptureVec *jit_captures_raw = nullptr;
     Value *jit_capture0_raw = nullptr;
     Value *jit_capture1_raw = nullptr;
     Value *jit_capture2_raw = nullptr;

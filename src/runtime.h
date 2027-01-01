@@ -138,8 +138,8 @@ class ScriptRuntime {
     // Async callback roots: a pending I/O op captures Values (callbacks) in a
     // lambda that lives in the io_pool's queues, out of reach of the normal root scan.
 #ifdef NARI_AOT_NO_INTERPRETER
-    std::vector<std::pair<const void *, std::vector<Value>>> gc_async_roots;
-    void async_root_set(const void *key, std::vector<Value> vals) {
+    NariVec<std::pair<const void *, NariVec<Value>>> gc_async_roots;
+    void async_root_set(const void *key, NariVec<Value> vals) {
         for (auto &entry : gc_async_roots) {
             if (entry.first == key) {
                 entry.second = std::move(vals);
@@ -397,16 +397,16 @@ class ScriptRuntime {
         std::string enum_name;
         std::string variant_name;
         uint8_t payload_kind = 0; // 0 none, 1 single, 2 tuple, 3 struct
-        std::vector<std::string> struct_fields;
-        std::vector<std::pair<std::string, Value>> methods;
+        NariVec<std::string> struct_fields;
+        NariVec<std::pair<std::string, Value>> methods;
         mutable const ObjectShape *cached_shape = nullptr;
-        mutable std::vector<Value> cached_method_vals;
+        mutable NariVec<Value> cached_method_vals;
         Value variant_value;
         Value enum_value;
     };
 
     uint16_t find_or_create_variant_descriptor(
-        const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const std::vector<std::string> &struct_fields
+        const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const NariVec<std::string> &struct_fields
     );
     const VariantDescriptor *variant_descriptor(uint16_t id) const {
         return (id >= 1 && id <= variant_descriptors_.size()) ? &variant_descriptors_[id - 1] : nullptr;
@@ -426,7 +426,7 @@ class ScriptRuntime {
     }
 
   private:
-    std::vector<VariantDescriptor> variant_descriptors_;
+    NariVec<VariantDescriptor> variant_descriptors_;
     uint16_t ok_variant_desc_ = 0;
     uint16_t err_variant_desc_ = 0;
 
@@ -456,7 +456,7 @@ class ScriptRuntime {
     bool delegate_default_has(const Value &target, const Value &key);
 
     void collect_garbage();
-    std::vector<const Value *> collect_gc_roots() const;
+    NariVec<const Value *> collect_gc_roots() const;
 
     // Extension builtin registration. Call register_extension(name, fn)
     // BEFORE constructing the VM, the name becomes a regular Nari builtin.
@@ -564,8 +564,8 @@ class ScriptRuntime {
 #endif
     }
 
-    static std::vector<BuiltinFn> &jit_builtin_table() {
-        static std::vector<BuiltinFn> table(1); // slot 0 reserved as the "none" sentinel
+    static NariVec<BuiltinFn> &jit_builtin_table() {
+        static NariVec<BuiltinFn> table(1); // slot 0 reserved as the "none" sentinel
         return table;
     }
     static uint16_t intern_jit_builtin(BuiltinFn fn) {
@@ -661,7 +661,7 @@ class ScriptRuntime {
 #define BUILTIN_NARI_ENTRY(bname, method) {bname, &ScriptRuntime::method},
 
 #ifdef NARI_AOT_NO_INTERPRETER
-    using ExtBuiltinFnList = std::vector<std::pair<std::string, ExtBuiltinFn>>;
+    using ExtBuiltinFnList = NariVec<std::pair<std::string, ExtBuiltinFn>>;
     static ExtBuiltinFnList &get_extension_table() {
         static ExtBuiltinFnList table;
         return table;
@@ -906,7 +906,7 @@ class ScriptRuntime {
     std::unique_ptr<IOThreadPool> io_pool;
 #endif
 #ifdef NARI_AOT_NO_INTERPRETER
-    std::vector<std::pair<int64_t, IntervalData>> active_intervals;
+    NariVec<std::pair<int64_t, IntervalData>> active_intervals;
     IntervalData *find_interval(int64_t id) {
         for (auto &entry : active_intervals) {
             if (entry.first == id) {

@@ -278,7 +278,7 @@ Value ScriptRuntime::delegate_call_method(const Value &del, const std::string &m
 }
 
 uint16_t ScriptRuntime::find_or_create_variant_descriptor(
-    const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const std::vector<std::string> &struct_fields
+    const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const NariVec<std::string> &struct_fields
 ) {
     for (size_t i = 0; i < variant_descriptors_.size(); i++) {
         const auto &d = variant_descriptors_[i];
@@ -334,7 +334,7 @@ void ScriptRuntime::build_variant_descriptors() {
         }
         for (const auto &variant : decl->variants) {
             uint8_t kind = 0;
-            std::vector<std::string> fields;
+            NariVec<std::string> fields;
             if (variant.is_struct()) {
                 kind = 3;
                 for (const auto &tf : variant.named_fields) {
@@ -424,8 +424,8 @@ Value ScriptRuntime::make_variant_value(uint16_t desc_id, const Value *args, siz
 // collects from
 //  globals call stack, block scopes, module-local vars, closure scope, task queue,
 //  flags, external roots, async roots, builtin roots, and static class fields.
-std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
-    std::vector<const Value *> roots;
+NariVec<const Value *> ScriptRuntime::collect_gc_roots() const {
+    NariVec<const Value *> roots;
 
     for (const auto &desc : variant_descriptors_) {
         roots.push_back(&desc.variant_value);

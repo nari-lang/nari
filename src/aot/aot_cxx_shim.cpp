@@ -103,141 +103,47 @@ string to_string(long double v) {
 }
 
 // Shortest-roundtrip general formatting used by to_chars(double).
-static double aot_parse_double(const char *s, size_t n, char *buf, size_t cap) {
-    if (n + 1 > cap) {
-        return 0.0;
-    }
-    std::memcpy(buf, s, n);
-    buf[n] = '\0';
-    return std::strtod(buf, nullptr);
-}
-
 static void aot_format_finite_double(double abs_v, char *first, char *last, to_chars_result &res) {
     char ebuf[64];
     char digits[24];
-    size_t ndigits = 0;
+    int ndigits = 0;
     int exp10 = 0;
-    bool found = false;
-    char parse_buf[80];
     for (int p = 1; p <= 17; ++p) {
         int n = std::snprintf(ebuf, sizeof(ebuf), "%.*e", p - 1, abs_v);
-        if (n <= 0 || static_cast<size_t>(n) >= sizeof(ebuf)) {
-            break;
+        if (std::strtod(ebuf, nullptr) != abs_v) {
+            continue;
         }
-        if (aot_parse_double(ebuf, static_cast<size_t>(n), parse_buf, sizeof(parse_buf)) == abs_v) {
-            // extract digits and exponent from "d.ddddde+XX".
-            ndigits = 0;
-            const char *e = nullptr;
-            for (int i = 0; i < n; ++i) {
-                char c = ebuf[i];
-                if (c == 'e' || c == 'E') {
-                    e = ebuf + i + 1;
-                    break;
-                }
-                if (c >= '0' && c <= '9') {
-                    if (ndigits < sizeof(digits)) {
-                        digits[ndigits++] = c;
-                    }
-                }
+        const char *e = nullptr;
+        for (int i = 0; i < n; ++i) {
+            const char c = ebuf[i];
+            if (c == 'e' || c == 'E') {
+                e = ebuf + i + 1;
+                break;
             }
-            if (e) {
-                exp10 = std::atoi(e);
+            if (c >= '0' && c <= '9' && ndigits < 24) {
+                digits[ndigits++] = c;
             }
-            while (ndigits > 1 && digits[ndigits - 1] == '0') {
-                --ndigits;
-            }
-            found = true;
-            break;
         }
-    }
-    if (!found) {
-        int n = std::snprintf(ebuf, sizeof(ebuf), "%.17g", abs_v);
-        if (n < 0) {
-            n = 0;
+        if (e) {
+            exp10 = std::atoi(e);
         }
-        char *p = first;
-        for (int i = 0; i < n && p < last; ++i) {
-            *p++ = ebuf[i];
+        while (ndigits > 1 && digits[ndigits - 1] == '0') {
+            --ndigits;
         }
-        res.ptr = p;
-        res.ec = p == last && n > 0 ? std::errc::value_too_large : std::errc();
-        return;
+        break;
     }
 
-    // Build fixed and scientific candidates
-    char fixed[96];
-    size_t flen = 0;
-    int pos = exp10 + 1;
-    if (pos <= 0) {
-        fixed[flen++] = '0';
-        fixed[flen++] = '.';
-        for (int i = 0; i < -pos && flen + 1 < sizeof(fixed); ++i) {
-            fixed[flen++] = '0';
-        }
-        for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) {
-            fixed[flen++] = digits[i];
-        }
-    } else if (static_cast<size_t>(pos) >= ndigits) {
-        // For integral values, fixed notation prints the exact integer digits
-        // of the double rather than zero-padding the shortest rounded digits.
-        bool integral = abs_v >= 4503599627370496.0;
-        if (!integral && abs_v < 18446744073709551616.0) {
-            integral = abs_v == static_cast<double>(static_cast<uint64_t>(abs_v));
-        }
-        if (integral) {
-            int n = std::snprintf(fixed, sizeof(fixed), "%.0f", abs_v);
-            if (n > 0 && static_cast<size_t>(n) < sizeof(fixed)) {
-                flen = static_cast<size_t>(n);
-            } else {
-                flen = 0;
-            }
-        }
-        if (flen == 0) {
-            for (size_t i = 0; i < ndigits && flen + 1 < sizeof(fixed); ++i) {
-                fixed[flen++] = digits[i];
-            }
-            for (size_t i = ndigits; i < static_cast<size_t>(pos) && flen + 1 < sizeof(fixed); ++i) {
-                fixed[flen++] = '0';
-            }
-        }
-    } else {
-        for (int i = 0; i < pos && flen + 1 < sizeof(fixed); ++i) {
-            fixed[flen++] = digits[i];
-        }
-        fixed[flen++] = '.';
-        for (size_t i = static_cast<size_t>(pos); i < ndigits && flen + 1 < sizeof(fixed); ++i) {
-            fixed[flen++] = digits[i];
-        }
+    int decimals = ndigits - 1 - exp10;
+    if (decimals < 0) {
+        decimals = 0;
     }
-
-    char sci[96];
-    size_t slen = 0;
-    sci[slen++] = digits[0];
-    if (ndigits > 1) {
-        sci[slen++] = '.';
-        for (size_t i = 1; i < ndigits && slen + 8 < sizeof(sci); ++i) {
-            sci[slen++] = digits[i];
-        }
-    }
-    sci[slen++] = 'e';
-    int ae = exp10 < 0 ? -exp10 : exp10;
-    sci[slen++] = exp10 < 0 ? '-' : '+';
-    if (ae < 10) {
-        sci[slen++] = '0';
-    }
-    char eb[8];
-    int en = 0;
-    do {
-        eb[en++] = static_cast<char>('0' + (ae % 10));
-        ae /= 10;
-    } while (ae != 0);
-    while (en > 0 && slen < sizeof(sci)) {
-        sci[slen++] = eb[--en];
-    }
-
+    char fixed[384];
+    int flen = std::snprintf(fixed, sizeof(fixed), "%.*f", decimals, abs_v);
+    char sci[64];
+    int slen = std::snprintf(sci, sizeof(sci), "%.*e", ndigits - 1, abs_v);
     const char *src = flen <= slen ? fixed : sci;
-    size_t len = flen <= slen ? flen : slen;
-    if (static_cast<size_t>(last - first) < len) {
+    size_t len = static_cast<size_t>(flen <= slen ? flen : slen);
+    if (last - first < static_cast<long>(len)) {
         res.ptr = last;
         res.ec = std::errc::value_too_large;
         return;
@@ -261,6 +167,18 @@ static to_chars_result aot_to_chars_double(char *first, char *last, double value
     }
     bool neg = std::signbit(value);
     double av = neg ? -value : value;
+    if (std::isinf(av)) {
+        const char *word = neg ? "-inf" : "inf";
+        const int len = neg ? 4 : 3;
+        if (last - first < len) {
+            res.ptr = last;
+            res.ec = std::errc::value_too_large;
+            return res;
+        }
+        std::memcpy(first, word, static_cast<size_t>(len));
+        res.ptr = first + len;
+        return res;
+    }
     if (neg) {
         if (first == last) {
             res.ptr = last;
@@ -268,16 +186,6 @@ static to_chars_result aot_to_chars_double(char *first, char *last, double value
             return res;
         }
         *first++ = '-';
-    }
-    if (std::isinf(av)) {
-        if (last - first < 3) {
-            res.ptr = last;
-            res.ec = std::errc::value_too_large;
-            return res;
-        }
-        std::memcpy(first, "inf", 3);
-        res.ptr = first + 3;
-        return res;
     }
     if (av == 0.0) {
         if (first == last) {

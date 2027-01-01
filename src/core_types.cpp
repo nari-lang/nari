@@ -1,4 +1,7 @@
 #include "core_types.h"
+#ifdef NARI_AOT_NO_INTERPRETER
+#include "aot/aot_runtime_hooks.h"
+#endif
 #include "compiler_support.h"
 #include "gc.h"
 
@@ -157,12 +160,12 @@ struct ObjectDict {
         uint32_t fid = kEmpty;
         uint32_t slot = 0;
     };
-    std::vector<Bucket> buckets;
+    NariVec<Bucket> buckets;
     uint32_t mask = 0;
     mutable uint32_t last_fid = kEmpty;
     mutable uint32_t last_slot = kEmpty;
-    std::vector<Value> values;
-    std::vector<uint32_t> key_fids;
+    NariVec<Value> values;
+    NariVec<uint32_t> key_fids;
 
     void init_capacity(size_t expected) {
         size_t cap = 16;
@@ -176,7 +179,8 @@ struct ObjectDict {
     }
 
     void rehash(size_t new_cap) {
-        std::vector<Bucket> nb(new_cap, Bucket{});
+        NariVec<Bucket> nb;
+        nb.assign(new_cap, Bucket{});
         const uint32_t nmask = static_cast<uint32_t>(new_cap - 1);
         for (const Bucket &b : buckets) {
             if (b.fid == kEmpty) {
@@ -282,6 +286,31 @@ std::vector<std::string> ObjectObj::get_keys() const {
         }
     }
     return out;
+}
+
+size_t ObjectObj::iter_field_count() const noexcept {
+    if (dict_mode && dict) {
+        return dict->key_fids.size();
+    }
+    return shape ? shape->field_ids.size() : 0;
+}
+
+uint32_t ObjectObj::iter_field_id(size_t i) const noexcept {
+    if (dict_mode && dict) {
+        return dict->key_fids[i];
+    }
+    return shape->field_ids[i];
+}
+
+const std::string &ObjectObj::iter_field_name(size_t i) const noexcept {
+    return field_name(iter_field_id(i));
+}
+
+const Value *ObjectObj::iter_field_value(size_t i) const {
+    if (dict_mode && dict) {
+        return &dict->values[i];
+    }
+    return materialize_lazy_field(static_cast<uint32_t>(i));
 }
 
 Value *ObjectObj::get_field(const std::string &name) noexcept {
@@ -508,9 +537,9 @@ void ObjectObj::dict_set_cached(StringObj *sk, Value val) {
     set_field_by_id(sk->field_id, std::move(val));
 }
 
-static const std::vector<Value> g_empty_dict_values;
+static const NariVec<Value> g_empty_dict_values;
 
-const std::vector<Value> &ObjectObj::dict_values() const noexcept {
+const NariVec<Value> &ObjectObj::dict_values() const noexcept {
     return (dict_mode && dict) ? dict->values : g_empty_dict_values;
 }
 
@@ -643,3 +672,327 @@ std::vector<std::string> FunctionData::property_keys() const {
     }
     return keys;
 }
+
+#ifdef NARI_AOT_NO_INTERPRETER
+NariStringBuilder::~NariStringBuilder() {
+    if (data_ != small_) {
+        std::free(data_);
+    }
+}
+
+void NariStringBuilder::grow(size_t need) {
+    size_t next_cap = cap_ * 2;
+    if (next_cap < need) {
+        next_cap = need;
+    }
+    char *next = static_cast<char *>(data_ == small_ ? std::malloc(next_cap) : std::realloc(data_, next_cap));
+    if (!next) {
+        nari_oom_abort("string buffer allocation failed");
+    }
+    if (data_ == small_) {
+        std::memcpy(next, small_, size_);
+    }
+    data_ = next;
+    cap_ = next_cap;
+}
+
+void NariStringBuilder::append(const char *p, size_t n) {
+    if (size_ + n > cap_) {
+        grow(size_ + n);
+    }
+    if (n) {
+        std::memcpy(data_ + size_, p, n);
+    }
+    size_ += n;
+}
+
+void NariStringBuilder::append(const std::string &s) {
+    append(s.data(), s.size());
+}
+
+void NariStringBuilder::push(char c) {
+    if (size_ == cap_) {
+        grow(size_ + 1);
+    }
+    data_[size_++] = c;
+}
+
+std::string NariStringBuilder::str() const {
+    return std::string(data_, size_);
+}
+
+namespace {
+
+void append_value_text(const Value &v, bool in_container_context, NariVec<const void *> &seen, NariStringBuilder &out) {
+    constexpr size_t kMaxDepth = 128;
+    if (v.is_none()) {
+        out.append("<null>", 6);
+        return;
+    }
+    if (v.is_int()) {
+        char buf[24];
+        char *p = nari_small_num::format_i64(buf, v.get_int());
+        out.append(buf, static_cast<size_t>(p - buf));
+        return;
+    }
+    if (v.is_float()) {
+        char buf[64];
+        auto result = std::to_chars(buf, buf + sizeof(buf), v.get_float());
+        out.append(buf, static_cast<size_t>(result.ptr - buf));
+        return;
+    }
+    if (v.is_bool()) {
+        if (v.get_bool()) {
+            out.append("true", 4);
+        } else {
+            out.append("false", 5);
+        }
+        return;
+    }
+    if (v.is_string()) {
+        const std::string &s = v.get_string();
+        if (!in_container_context) {
+            out.append(s);
+            return;
+        }
+        out.push('"');
+        out.append(s);
+        out.push('"');
+        return;
+    }
+    if (v.is_array()) {
+        const void *container_ptr = v.heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
+                out.append("[Circular]", 10);
+                return;
+            }
+        }
+        if (seen.size() >= kMaxDepth) {
+            out.append("...", 3);
+            return;
+        }
+        seen.push_back(container_ptr);
+        out.push('[');
+        const auto &a = v.get_array();
+        for (size_t i = 0; i < a.size(); i++) {
+            if (i) {
+                out.append(", ", 2);
+            }
+            append_value_text(a[i], true, seen, out);
+        }
+        out.push(']');
+        seen.pop_back();
+        return;
+    }
+    if (v.is_bytes()) {
+        out.append("bytes([", 7);
+        const auto &b = v.get_bytes();
+        for (size_t i = 0; i < b.size(); i++) {
+            if (i) {
+                out.append(", ", 2);
+            }
+            unsigned value = b[i];
+            if (value >= 100) {
+                out.push(static_cast<char>('0' + value / 100));
+                value %= 100;
+                out.push(static_cast<char>('0' + value / 10));
+                out.push(static_cast<char>('0' + value % 10));
+            } else if (value >= 10) {
+                out.push(static_cast<char>('0' + value / 10));
+                out.push(static_cast<char>('0' + value % 10));
+            } else {
+                out.push(static_cast<char>('0' + value));
+            }
+        }
+        out.append("])", 2);
+        return;
+    }
+    if (v.is_object()) {
+        const void *container_ptr = v.heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
+                out.append("[Circular]", 10);
+                return;
+            }
+        }
+        if (const ObjectObj *vo = v.get_obj_ptr()) {
+            if (vo->extras && vo->extras->variant_desc != 0) {
+                if (vo->extras->variant_kind == 0) {
+                    out.append(vo->extras->variant_display);
+                    return;
+                }
+                if (seen.size() >= kMaxDepth) {
+                    out.append(vo->extras->variant_display);
+                    out.append("(...)", 5);
+                    return;
+                }
+                seen.push_back(container_ptr);
+                out.append(vo->extras->variant_display);
+                out.push('(');
+                append_value_text(vo->extras->lazy_payload, true, seen, out);
+                out.push(')');
+                seen.pop_back();
+                return;
+            }
+        }
+        if (seen.size() >= kMaxDepth) {
+            out.append("...", 3);
+            return;
+        }
+        seen.push_back(container_ptr);
+        out.push('{');
+        const ObjectObj *o = v.get_obj_ptr();
+        bool first = true;
+        if (o) {
+            const size_t nfields = o->iter_field_count();
+            for (size_t i = 0; i < nfields; i++) {
+                if (!first) {
+                    out.append(", ", 2);
+                }
+                first = false;
+                const std::string &key = o->iter_field_name(i);
+                out.append(key);
+                out.append(": ", 2);
+                const Value *field = o->iter_field_value(i);
+                if (field) {
+                    append_value_text(*field, true, seen, out);
+                } else {
+                    out.append("<null>", 6);
+                }
+            }
+        }
+        out.push('}');
+        seen.pop_back();
+        return;
+    }
+    if (v.is_function()) {
+        out.append("<function ", 10);
+        const std::string &name = v.get_function().name;
+        out.append(name);
+        out.push('>');
+        return;
+    }
+    if (v.is_handle()) {
+        out.append("<handle>", 8);
+        return;
+    }
+    if (v.is_class_instance()) {
+        auto *ci = v.get_class_instance();
+        if (!ci) {
+            out.append("<instance>", 10);
+            return;
+        }
+        const void *container_ptr = v.heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
+                out.append("[Circular]", 10);
+                return;
+            }
+        }
+        if (seen.size() >= kMaxDepth) {
+            out.append("...", 3);
+            return;
+        }
+        seen.push_back(container_ptr);
+        out.push('<');
+        out.append(ci->class_name);
+        out.append(" instance", 9);
+        bool first = true;
+        if (ci->layout) {
+            for (size_t i = 0; i < ci->layout->names.size() && i < ci->field_values.size(); i++) {
+                out.append(first ? " {" : ", ", 2);
+                first = false;
+                out.append(ci->layout->names[i]);
+                out.append(": ", 2);
+                append_value_text(ci->field_values[i], true, seen, out);
+            }
+        }
+        if (first) {
+            out.push('>');
+        } else {
+            out.push('}');
+            out.push('>');
+        }
+        seen.pop_back();
+        return;
+    }
+    if (v.is_regex()) {
+        const auto *regex = v.get_regex();
+        if (!regex) {
+            out.append("/(?:)/", 6);
+            return;
+        }
+        out.push('/');
+        out.append(regex->pattern);
+        out.push('/');
+        out.append(regex->flags);
+        return;
+    }
+    if (v.is_delegate()) {
+        const void *container_ptr = v.heap_ptr();
+        for (const void *ancestor : seen) {
+            if (ancestor == container_ptr) {
+                out.append("[Circular]", 10);
+                return;
+            }
+        }
+        if (seen.size() >= kMaxDepth) {
+            out.append("...", 3);
+            return;
+        }
+        auto *d = v.get_delegate();
+        if (!d) {
+            out.append("<delegate>", 10);
+            return;
+        }
+        seen.push_back(container_ptr);
+        out.append("<delegate ", 10);
+        append_value_text(d->target, true, seen, out);
+        out.push('>');
+        seen.pop_back();
+        return;
+    }
+    out.append("<unknown>", 9);
+}
+
+} // namespace
+
+const AotRuntimeHooks *g_aot_runtime_hooks = nullptr;
+
+void nari_aot_set_runtime_hooks(const AotRuntimeHooks *hooks) {
+    g_aot_runtime_hooks = hooks;
+}
+
+extern "C" __attribute__((noinline)) void nari_aot_format_value_impl(const Value *v, bool in_container_context, std::string *out) {
+    NariVec<const void *> seen;
+    NariStringBuilder builder;
+    append_value_text(*v, in_container_context, seen, builder);
+    *out = builder.str();
+}
+
+std::string nari_aot_value_to_string(const Value &v, bool in_container_context) {
+    if (v.is_string()) {
+        const std::string &s = v.get_string();
+        if (!in_container_context) {
+            return s;
+        }
+        std::string out;
+        out.push_back('"');
+        out += s;
+        out.push_back('"');
+        return out;
+    }
+    if (v.is_none()) {
+        return "<null>";
+    }
+    if (v.is_bool()) {
+        return v.get_bool() ? "true" : "false";
+    }
+    std::string fallback;
+    if (g_aot_runtime_hooks && g_aot_runtime_hooks->format_value) {
+        g_aot_runtime_hooks->format_value(v, in_container_context, fallback);
+    }
+    return fallback;
+}
+#endif

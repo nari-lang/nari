@@ -42,8 +42,8 @@ inline std::unordered_map<std::string, uint32_t> &field_intern_map() {
 }
 #endif
 
-inline std::vector<std::string> &field_intern_names() {
-    static std::vector<std::string> names;
+inline NariVec<std::string> &field_intern_names() {
+    static NariVec<std::string> names;
     return names;
 }
 
@@ -571,6 +571,9 @@ inline bool is_truthy(const Value &v) {
     return v.as_bool();
 }
 inline std::string Value::to_string(bool in_container_context) const {
+#ifdef NARI_AOT_NO_INTERPRETER
+    return nari_aot_value_to_string(*this, in_container_context);
+#else
     if (is_int()) {
         char buf[24];
         char *p = nari_small_num::format_i64(buf, get_int());
@@ -578,7 +581,13 @@ inline std::string Value::to_string(bool in_container_context) const {
     }
     if (is_string()) {
         const auto &s = get_string();
-        return in_container_context ? (std::string("\"") + s + "\"") : s;
+        if (!in_container_context) {
+            return s;
+        }
+        std::string out = "\"";
+        out += s;
+        out.push_back('"');
+        return out;
     }
     if (is_bool()) {
         return get_bool() ? "true" : "false";
@@ -592,10 +601,12 @@ inline std::string Value::to_string(bool in_container_context) const {
         return ec == std::errc() ? std::string(buf, p) : std::to_string(get_float());
     }
     // `seen` tracks the ancestor container chain to prevent recursing.
-    std::vector<const void *> seen;
+    NariVec<const void *> seen;
     return to_string_impl(in_container_context, seen);
+#endif
 }
-inline std::string Value::to_string_impl(bool in_container_context, std::vector<const void *> &seen) const {
+#ifndef NARI_AOT_NO_INTERPRETER
+inline std::string Value::to_string_impl(bool in_container_context, NariVec<const void *> &seen) const {
     constexpr size_t kMaxDepth = 128; // also caps non-cyclic nesting
     if (is_none()) {
         return "<null>";
@@ -608,14 +619,25 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
     if (is_float()) {
         char buf[64];
         auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), get_float());
+#ifdef NARI_AOT_NO_INTERPRETER
+        (void)ec;
+        return std::string(buf, p);
+#else
         return ec == std::errc() ? std::string(buf, p) : std::to_string(get_float());
+#endif
     }
     if (is_bool()) {
         return get_bool() ? "true" : "false";
     }
     if (is_string()) {
         const auto &s = get_string();
-        return in_container_context ? (std::string("\"") + s + "\"") : s;
+        if (!in_container_context) {
+            return s;
+        }
+        std::string out = "\"";
+        out += s;
+        out.push_back('"');
+        return out;
     }
     if (is_array()) {
         const void *container_ptr = heap_ptr();
@@ -647,7 +669,18 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
             if (i) {
                 out += ", ";
             }
-            out += std::to_string(static_cast<unsigned>(b[i]));
+            unsigned v = b[i];
+            if (v >= 100) {
+                out.push_back(static_cast<char>('0' + v / 100));
+                v %= 100;
+                out.push_back(static_cast<char>('0' + v / 10));
+                out.push_back(static_cast<char>('0' + v % 10));
+            } else if (v >= 10) {
+                out.push_back(static_cast<char>('0' + v / 10));
+                out.push_back(static_cast<char>('0' + v % 10));
+            } else {
+                out.push_back(static_cast<char>('0' + v));
+            }
         }
         out += "])";
         return out;
@@ -669,7 +702,10 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
                     return vo->extras->variant_display + "(...)";
                 }
                 seen.push_back(container_ptr);
-                std::string out = vo->extras->variant_display + "(" + vo->extras->lazy_payload.to_string_impl(true, seen) + ")";
+                std::string out = vo->extras->variant_display;
+                out += "(";
+                out += vo->extras->lazy_payload.to_string_impl(true, seen);
+                out += ")";
                 seen.pop_back();
                 return out;
             }
@@ -682,13 +718,16 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         const auto *o = get_obj_ptr();
         bool first = true;
         if (o) {
-            for (const auto &k : o->get_keys()) {
-                const Value *v = o->get_field(k);
+            const size_t nfields = o->iter_field_count();
+            for (size_t i = 0; i < nfields; i++) {
+                const Value *v = o->iter_field_value(i);
                 if (!first) {
                     out += ", ";
                 }
                 first = false;
-                out += k + ": " + (v ? v->to_string_impl(true, seen) : Value::none().to_string_impl(true, seen));
+                out += o->iter_field_name(i);
+                out += ": ";
+                out += v ? v->to_string_impl(true, seen) : Value::none().to_string_impl(true, seen);
             }
         }
         out += "}";
@@ -696,7 +735,10 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
         return out;
     }
     if (is_function()) {
-        return "<function " + get_function().name + ">";
+        std::string out = "<function ";
+        out += get_function().name;
+        out += ">";
+        return out;
     }
     if (is_handle()) {
         return "<handle>";
@@ -717,13 +759,17 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
             return "...";
         }
         seen.push_back(container_ptr);
-        std::string out = "<" + ci->class_name + " instance";
+        std::string out = "<";
+        out += ci->class_name;
+        out += " instance";
         bool first = true;
         if (ci->layout) {
             for (size_t i = 0; i < ci->layout->names.size() && i < ci->field_values.size(); i++) {
                 out += first ? " {" : ", ";
                 first = false;
-                out += ci->layout->names[i] + ": " + ci->field_values[i].to_string_impl(true, seen);
+                out += ci->layout->names[i];
+                out += ": ";
+                out += ci->field_values[i].to_string_impl(true, seen);
             }
         }
         out += first ? ">" : "}>";
@@ -732,7 +778,14 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
     }
     if (is_regex()) {
         const auto *regex = get_regex();
-        return regex ? ("/" + regex->pattern + "/" + regex->flags) : "/(?:)/";
+        if (!regex) {
+            return "/(?:)/";
+        }
+        std::string out = "/";
+        out += regex->pattern;
+        out += "/";
+        out += regex->flags;
+        return out;
     }
     if (is_delegate()) {
         const void *container_ptr = heap_ptr();
@@ -749,12 +802,15 @@ inline std::string Value::to_string_impl(bool in_container_context, std::vector<
             return "<delegate>";
         }
         seen.push_back(container_ptr);
-        std::string out = "<delegate " + d->target.to_string_impl(true, seen) + ">";
+        std::string out = "<delegate ";
+        out += d->target.to_string_impl(true, seen);
+        out += ">";
         seen.pop_back();
         return out;
     }
     return "<unknown>";
 }
+#endif
 inline bool Value::values_equal(const Value &a, const Value &b) {
     if (a.is_none() || b.is_none()) {
         return a.is_none() && b.is_none();
@@ -806,13 +862,14 @@ inline bool Value::variant_payload_equal(const Value &a, const Value &b) {
             if (oa->extras && ob->extras && oa->extras->variant_desc != 0 && oa->extras->variant_desc == ob->extras->variant_desc) {
                 return variant_payload_equal(oa->extras->lazy_payload, ob->extras->lazy_payload);
             }
-            const auto ka = oa->get_keys();
-            if (ka.size() != ob->get_keys().size()) {
+            const size_t na = oa->iter_field_count();
+            if (na != ob->iter_field_count()) {
                 return false;
             }
-            for (const auto &k : ka) {
-                const Value *va = oa->get_field(k);
-                const Value *vb = ob->get_field(k);
+            for (size_t i = 0; i < na; i++) {
+                const uint32_t fid = oa->iter_field_id(i);
+                const Value *va = oa->iter_field_value(i);
+                const Value *vb = ob->get_field_by_id(fid);
                 if (!va || !vb || !variant_payload_equal(*va, *vb)) {
                     return false;
                 }
