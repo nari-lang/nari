@@ -1363,7 +1363,8 @@ static bool compact_chunk_for_aot(
     for (size_t i = 0; i < nfuncs; ++i) {
         // Enum variant constructors are synthesized by the runtime.
         const bool is_enum_ctor = !src.functions[i].variant_name.empty();
-        if (!is_enum_ctor && i < reachable.size() && reachable[i]) {
+        const bool drop_noop_stdlib = src.functions[i].name == "__stdlib_init__" && is_noop_bytecode(src.functions[i]);
+        if (!is_enum_ctor && !drop_noop_stdlib && i < reachable.size() && reachable[i]) {
             func_remap[i] = static_cast<uint32_t>(out.functions.size());
             out.functions.push_back(src.functions[i]);
         } else {
@@ -2287,7 +2288,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     shards.reserve(total_shards);
     for (size_t k = 0; k < num_code_shards; ++k) {
         std::string sname = is_sharded ? ("nari_aot_shard_" + std::to_string(k)) : "nari_aot_module";
-        shards.push_back(std::make_unique<LlvmModuleEmitter>(sname, is_sharded));
+        shards.push_back(std::make_unique<LlvmModuleEmitter>(sname, is_sharded, feature_usage.features.minimal_entry, feature_usage.features.debug_codegen));
         for (const auto &ls : leaf_specs) {
             shards.back()->emit_leaf_method(chunk, ls.func_idx, ls.layout, global_const_ints, ls.sym);
         }

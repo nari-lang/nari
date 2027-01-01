@@ -65,7 +65,9 @@ const char *aot_global_builtin_thunk_for_name(const std::string &name);
 
 class LlvmModuleEmitter {
   public:
-    explicit LlvmModuleEmitter(const std::string &source_name = "nari_aot_module", bool sharded = false);
+    explicit LlvmModuleEmitter(
+        const std::string &source_name = "nari_aot_module", bool sharded = false, bool minimal_entry = false, bool debug_codegen = false
+    );
 
     // emit a standalone leaf class method helper
     bool emit_leaf_method(
@@ -119,6 +121,9 @@ class LlvmModuleEmitter {
   private:
     std::string source_name_;
     bool sharded_ = false;
+    bool minimal_entry_ = false;
+    bool debug_codegen_ = false;
+    std::unordered_set<uint32_t> runtime_string_consts_;
     std::string out_;
     uint64_t tmp_id_ = 0;
     uint64_t obj_site_id_ = 0;

@@ -2824,7 +2824,40 @@ void jit_safepoint_keep(VM *vm) {
 // ensure the VM value stack has headroom for `n` more entries before JIT code manually advances _M_finish to
 // batch-store
 void jit_reserve(VM *vm, uint32_t n) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    const size_t old_size = vm->stack.size();
+    const size_t old_cap = vm->stack.capacity();
+    const size_t need = old_size + static_cast<size_t>(n);
+    if (need <= old_cap) {
+        return;
+    }
+    size_t new_cap = old_cap ? old_cap * 2 : 128;
+    if (new_cap < need) {
+        new_cap = need;
+    }
+    if (new_cap < 128) {
+        new_cap = 128;
+    }
+    Value *mem = static_cast<Value *>(std::malloc(new_cap * sizeof(Value)));
+    if (!mem) {
+        std::abort();
+    }
+    const Value none = Value::none();
+    for (size_t i = old_size; i < new_cap; ++i) {
+        mem[i] = none;
+    }
+    if (old_size) {
+        std::memcpy(mem, vm->stack.data(), old_size * sizeof(Value));
+    }
+    if (old_cap && vm->stack.data()) {
+        std::free(vm->stack.data());
+    }
+    vm->stack.storage_begin = mem;
+    vm->stack.storage_end = mem + old_size;
+    vm->stack.storage_capacity = mem + new_cap;
+#else
     vm->stack.reserve(vm->stack.size() + static_cast<size_t>(n));
+#endif
 }
 
 void jit_get_index(VM *vm) {

@@ -6,9 +6,12 @@
 extern "C" {
 #endif
 
-#define NARI_AOT_ABI_VERSION 6u
+#define NARI_AOT_ABI_VERSION 8u
 #define NARI_AOT_FUNC_FLAG_PARAM1_NO_ESCAPE 1u
 #define NARI_AOT_MODULE_FLAG_STATIC_METADATA 1u
+// Minimal-entry literal strings are tagged pointers to [u64 len][bytes].
+#define NARI_AOT_STATIC_STRING_TAG 0xFFFA000000000000ULL
+#define NARI_AOT_STATIC_STRING_TAG_MASK 0xFFFF000000000000ULL
 
 typedef void (*NariAotFn)(void *vm);
 typedef uint64_t (*NariAotFastFn)(void *vm, uint64_t a0, uint64_t a1, uint64_t a2);
@@ -172,7 +175,15 @@ struct NariAotModule {
     const struct NariAotMetadata *metadata;
 };
 
+struct NariAotMinimalModule {
+    uint32_t abi_version;
+    uint32_t reserved;
+    NariAotFn entry;
+    const uint64_t *string_consts;
+};
+
 int nari_aot_run(const struct NariAotModule *module, int argc, char **argv);
+int nari_aot_run_minimal(const struct NariAotModule *module, int argc, char **argv);
 
 #ifdef __cplusplus
 }

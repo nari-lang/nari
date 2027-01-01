@@ -383,8 +383,20 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
     vm.aot_make_variant = module->metadata ? module->metadata->make_variant : nullptr;
     vm.aot_delegate_call = module->metadata ? module->metadata->delegate_call : nullptr;
 #endif
-    if (!vm.run(chunk.get())) {
+    if (!vm.run(chunk)) {
         return 1;
     }
     return 0;
 }
+
+#ifdef NARI_AOT_NO_INTERPRETER
+extern "C" __attribute__((noinline)) int nari_aot_run_minimal(const NariAotModule *module, int argc, char **argv) {
+    const auto *minimal = reinterpret_cast<const NariAotMinimalModule *>(module);
+    if (!minimal || minimal->abi_version != NARI_AOT_ABI_VERSION || !minimal->entry) {
+        return 1;
+    }
+    nari::bytecode::VM *vm_ptr = nari::bytecode::VM::create_minimal(argc, argv);
+    vm_ptr->aot_string_consts = minimal->string_consts;
+    return vm_ptr->run_minimal(reinterpret_cast<void (*)(nari::bytecode::VM *)>(minimal->entry));
+}
+#endif

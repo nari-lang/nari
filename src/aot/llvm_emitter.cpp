@@ -500,7 +500,8 @@ static std::vector<bool> find_skippable_load_globals(
 
 } // namespace
 
-LlvmModuleEmitter::LlvmModuleEmitter(const std::string &source_name, bool sharded) : source_name_(source_name), sharded_(sharded) {
+LlvmModuleEmitter::LlvmModuleEmitter(const std::string &source_name, bool sharded, bool minimal_entry, bool debug_codegen)
+    : source_name_(source_name), sharded_(sharded), minimal_entry_(minimal_entry), debug_codegen_(debug_codegen) {
     out_.reserve(256 * 1024);
     emit_preamble();
 }
@@ -539,6 +540,7 @@ void LlvmModuleEmitter::emit_preamble() {
 
     // runtime entry point and LLVM intrinsics
     ss << "declare i32 @nari_aot_run(ptr, i32, ptr)\n";
+    ss << "declare i32 @nari_aot_run_minimal(ptr, i32, ptr)\n";
     ss << "declare void @nari_aot_load_types(ptr, ptr)\n";
     ss << "declare void @nari_aot_load_classes(ptr, ptr)\n";
     ss << "declare void @nari_aot_load_enums(ptr, ptr)\n";
@@ -642,6 +644,14 @@ void LlvmModuleEmitter::emit_preamble() {
     declare_fns("ptr", "(i64)", {"malloc"});
     ss << "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n\n";
 
+    ss << "define internal i64 @nb_box_bool(i1 %b) alwaysinline {\n"
+       << "  %z = zext i1 %b to i64\n"
+       << "  %r = or i64 %z, " << nb.bool_tag << "\n"
+       << "  ret i64 %r\n"
+       << "}\n\n";
+
+    if (!minimal_entry_) {
+        // clang-format off
     // cold slow paths for dynamic arithmetic
     for (const char *opname : {"add", "sub", "mul", "mod"}) {
         ss << "define internal i64 @aot_dyn_" << opname << "_slow(ptr %vm, i64 %a, i64 %b) #0 noinline {\n"
@@ -989,12 +999,6 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  ret ptr %p\n"
        << "}\n\n";
 
-    ss << "define internal i64 @nb_box_bool(i1 %b) alwaysinline {\n"
-       << "  %z = zext i1 %b to i64\n"
-       << "  %r = or i64 %z, " << nb.bool_tag << "\n"
-       << "  ret i64 %r\n"
-       << "}\n\n";
-
     ss << "define internal i64 @nb_box_float(double %d) alwaysinline {\n"
        << "  %u = fcmp uno double %d, %d\n"
        << "  %b = bitcast double %d to i64\n"
@@ -1044,7 +1048,8 @@ void LlvmModuleEmitter::emit_preamble() {
        << "  %rb = icmp ne i64 %r, 0\n"
        << "  ret i1 %rb\n"
        << "}\n\n";
-
+        // clang-format on
+    }
     // inline function return helper
     ss << "define internal void @vm_inline_return(ptr %vm, i64 %ret_val) alwaysinline {\n"
        << "  %ff_ptr = getelementptr i8, ptr %vm, i64 " << FramesFinishOff << "\n"
@@ -4203,6 +4208,9 @@ bool LlvmModuleEmitter::emit_function(
                 lazy_1slot_gc = true;
             }
         }
+        if (minimal_entry_) {
+            lazy_1slot_gc = false;
+        }
         // cache param 0 shape and property loads for read-only fast functions
         bool p0_readonly_cache = fast_no_stack && f.num_params >= 1 && !raw_int48_params;
         if (p0_readonly_cache) {
@@ -4692,7 +4700,7 @@ bool LlvmModuleEmitter::emit_function(
         }
 
         // Reserve VM stack headroom
-        if (!fast_no_stack && !lazy_1slot_gc) {
+        if (!fast_no_stack && !lazy_1slot_gc && !minimal_entry_) {
             std::string endp_ptr = tmp("rep");
             std::string capp_ptr = tmp("rcp");
             std::string endp = tmp("re");
@@ -6101,6 +6109,15 @@ bool LlvmModuleEmitter::emit_function(
                         if (in.imm_u32 < fm.constants.size()) {
                             const Constant &c = fm.constants[in.imm_u32];
                             if (c.type == Constant::Type::STRING) {
+                                runtime_string_consts_.insert(c.string_idx);
+                                if (minimal_entry_ && debug_codegen_) {
+                                    std::string lit_ptr = tmp("dmlitp");
+                                    std::string lit_val = tmp("dmlitv");
+                                    line("  " + lit_ptr + " = getelementptr inbounds i8, ptr @.mlit_" + std::to_string(c.string_idx) + ", i64 8");
+                                    line("  " + lit_val + " = ptrtoint ptr " + lit_ptr + " to i64");
+                                    vname[vid] = lit_val;
+                                    break;
+                                }
                                 std::string tbl_ptr = tmp("stblp");
                                 std::string tbl = tmp("stbl");
                                 std::string ep = tmp("sep");
@@ -6315,14 +6332,26 @@ bool LlvmModuleEmitter::emit_function(
                         const uint32_t cidx = static_cast<uint32_t>(in.imm_int);
                         std::string boxed;
                         if (cidx < fm.constants.size() && fm.constants[cidx].type == Constant::Type::STRING) {
-                            std::string tbl_ptr = tmp("stblp");
-                            std::string tbl = tmp("stbl");
-                            std::string ep = tmp("sep");
-                            boxed = tmp("sval");
-                            line("  " + tbl_ptr + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMAotStringConstsOff));
-                            line("  " + tbl + " = load ptr, ptr " + tbl_ptr);
-                            line("  " + ep + " = getelementptr i64, ptr " + tbl + ", i64 " + std::to_string(fm.constants[cidx].string_idx));
-                            line("  " + boxed + " = load i64, ptr " + ep);
+                            const uint32_t sidx = fm.constants[cidx].string_idx;
+                            runtime_string_consts_.insert(sidx);
+                            if (minimal_entry_ && debug_codegen_) {
+                                std::string lit_ptr = tmp("dmlitp");
+                                boxed = tmp("dmlitv");
+                                line("  " + lit_ptr + " = getelementptr inbounds i8, ptr @.mlit_" + std::to_string(sidx) + ", i64 8");
+                                line("  " + boxed + " = ptrtoint ptr " + lit_ptr + " to i64");
+                            } else {
+                                std::string tbl_ptr = tmp("stblp");
+                                std::string tbl = tmp("stbl");
+                                std::string ep = tmp("sep");
+                                boxed = tmp("sval");
+                                line("  " + tbl_ptr + " = getelementptr i8, ptr %vm, i64 " + std::to_string(VMAotStringConstsOff));
+                                line("  " + tbl + " = load ptr, ptr " + tbl_ptr);
+                                line("  " + ep + " = getelementptr i64, ptr " + tbl + ", i64 " + std::to_string(sidx));
+                                line("  " + boxed + " = load i64, ptr " + ep);
+                                if (debug_codegen_) {
+                                    line("  store volatile ptr @.dstr_" + std::to_string(sidx) + ", ptr @nari_aot_debug_literal_sink");
+                                }
+                            }
                         } else {
                             boxed = emit_stack_helper("jit_load_const", {}, ", i32 " + std::to_string(cidx), true, Ty::Unknown);
                         }
@@ -9036,7 +9065,11 @@ bool LlvmModuleEmitter::emit_function(
                             if (cin.op == Op::LoadGlobal) {
                                 auto bit = methods.frozen_global_builtins->find(cin.imm_u32);
                                 if (bit != methods.frozen_global_builtins->end()) {
-                                    const std::string thunk = bit->second;
+                                    std::string thunk = bit->second;
+                                    const bool minimal_print = minimal_entry_ && thunk == "nari_aot_bg_builtin_print";
+                                    if (minimal_print) {
+                                        thunk = debug_codegen_ ? "nari_aot_bg_builtin_print_debug" : "nari_aot_bg_builtin_print_min";
+                                    }
                                     direct_builtin_decls_.insert(thunk);
                                     std::string base;
                                     std::string saved_sb = "%sb_idx";
@@ -9063,7 +9096,7 @@ bool LlvmModuleEmitter::emit_function(
                                         line("  " + ep + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(a));
                                         line("  store i64 " + bv + ", ptr " + ep);
                                     }
-                                    if (argc > 0) {
+                                    if (argc > 0 && !minimal_print) {
                                         std::string nend = tmp("bne");
                                         std::string epp = tmp("bepp");
                                         line("  " + nend + " = getelementptr i64, ptr " + base + ", i64 " + std::to_string(argc));
@@ -9071,12 +9104,16 @@ bool LlvmModuleEmitter::emit_function(
                                         line("  store ptr " + nend + ", ptr " + epp);
                                     }
                                     std::string raw = tmp("braw");
-                                    const char *helper = thunk == "nari_aot_bg_builtin_panic" ? "aot_call_builtin_throw" : "aot_call_builtin";
-                                    line(
-                                        "  " + raw + " = call i64 @" + std::string(helper) + "(ptr %vm, ptr @" + thunk + ", ptr " + base + ", i64 " +
-                                        std::to_string(argc) + ")"
-                                    );
-                                    emit_check_bail();
+                                    if (minimal_print) {
+                                        line("  " + raw + " = call i64 @" + thunk + "(ptr null, ptr " + base + ", i64 " + std::to_string(argc) + ", ptr null)");
+                                    } else {
+                                        const char *helper = thunk == "nari_aot_bg_builtin_panic" ? "aot_call_builtin_throw" : "aot_call_builtin";
+                                        line(
+                                            "  " + raw + " = call i64 @" + std::string(helper) + "(ptr %vm, ptr @" + thunk + ", ptr " + base + ", i64 " +
+                                            std::to_string(argc) + ")"
+                                        );
+                                        emit_check_bail();
+                                    }
                                     line(
                                         "  call ptr @vm_reset_stack_end(ptr %vm, i64 " + saved_sb + ", i64 " +
                                         std::to_string((fast_no_stack || lazy_1slot_gc) ? 0 : num_slots) + ")"
@@ -11098,13 +11135,77 @@ void LlvmModuleEmitter::emit_module_entry(
     bool static_metadata,
     bool has_async,
     bool has_delegate,
+    const AotRuntimeFeatures &features,
     const std::string &source_path,
     const std::vector<LlvmFunctionDesc> &functions,
     const std::vector<LlvmLeafDesc> &leaves
 ) {
+    if (static_metadata && features.minimal_entry) {
+        // Debug codegen uses direct literal pointers so disassemblers see string references.
+        const bool debug_literals = features.debug_codegen;
+        std::vector<std::string> literal_names(chunk.strings.size());
+        for (size_t i = 0; i < chunk.strings.size(); ++i) {
+            if (!runtime_string_consts_.count(static_cast<uint32_t>(i))) {
+                continue;
+            }
+            const std::string &text = chunk.strings[i];
+            std::vector<uint8_t> bytes(8 + text.size() + (debug_literals ? 1 : 0), 0);
+            const uint64_t len = static_cast<uint64_t>(text.size());
+            std::memcpy(bytes.data(), &len, sizeof(len));
+            if (!text.empty()) {
+                std::memcpy(bytes.data() + 8, text.data(), text.size());
+            }
+            literal_names[i] = "@.mlit_" + std::to_string(i);
+            emit_private_bytes_global(literal_names[i], bytes.data(), bytes.size(), 8);
+        }
+        if (!debug_literals) {
+            std::string arr;
+            if (chunk.strings.empty()) {
+                arr = "@nari_aot_minimal_strings = private unnamed_addr constant [1 x i64] zeroinitializer, align 8";
+            } else {
+                arr = "@nari_aot_minimal_strings = private unnamed_addr constant [" + std::to_string(chunk.strings.size()) + " x i64] [\n";
+                for (size_t i = 0; i < chunk.strings.size(); ++i) {
+                    if (literal_names[i].empty()) {
+                        arr += "  i64 " + std::to_string(Value::NB_NONE);
+                    } else {
+                        arr += "  i64 add (i64 ptrtoint (ptr " + literal_names[i] + " to i64), i64 " + std::to_string(NARI_AOT_STATIC_STRING_TAG) + ")";
+                    }
+                    arr += (i + 1 < chunk.strings.size()) ? ",\n" : "\n";
+                }
+                arr += "], align 8";
+            }
+            module_globals_.push_back(std::move(arr));
+        }
+
+        std::string main_sym;
+        for (const auto &fd : functions) {
+            if (fd.func_index == chunk.main_func_idx) {
+                main_sym = fd.symbol;
+                break;
+            }
+        }
+        if (main_sym.empty() && !functions.empty()) {
+            main_sym = functions[0].symbol;
+        }
+        line("%struct.NariAotMinimalModule = type { i32, i32, ptr, ptr }");
+        line("@nari_aot_module = private unnamed_addr constant %struct.NariAotMinimalModule {");
+        line("  i32 " + std::to_string(NARI_AOT_ABI_VERSION) + ",");
+        line("  i32 0,");
+        line("  ptr @" + main_sym + ",");
+        line(std::string("  ptr ") + (debug_literals ? "null" : "@nari_aot_minimal_strings"));
+        line("}, align 8");
+        line("define i32 @main(i32 %argc, ptr %argv) {");
+        line("  %rc = call i32 @nari_aot_run_minimal(ptr @nari_aot_module, i32 %argc, ptr %argv)");
+        line("  ret i32 %rc");
+        line("}");
+        emit_common_metadata();
+        prune_unused_declarations();
+        return;
+    }
+
     // Emit chunk_bytes (hybrid builds) or static metadata (pure native builds).
     if (static_metadata) {
-        emit_static_metadata(chunk, has_async, has_delegate);
+        emit_static_metadata(chunk, has_async, has_delegate, features);
     } else if (chunk_bytes.empty()) {
         module_globals_.push_back("@nari_aot_chunk_data = private unnamed_addr constant [1 x i8] zeroinitializer, align 8");
     } else {
