@@ -889,6 +889,8 @@ class VM {
     ValuesList globals;
 #ifndef NARI_AOT_NO_INTERPRETER
     std::vector<TryHandler> try_stack;
+#else
+    alignas(std::vector<TryHandler>) char try_stack_storage[sizeof(std::vector<TryHandler>)];
 #endif
 
     // Static class fields initialization helper
@@ -1089,6 +1091,8 @@ class VM {
     // Last fatal panic text, for host-side recovery diagnostics.
 #ifndef NARI_AOT_NO_INTERPRETER
     std::string last_runtime_error;
+#else
+    alignas(std::string) char last_runtime_error_storage[sizeof(std::string)];
 #endif
 
     // Value returned by the outermost frame, captured when OP_RETURN empties the frame stack.
@@ -1148,6 +1152,8 @@ class VM {
     NariVec<Value> internal_builtins;
 #ifndef NARI_AOT_NO_INTERPRETER
     std::unordered_map<std::string, uint32_t> func_indices;
+#else
+    alignas(std::unordered_map<std::string, uint32_t>) char func_indices_storage[sizeof(std::unordered_map<std::string, uint32_t>)];
 #endif
 #ifdef NARI_AOT_NO_INTERPRETER
     ScriptRuntime *runtime = nullptr;
