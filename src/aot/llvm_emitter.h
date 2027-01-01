@@ -15,6 +15,10 @@
 namespace nari {
 namespace aot {
 
+namespace detail {
+struct LoweringContext;
+}
+
 struct LlvmFunctionDesc {
     uint32_t func_index = 0;
     std::string symbol;
@@ -119,6 +123,7 @@ class LlvmModuleEmitter {
     }
 
   private:
+    friend struct detail::LoweringContext;
     std::string source_name_;
     bool sharded_ = false;
     bool minimal_entry_ = false;

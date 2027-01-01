@@ -974,7 +974,21 @@ if not meson.is_subproject() and not is_emscripten and not target_mcu
         'src/naric.cpp',
     ]
     if aot_supported
-        naric_sources += ['src/aot/aot_compiler.cpp', 'src/aot/llvm_emitter.cpp', 'src/aot/llvm_dyn.cpp']
+        naric_sources += [
+            'src/aot/aot_compiler.cpp',
+            'src/aot/llvm_dyn.cpp',
+            'src/aot/llvm_emitter.cpp',
+            'src/aot/llvm_emitter_analysis.cpp',
+            'src/aot/llvm_emitter_case_call.cpp',
+            'src/aot/llvm_emitter_case_index.cpp',
+            'src/aot/llvm_emitter_case_property.cpp',
+            'src/aot/llvm_emitter_function_analysis.cpp',
+            'src/aot/llvm_emitter_json_analysis.cpp',
+            'src/aot/llvm_emitter_leaf.cpp',
+            'src/aot/llvm_emitter_metadata.cpp',
+            'src/aot/llvm_emitter_module.cpp',
+            'src/aot/llvm_emitter_preamble.cpp',
+        ]
     endif
 
     naric_deps = []
