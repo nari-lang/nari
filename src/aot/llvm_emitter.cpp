@@ -6,6 +6,7 @@
 #include "jit/abi.h"
 #include "jit/ir_build.h"
 #include "runtime.h"
+#include "text_builder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +14,6 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
-#include <sstream>
 #include <unordered_map>
 
 using namespace nari::bytecode;
@@ -532,30 +532,30 @@ void LlvmModuleEmitter::emit_private_bytes_global(const std::string &symbol, con
 }
 
 void LlvmModuleEmitter::emit_preamble() {
-    std::ostringstream ss;
-    ss << "; Nari AOT LLVM IR module\n";
-    ss << "source_filename = \"" << source_name_ << "\"\n";
-    ss << "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n";
-    ss << "target triple = \"x86_64-pc-linux-gnu\"\n\n";
+    TextBuilder ss;
+    ss.append("; Nari AOT LLVM IR module\n");
+    ss.append("source_filename = \"").append(source_name_).append("\"\n");
+    ss.append("target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n");
+    ss.append("target triple = \"x86_64-pc-linux-gnu\"\n\n");
 
     // runtime entry point and LLVM intrinsics
-    ss << "declare i32 @nari_aot_run(ptr, i32, ptr)\n";
-    ss << "declare i32 @nari_aot_run_minimal(ptr, i32, ptr)\n";
-    ss << "declare void @nari_aot_load_types(ptr, ptr)\n";
-    ss << "declare void @nari_aot_load_classes(ptr, ptr)\n";
-    ss << "declare void @nari_aot_load_enums(ptr, ptr)\n";
-    ss << "declare i32 @nari_aot_instantiate_class(ptr, ptr, i64, ptr, i64, ptr)\n";
-    ss << "declare void @nari_aot_register_enums(ptr)\n";
-    ss << "declare ptr @nari_aot_static_fields()\n";
-    ss << "declare void @nari_aot_run_event_loop(ptr)\n";
-    ss << "declare i64 @nari_aot_make_variant(ptr, i64, ptr, i64)\n";
-    ss << "declare i64 @nari_aot_delegate_call(ptr, i64, ptr, i64)\n";
-    ss << "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\n";
+    ss.append("declare i32 @nari_aot_run(ptr, i32, ptr)\n");
+    ss.append("declare i32 @nari_aot_run_minimal(ptr, i32, ptr)\n");
+    ss.append("declare void @nari_aot_load_types(ptr, ptr)\n");
+    ss.append("declare void @nari_aot_load_classes(ptr, ptr)\n");
+    ss.append("declare void @nari_aot_load_enums(ptr, ptr)\n");
+    ss.append("declare i32 @nari_aot_instantiate_class(ptr, ptr, i64, ptr, i64, ptr)\n");
+    ss.append("declare void @nari_aot_register_enums(ptr)\n");
+    ss.append("declare ptr @nari_aot_static_fields()\n");
+    ss.append("declare void @nari_aot_run_event_loop(ptr)\n");
+    ss.append("declare i64 @nari_aot_make_variant(ptr, i64, ptr, i64)\n");
+    ss.append("declare i64 @nari_aot_delegate_call(ptr, i64, ptr, i64)\n");
+    ss.append("declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\n");
 
     // External C runtime helpers (defined in libnari_runtime_min.a / libnari_runtime.a)
     auto declare_fns = [&](const char *ret, const char *params, std::initializer_list<const char *> names) {
         for (const char *name : names) {
-            ss << "declare " << ret << " @" << name << params << "\n";
+            ss.append("declare ").append(ret).append(" @").append(name).append(params).append("\n");
         }
     };
     declare_fns("void", "(ptr, i32)", {"jit_reserve",      "jit_load_const",      "jit_load_var",          "jit_store_var",    "jit_load_global",
@@ -640,603 +640,146 @@ void LlvmModuleEmitter::emit_preamble() {
     declare_fns("i64", "(ptr, i32, i64, i64, i64, i64)", {"jit_make_object_shaped_raw"});
     declare_fns("i64", "(ptr, i32, i64, i64, i64, i64, i64, i64)", {"jit_make_object_shaped_raw6"});
     if (!minimal_entry_) {
-        ss << "declare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n";
-        ss << "declare void @_ZN16GarbageCollector12grow_trackedEv(ptr)\n";
-        ss << "@_ZN16PooledHeapObjectI9ObjectObjE4poolE = external global i8\n";
-        ss << "@_ZN16GarbageCollector9singletonE = external global i8\n";
+        ss.append("declare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n");
+        ss.append("declare void @_ZN16GarbageCollector12grow_trackedEv(ptr)\n");
+        ss.append("@_ZN16PooledHeapObjectI9ObjectObjE4poolE = external global i8\n");
+        ss.append("@_ZN16GarbageCollector9singletonE = external global i8\n");
     }
     declare_fns("ptr", "(ptr, ptr, i32, i64, i64, i64)", {"aot_object_shape_for_site6"});
     declare_fns("i64", "(i32)", {"jit_make_array_reserved_raw"});
     declare_fns("ptr", "(i64)", {"malloc"});
-    ss << "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n\n";
+    ss.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n\n");
 
-    ss << "define internal i64 @nb_box_bool(i1 %b) alwaysinline {\n"
-       << "  %z = zext i1 %b to i64\n"
-       << "  %r = or i64 %z, " << nb.bool_tag << "\n"
-       << "  ret i64 %r\n"
-       << "}\n\n";
+    ss.append("define internal i64 @nb_box_bool(i1 %b) alwaysinline {\n")
+        .append("  %z = zext i1 %b to i64\n")
+        .append("  %r = or i64 %z, ")
+        .append(nb.bool_tag)
+        .append("\n")
+        .append("  ret i64 %r\n")
+        .append("}\n\n");
 
     if (!minimal_entry_) {
         // clang-format off
     // cold slow paths for dynamic arithmetic
     for (const char *opname : {"add", "sub", "mul", "mod"}) {
-        ss << "define internal i64 @aot_dyn_" << opname << "_slow(ptr %vm, i64 %a, i64 %b) #0 noinline {\n"
-           << "  %bgp = getelementptr i8, ptr %vm, i64 " << VMStackStartOff << "\n"
-           << "  %edp = getelementptr i8, ptr %vm, i64 " << VMStackFinishOff << "\n"
-           << "  %bg = load ptr, ptr %bgp\n"
-           << "  %ed = load ptr, ptr %edp\n"
-           << "  %bgi = ptrtoint ptr %bg to i64\n"
-           << "  %edi = ptrtoint ptr %ed to i64\n"
-           << "  %df = sub i64 %edi, %bgi\n"
-           << "  %sb = lshr i64 %df, 3\n"
-           << "  store i64 %a, ptr %ed\n"
-           << "  %p1 = getelementptr i64, ptr %ed, i64 1\n"
-           << "  store i64 %b, ptr %p1\n"
-           << "  %ne = getelementptr i64, ptr %ed, i64 2\n"
-           << "  store ptr %ne, ptr %edp\n"
-           << "  call void @jit_" << opname << "_op(ptr %vm)\n"
-           << "  %bg2 = load ptr, ptr %bgp\n"
-           << "  %ed2 = load ptr, ptr %edp\n"
-           << "  %top = getelementptr i8, ptr %ed2, i64 -8\n"
-           << "  %res = load i64, ptr %top\n"
-           << "  %rst = getelementptr i64, ptr %bg2, i64 %sb\n"
-           << "  store ptr %rst, ptr %edp\n"
-           << "  ret i64 %res\n"
-           << "}\n\n";
+        ss.append("define internal i64 @aot_dyn_").append(opname).append("_slow(ptr %vm, i64 %a, i64 %b) #0 noinline {\n").append("  %bgp = getelementptr i8, ptr %vm, i64 ").append(VMStackStartOff).append("\n").append("  %edp = getelementptr i8, ptr %vm, i64 ").append(VMStackFinishOff).append("\n").append("  %bg = load ptr, ptr %bgp\n").append("  %ed = load ptr, ptr %edp\n").append("  %bgi = ptrtoint ptr %bg to i64\n").append("  %edi = ptrtoint ptr %ed to i64\n").append("  %df = sub i64 %edi, %bgi\n").append("  %sb = lshr i64 %df, 3\n").append("  store i64 %a, ptr %ed\n").append("  %p1 = getelementptr i64, ptr %ed, i64 1\n").append("  store i64 %b, ptr %p1\n").append("  %ne = getelementptr i64, ptr %ed, i64 2\n").append("  store ptr %ne, ptr %edp\n").append("  call void @jit_").append(opname).append("_op(ptr %vm)\n").append("  %bg2 = load ptr, ptr %bgp\n").append("  %ed2 = load ptr, ptr %edp\n").append("  %top = getelementptr i8, ptr %ed2, i64 -8\n").append("  %res = load i64, ptr %top\n").append("  %rst = getelementptr i64, ptr %bg2, i64 %sb\n").append("  store ptr %rst, ptr %edp\n").append("  ret i64 %res\n").append("}\n\n");
     }
 
     // Cold growth helpers for local int arrays return updated
     // { ptr, cap } / { ptr, len, cap } by value so allocas stay in registers.
     auto emit_ua_grow = [&](const char *fname, int elem_shift) {
-        ss << "define internal { ptr, i64 } @" << fname << "(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n"
-           << "  %dbl = shl i64 %cap, 1\n"
-           << "  %gt = icmp sgt i64 %dbl, %need\n"
-           << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
-           << "  %bytes = shl i64 %ncap, " << elem_shift << "\n"
-           << "  %is_st = icmp eq ptr %cur, %sbuf\n"
-           << "  br i1 %is_st, label %from_stack, label %from_heap\n"
-           << "from_stack:\n"
-           << "  %nb = call ptr @malloc(i64 %bytes)\n"
-           << "  %cbytes = shl i64 %len, " << elem_shift << "\n"
-           << "  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n"
-           << "  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n"
-           << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n"
-           << "  ret { ptr, i64 } %r2\n"
-           << "from_heap:\n"
-           << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
-           << "  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
-           << "  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n"
-           << "  ret { ptr, i64 } %r4\n"
-           << "}\n\n";
+        ss.append("define internal { ptr, i64 } @").append(fname).append("(ptr %cur, ptr %sbuf, i64 %len, i64 %cap, i64 %need) #0 noinline {\n").append("  %dbl = shl i64 %cap, 1\n").append("  %gt = icmp sgt i64 %dbl, %need\n").append("  %ncap = select i1 %gt, i64 %dbl, i64 %need\n").append("  %bytes = shl i64 %ncap, ").append(elem_shift).append("\n").append("  %is_st = icmp eq ptr %cur, %sbuf\n").append("  br i1 %is_st, label %from_stack, label %from_heap\n").append("from_stack:\n").append("  %nb = call ptr @malloc(i64 %bytes)\n").append("  %cbytes = shl i64 %len, ").append(elem_shift).append("\n").append("  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %sbuf, i64 %cbytes, i1 false)\n").append("  %r1 = insertvalue { ptr, i64 } undef, ptr %nb, 0\n").append("  %r2 = insertvalue { ptr, i64 } %r1, i64 %ncap, 1\n").append("  ret { ptr, i64 } %r2\n").append("from_heap:\n").append("  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n").append("  %r3 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n").append("  %r4 = insertvalue { ptr, i64 } %r3, i64 %ncap, 1\n").append("  ret { ptr, i64 } %r4\n").append("}\n\n");
     };
     emit_ua_grow("aot_ua_grow", 3);
     emit_ua_grow("aot_ua_grow32", 2);
 
-    ss << "define internal void @aot_ua_free(ptr %cur, ptr %sbuf) alwaysinline {\n"
-       << "  %is_st = icmp eq ptr %cur, %sbuf\n"
-       << "  br i1 %is_st, label %done, label %do_free, !prof !7\n"
-       << "do_free:\n"
-       << "  call void @free(ptr %cur)\n"
-       << "  br label %done\n"
-       << "done:\n"
-       << "  ret void\n"
-       << "}\n\n";
+    ss.append("define internal void @aot_ua_free(ptr %cur, ptr %sbuf) alwaysinline {\n").append("  %is_st = icmp eq ptr %cur, %sbuf\n").append("  br i1 %is_st, label %done, label %do_free, !prof !7\n").append("do_free:\n").append("  call void @free(ptr %cur)\n").append("  br label %done\n").append("done:\n").append("  ret void\n").append("}\n\n");
 
-    ss << "define internal { ptr, i64 } @aot_f2d_grow(ptr %cur, i64 %cap, i64 %need, i64 %esz) #0 noinline {\n"
-       << "  %dbl = shl i64 %cap, 1\n"
-       << "  %gt = icmp sgt i64 %dbl, %need\n"
-       << "  %ncap = select i1 %gt, i64 %dbl, i64 %need\n"
-       << "  %min_gt = icmp sgt i64 %ncap, 256\n"
-       << "  %fcap = select i1 %min_gt, i64 %ncap, i64 256\n"
-       << "  %bytes = mul i64 %fcap, %esz\n"
-       << "  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n"
-       << "  %r1 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n"
-       << "  %r2 = insertvalue { ptr, i64 } %r1, i64 %fcap, 1\n"
-       << "  ret { ptr, i64 } %r2\n"
-       << "}\n\n";
+    ss.append("define internal { ptr, i64 } @aot_f2d_grow(ptr %cur, i64 %cap, i64 %need, i64 %esz) #0 noinline {\n").append("  %dbl = shl i64 %cap, 1\n").append("  %gt = icmp sgt i64 %dbl, %need\n").append("  %ncap = select i1 %gt, i64 %dbl, i64 %need\n").append("  %min_gt = icmp sgt i64 %ncap, 256\n").append("  %fcap = select i1 %min_gt, i64 %ncap, i64 256\n").append("  %bytes = mul i64 %fcap, %esz\n").append("  %rb = call ptr @realloc(ptr %cur, i64 %bytes)\n").append("  %r1 = insertvalue { ptr, i64 } undef, ptr %rb, 0\n").append("  %r2 = insertvalue { ptr, i64 } %r1, i64 %fcap, 1\n").append("  ret { ptr, i64 } %r2\n").append("}\n\n");
 
     auto emit_ua_store_slow = [&](const char *fname, const char *grow_fn, const char *ety, const char *vty, const char *extra_sig, const char *hole_store) {
-        ss << "define internal { ptr, i64, i64 } @" << fname << "(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, " << vty << " %val" << extra_sig
-           << ") #0 noinline {\n"
-           << "  %nn = icmp sge i64 %idx, 0\n"
-           << "  br i1 %nn, label %grow, label %neg\n"
-           << "grow:\n"
-           << "  %need = add i64 %idx, 1\n"
-           << "  %ok = icmp ule i64 %need, %cap\n"
-           << "  br i1 %ok, label %fill_init, label %do_grow\n"
-           << "do_grow:\n"
-           << "  %gr = call { ptr, i64 } @" << grow_fn << "(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n"
-           << "  %gp = extractvalue { ptr, i64 } %gr, 0\n"
-           << "  %gc = extractvalue { ptr, i64 } %gr, 1\n"
-           << "  br label %fill_init\n"
-           << "fill_init:\n"
-           << "  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n"
-           << "  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n"
-           << "  br label %fill_loop\n"
-           << "fill_loop:\n"
-           << "  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n"
-           << "  %fc = icmp slt i64 %fi, %idx\n"
-           << "  br i1 %fc, label %fill_step, label %write_ext\n"
-           << "fill_step:\n"
-           << "  %fep = getelementptr inbounds " << ety << ", ptr %fp, i64 %fi\n"
-           << "  store " << hole_store << ", ptr %fep\n"
-           << "  %fi1 = add i64 %fi, 1\n"
-           << "  br label %fill_loop\n"
-           << "write_ext:\n"
-           << "  %wep = getelementptr inbounds " << ety << ", ptr %fp, i64 %idx\n"
-           << "  store " << vty << " %val, ptr %wep\n"
-           << "  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n"
-           << "  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n"
-           << "  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n"
-           << "  ret { ptr, i64, i64 } %w3\n"
-           << "neg:\n"
-           << "  %nidx = add i64 %idx, %ln\n"
-           << "  %ninb = icmp ult i64 %nidx, %ln\n"
-           << "  br i1 %ninb, label %neg_ok, label %done\n"
-           << "neg_ok:\n"
-           << "  %nep = getelementptr inbounds " << ety << ", ptr %p, i64 %nidx\n"
-           << "  store " << vty << " %val, ptr %nep\n"
-           << "  br label %done\n"
-           << "done:\n"
-           << "  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n"
-           << "  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n"
-           << "  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n"
-           << "  ret { ptr, i64, i64 } %d3\n"
-           << "}\n\n";
+        ss.append("define internal { ptr, i64, i64 } @").append(fname).append("(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %idx, ").append(vty).append(" %val").append(extra_sig).append(") #0 noinline {\n").append("  %nn = icmp sge i64 %idx, 0\n").append("  br i1 %nn, label %grow, label %neg\n").append("grow:\n").append("  %need = add i64 %idx, 1\n").append("  %ok = icmp ule i64 %need, %cap\n").append("  br i1 %ok, label %fill_init, label %do_grow\n").append("do_grow:\n").append("  %gr = call { ptr, i64 } @").append(grow_fn).append("(ptr %p, ptr %sbuf, i64 %ln, i64 %cap, i64 %need)\n").append("  %gp = extractvalue { ptr, i64 } %gr, 0\n").append("  %gc = extractvalue { ptr, i64 } %gr, 1\n").append("  br label %fill_init\n").append("fill_init:\n").append("  %fp = phi ptr [ %p, %grow ], [ %gp, %do_grow ]\n").append("  %fc_out = phi i64 [ %cap, %grow ], [ %gc, %do_grow ]\n").append("  br label %fill_loop\n").append("fill_loop:\n").append("  %fi = phi i64 [ %ln, %fill_init ], [ %fi1, %fill_step ]\n").append("  %fc = icmp slt i64 %fi, %idx\n").append("  br i1 %fc, label %fill_step, label %write_ext\n").append("fill_step:\n").append("  %fep = getelementptr inbounds ").append(ety).append(", ptr %fp, i64 %fi\n").append("  store ").append(hole_store).append(", ptr %fep\n").append("  %fi1 = add i64 %fi, 1\n").append("  br label %fill_loop\n").append("write_ext:\n").append("  %wep = getelementptr inbounds ").append(ety).append(", ptr %fp, i64 %idx\n").append("  store ").append(vty).append(" %val, ptr %wep\n").append("  %w1 = insertvalue { ptr, i64, i64 } undef, ptr %fp, 0\n").append("  %w2 = insertvalue { ptr, i64, i64 } %w1, i64 %need, 1\n").append("  %w3 = insertvalue { ptr, i64, i64 } %w2, i64 %fc_out, 2\n").append("  ret { ptr, i64, i64 } %w3\n").append("neg:\n").append("  %nidx = add i64 %idx, %ln\n").append("  %ninb = icmp ult i64 %nidx, %ln\n").append("  br i1 %ninb, label %neg_ok, label %done\n").append("neg_ok:\n").append("  %nep = getelementptr inbounds ").append(ety).append(", ptr %p, i64 %nidx\n").append("  store ").append(vty).append(" %val, ptr %nep\n").append("  br label %done\n").append("done:\n").append("  %d1 = insertvalue { ptr, i64, i64 } undef, ptr %p, 0\n").append("  %d2 = insertvalue { ptr, i64, i64 } %d1, i64 %ln, 1\n").append("  %d3 = insertvalue { ptr, i64, i64 } %d2, i64 %cap, 2\n").append("  ret { ptr, i64, i64 } %d3\n").append("}\n\n");
     };
     emit_ua_store_slow("aot_ua_store_slow", "aot_ua_grow", "i64", "i64", ", i64 %hole", "i64 %hole");
     emit_ua_store_slow("aot_ua_store_slow32", "aot_ua_grow32", "i32", "i32", "", "i32 -2147483648");
 
     // inline NaN boxing and VM helpers
-    ss << "define internal i64 @nb_box_int(i64 %v) alwaysinline {\n"
-       << "  %m = and i64 %v, " << nb.ptr_mask << "\n"
-       << "  %r = or i64 %m, " << nb.int_tag << "\n"
-       << "  ret i64 %r\n"
-       << "}\n\n";
+    ss.append("define internal i64 @nb_box_int(i64 %v) alwaysinline {\n").append("  %m = and i64 %v, ").append(nb.ptr_mask).append("\n").append("  %r = or i64 %m, ").append(nb.int_tag).append("\n").append("  ret i64 %r\n").append("}\n\n");
 
-    ss << "define internal i64 @nb_unbox_int(i64 %v) alwaysinline {\n"
-       << "  %s = shl i64 %v, 16\n"
-       << "  %r = ashr i64 %s, 16\n"
-       << "  ret i64 %r\n"
-       << "}\n\n";
+    ss.append("define internal i64 @nb_unbox_int(i64 %v) alwaysinline {\n").append("  %s = shl i64 %v, 16\n").append("  %r = ashr i64 %s, 16\n").append("  ret i64 %r\n").append("}\n\n");
 
-    ss << "define internal i1 @nb_is_int(i64 %v) alwaysinline {\n"
-       << "  %t = lshr i64 %v, 48\n"
-       << "  %r = icmp eq i64 %t, " << tag._int << "\n"
-       << "  ret i1 %r\n"
-       << "}\n\n";
+    ss.append("define internal i1 @nb_is_int(i64 %v) alwaysinline {\n").append("  %t = lshr i64 %v, 48\n").append("  %r = icmp eq i64 %t, ").append(tag._int).append("\n").append("  ret i1 %r\n").append("}\n\n");
 
     const uint64_t heap_tag_bits = static_cast<uint64_t>(tag._heap) << 48;
-    ss << "define internal i1 @nb_is_heap(i64 %v) alwaysinline {\n"
-       << "  %d = xor i64 %v, " << heap_tag_bits << "\n"
-       << "  %r = icmp ult i64 %d, " << (nb.ptr_mask + 1ULL) << "\n"
-       << "  ret i1 %r\n"
-       << "}\n\n";
+    ss.append("define internal i1 @nb_is_heap(i64 %v) alwaysinline {\n").append("  %d = xor i64 %v, ").append(heap_tag_bits).append("\n").append("  %r = icmp ult i64 %d, ").append((nb.ptr_mask + 1ULL)).append("\n").append("  ret i1 %r\n").append("}\n\n");
 
     // Inline the always-inline object allocation fast path so LTO-only
     // allocation inlining is preserved with native shard objects.
-    ss << "define internal i64 @aot_make_object_shaped_direct(ptr %shape, i32 %size, i64 %v0, i64 %v1, i64 %v2, i64 %v3) alwaysinline {\n"
-       << "entry:\n"
-       << "  %pool_cur_p = getelementptr inbounds i8, ptr @_ZN16PooledHeapObjectI9ObjectObjE4poolE, i64 8\n"
-       << "  %pool_cur = load ptr, ptr %pool_cur_p, align 8\n"
-       << "  %pool_beg = load ptr, ptr @_ZN16PooledHeapObjectI9ObjectObjE4poolE, align 8\n"
-       << "  %has_free = icmp ne ptr %pool_cur, %pool_beg\n"
-       << "  br i1 %has_free, label %pop, label %slow, !prof !7\n"
-       << "pop:\n"
-       << "  %cur_i = ptrtoint ptr %pool_cur to i64\n"
-       << "  %beg_i = ptrtoint ptr %pool_beg to i64\n"
-       << "  %span = sub i64 %cur_i, %beg_i\n"
-       << "  %far = icmp sgt i64 %span, 24\n"
-       << "  br i1 %far, label %prefetch, label %next_slot, !prof !7\n"
-       << "prefetch:\n"
-       << "  %pf_slot = getelementptr i8, ptr %pool_cur, i64 -32\n"
-       << "  %pf_obj = load ptr, ptr %pf_slot, align 8\n"
-       << "  call void @llvm.prefetch.p0(ptr %pf_obj, i32 1, i32 3, i32 1)\n"
-       << "  %pf_obj2 = getelementptr i8, ptr %pf_obj, i64 64\n"
-       << "  call void @llvm.prefetch.p0(ptr %pf_obj2, i32 1, i32 3, i32 1)\n"
-       << "  br label %next_slot\n"
-       << "next_slot:\n"
-       << "  %slot = getelementptr i8, ptr %pool_cur, i64 -8\n"
-       << "  store ptr %slot, ptr %pool_cur_p, align 8\n"
-       << "  %oobj = load ptr, ptr %slot, align 8\n"
-       << "  %nonnull = icmp ne ptr %oobj, null\n"
-       << "  br i1 %nonnull, label %chk_fast, label %undo_slow, !prof !7\n"
-       << "chk_fast:\n"
-       << "  %fast_p = getelementptr inbounds i8, ptr %oobj, i64 3\n"
-       << "  %fast_v = load i8, ptr %fast_p, align 1\n"
-       << "  %is_fast = icmp eq i8 %fast_v, 1\n"
-       << "  br i1 %is_fast, label %fast, label %undo_slow, !prof !7\n"
-       << "undo_slow:\n"
-       << "  store ptr %pool_cur, ptr %pool_cur_p, align 8\n"
-       << "  br label %slow\n"
-       << "slow:\n"
-       << "  %slow_v = call i64 @jit_make_object_shaped_raw(ptr %shape, i32 %size, i64 %v0, i64 %v1, i64 %v2, i64 %v3)\n"
-       << "  ret i64 %slow_v\n"
-       << "fast:\n"
-       << "  %shape_p = getelementptr inbounds i8, ptr %oobj, i64 16\n"
-       << "  store ptr %shape, ptr %shape_p, align 8\n"
-       << "  %dst = getelementptr inbounds i8, ptr %oobj, i64 24\n"
-       << "  %sz64 = zext i32 %size to i64\n"
-       << "  %sz8 = shl nuw nsw i64 %sz64, 3\n"
-       << "  %end = getelementptr inbounds i8, ptr %dst, i64 %sz8\n"
-       << "  %end_p = getelementptr inbounds i8, ptr %oobj, i64 80\n"
-       << "  store ptr %end, ptr %end_p, align 8\n"
-       << "  %ver_p = getelementptr inbounds i8, ptr %oobj, i64 120\n"
-       << "  %ver = load i32, ptr %ver_p, align 8\n"
-       << "  %ver_ok = icmp eq i32 %ver, %size\n"
-       << "  br i1 %ver_ok, label %fields, label %set_ver, !prof !7\n"
-       << "set_ver:\n"
-       << "  store i32 %size, ptr %ver_p, align 8\n"
-       << "  br label %fields\n"
-       << "fields:\n"
-       << "  %ge1 = icmp uge i32 %size, 1\n"
-       << "  br i1 %ge1, label %st0, label %tracking\n"
-       << "st0:\n"
-       << "  store i64 %v0, ptr %dst, align 8\n"
-       << "  %ge2 = icmp uge i32 %size, 2\n"
-       << "  br i1 %ge2, label %st1, label %tracking\n"
-       << "st1:\n"
-       << "  %dst1 = getelementptr inbounds i8, ptr %dst, i64 8\n"
-       << "  store i64 %v1, ptr %dst1, align 8\n"
-       << "  %ge3 = icmp uge i32 %size, 3\n"
-       << "  br i1 %ge3, label %st2, label %tracking\n"
-       << "st2:\n"
-       << "  %dst2 = getelementptr inbounds i8, ptr %dst, i64 16\n"
-       << "  store i64 %v2, ptr %dst2, align 8\n"
-       << "  %ge4 = icmp uge i32 %size, 4\n"
-       << "  br i1 %ge4, label %st3, label %tracking\n"
-       << "st3:\n"
-       << "  %dst3 = getelementptr inbounds i8, ptr %dst, i64 24\n"
-       << "  store i64 %v3, ptr %dst3, align 8\n"
-       << "  br label %tracking\n"
-       << "tracking:\n"
-       << "  %est_sh = shl nuw i32 %size, 3\n"
-       << "  %est32 = add nuw i32 %est_sh, 128\n"
-       << "  %en_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 129\n"
-       << "  %en_v = load i8, ptr %en_p, align 1\n"
-       << "  %enabled = icmp ne i8 %en_v, 0\n"
-       << "  br i1 %enabled, label %track, label %done, !prof !7\n"
-       << "track:\n"
-       << "  %count_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 16\n"
-       << "  %cap_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 24\n"
-       << "  %count = load i64, ptr %count_p, align 8\n"
-       << "  %cap = load i64, ptr %cap_p, align 8\n"
-       << "  %has_cap = icmp ult i64 %count, %cap\n"
-       << "  br i1 %has_cap, label %record, label %grow, !prof !7\n"
-       << "grow:\n"
-       << "  call void @_ZN16GarbageCollector12grow_trackedEv(ptr @_ZN16GarbageCollector9singletonE)\n"
-       << "  br label %record\n"
-       << "record:\n"
-       << "  %est_p = getelementptr inbounds i8, ptr %oobj, i64 4\n"
-       << "  store i32 %est32, ptr %est_p, align 4\n"
-       << "  %idx_p = getelementptr inbounds i8, ptr %oobj, i64 8\n"
-       << "  store i64 %count, ptr %idx_p, align 8\n"
-       << "  %tracked_p = getelementptr inbounds i8, ptr %oobj, i64 2\n"
-       << "  store i8 1, ptr %tracked_p, align 2\n"
-       << "  %objs = load ptr, ptr @_ZN16GarbageCollector9singletonE, align 8\n"
-       << "  %objs_e = getelementptr inbounds i64, ptr %objs, i64 %count\n"
-       << "  store ptr %oobj, ptr %objs_e, align 8\n"
-       << "  %fbits = and i32 %size, 7\n"
-       << "  %fl_sh = shl nuw i32 %fbits, 2\n"
-       << "  %fl32 = or i32 %fl_sh, 2\n"
-       << "  %fl8 = trunc i32 %fl32 to i8\n"
-       << "  %fls_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 8\n"
-       << "  %fls = load ptr, ptr %fls_p, align 8\n"
-       << "  %fls_e = getelementptr inbounds i8, ptr %fls, i64 %count\n"
-       << "  store i8 %fl8, ptr %fls_e, align 1\n"
-       << "  %next = add i64 %count, 1\n"
-       << "  store i64 %next, ptr %count_p, align 8\n"
-       << "  %ac_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 104\n"
-       << "  %ac = load i64, ptr %ac_p, align 8\n"
-       << "  %ac1 = add i64 %ac, 1\n"
-       << "  store i64 %ac1, ptr %ac_p, align 8\n"
-       << "  %ta_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 152\n"
-       << "  %ta = load i64, ptr %ta_p, align 8\n"
-       << "  %ta1 = add i64 %ta, 1\n"
-       << "  store i64 %ta1, ptr %ta_p, align 8\n"
-       << "  %em_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 184\n"
-       << "  %em = load i64, ptr %em_p, align 8\n"
-       << "  %est64 = zext i32 %est32 to i64\n"
-       << "  %em1 = add i64 %em, %est64\n"
-       << "  store i64 %em1, ptr %em_p, align 8\n"
-       << "  %ct_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 120\n"
-       << "  %target = load i64, ptr %ct_p, align 8\n"
-       << "  %over_target = icmp uge i64 %next, %target\n"
-       << "  br i1 %over_target, label %trigger, label %check_mem\n"
-       << "check_mem:\n"
-       << "  %mt_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 176\n"
-       << "  %mt = load i64, ptr %mt_p, align 8\n"
-       << "  %mt_on = icmp ne i64 %mt, 0\n"
-       << "  %over_mem = icmp ugt i64 %em1, %mt\n"
-       << "  %trig2 = and i1 %mt_on, %over_mem\n"
-       << "  br i1 %trig2, label %trigger, label %done, !prof !7\n"
-       << "trigger:\n"
-       << "  %tr_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 128\n"
-       << "  store i8 1, ptr %tr_p, align 1\n"
-       << "  br label %done\n"
-       << "done:\n"
-       << "  %o_int = ptrtoint ptr %oobj to i64\n"
-       << "  %tagged = or i64 %o_int, " << heap_tag_bits << "\n"
-       << "  ret i64 %tagged\n"
-       << "}\n\n";
+    ss.append("define internal i64 @aot_make_object_shaped_direct(ptr %shape, i32 %size, i64 %v0, i64 %v1, i64 %v2, i64 %v3) alwaysinline {\n").append("entry:\n").append("  %pool_cur_p = getelementptr inbounds i8, ptr @_ZN16PooledHeapObjectI9ObjectObjE4poolE, i64 8\n").append("  %pool_cur = load ptr, ptr %pool_cur_p, align 8\n").append("  %pool_beg = load ptr, ptr @_ZN16PooledHeapObjectI9ObjectObjE4poolE, align 8\n").append("  %has_free = icmp ne ptr %pool_cur, %pool_beg\n").append("  br i1 %has_free, label %pop, label %slow, !prof !7\n").append("pop:\n").append("  %cur_i = ptrtoint ptr %pool_cur to i64\n").append("  %beg_i = ptrtoint ptr %pool_beg to i64\n").append("  %span = sub i64 %cur_i, %beg_i\n").append("  %far = icmp sgt i64 %span, 24\n").append("  br i1 %far, label %prefetch, label %next_slot, !prof !7\n").append("prefetch:\n").append("  %pf_slot = getelementptr i8, ptr %pool_cur, i64 -32\n").append("  %pf_obj = load ptr, ptr %pf_slot, align 8\n").append("  call void @llvm.prefetch.p0(ptr %pf_obj, i32 1, i32 3, i32 1)\n").append("  %pf_obj2 = getelementptr i8, ptr %pf_obj, i64 64\n").append("  call void @llvm.prefetch.p0(ptr %pf_obj2, i32 1, i32 3, i32 1)\n").append("  br label %next_slot\n").append("next_slot:\n").append("  %slot = getelementptr i8, ptr %pool_cur, i64 -8\n").append("  store ptr %slot, ptr %pool_cur_p, align 8\n").append("  %oobj = load ptr, ptr %slot, align 8\n").append("  %nonnull = icmp ne ptr %oobj, null\n").append("  br i1 %nonnull, label %chk_fast, label %undo_slow, !prof !7\n").append("chk_fast:\n").append("  %fast_p = getelementptr inbounds i8, ptr %oobj, i64 3\n").append("  %fast_v = load i8, ptr %fast_p, align 1\n").append("  %is_fast = icmp eq i8 %fast_v, 1\n").append("  br i1 %is_fast, label %fast, label %undo_slow, !prof !7\n").append("undo_slow:\n").append("  store ptr %pool_cur, ptr %pool_cur_p, align 8\n").append("  br label %slow\n").append("slow:\n").append("  %slow_v = call i64 @jit_make_object_shaped_raw(ptr %shape, i32 %size, i64 %v0, i64 %v1, i64 %v2, i64 %v3)\n").append("  ret i64 %slow_v\n").append("fast:\n").append("  %shape_p = getelementptr inbounds i8, ptr %oobj, i64 16\n").append("  store ptr %shape, ptr %shape_p, align 8\n").append("  %dst = getelementptr inbounds i8, ptr %oobj, i64 24\n").append("  %sz64 = zext i32 %size to i64\n").append("  %sz8 = shl nuw nsw i64 %sz64, 3\n").append("  %end = getelementptr inbounds i8, ptr %dst, i64 %sz8\n").append("  %end_p = getelementptr inbounds i8, ptr %oobj, i64 80\n").append("  store ptr %end, ptr %end_p, align 8\n").append("  %ver_p = getelementptr inbounds i8, ptr %oobj, i64 120\n").append("  %ver = load i32, ptr %ver_p, align 8\n").append("  %ver_ok = icmp eq i32 %ver, %size\n").append("  br i1 %ver_ok, label %fields, label %set_ver, !prof !7\n").append("set_ver:\n").append("  store i32 %size, ptr %ver_p, align 8\n").append("  br label %fields\n").append("fields:\n").append("  %ge1 = icmp uge i32 %size, 1\n").append("  br i1 %ge1, label %st0, label %tracking\n").append("st0:\n").append("  store i64 %v0, ptr %dst, align 8\n").append("  %ge2 = icmp uge i32 %size, 2\n").append("  br i1 %ge2, label %st1, label %tracking\n").append("st1:\n").append("  %dst1 = getelementptr inbounds i8, ptr %dst, i64 8\n").append("  store i64 %v1, ptr %dst1, align 8\n").append("  %ge3 = icmp uge i32 %size, 3\n").append("  br i1 %ge3, label %st2, label %tracking\n").append("st2:\n").append("  %dst2 = getelementptr inbounds i8, ptr %dst, i64 16\n").append("  store i64 %v2, ptr %dst2, align 8\n").append("  %ge4 = icmp uge i32 %size, 4\n").append("  br i1 %ge4, label %st3, label %tracking\n").append("st3:\n").append("  %dst3 = getelementptr inbounds i8, ptr %dst, i64 24\n").append("  store i64 %v3, ptr %dst3, align 8\n").append("  br label %tracking\n").append("tracking:\n").append("  %est_sh = shl nuw i32 %size, 3\n").append("  %est32 = add nuw i32 %est_sh, 128\n").append("  %en_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 129\n").append("  %en_v = load i8, ptr %en_p, align 1\n").append("  %enabled = icmp ne i8 %en_v, 0\n").append("  br i1 %enabled, label %track, label %done, !prof !7\n").append("track:\n").append("  %count_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 16\n").append("  %cap_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 24\n").append("  %count = load i64, ptr %count_p, align 8\n").append("  %cap = load i64, ptr %cap_p, align 8\n").append("  %has_cap = icmp ult i64 %count, %cap\n").append("  br i1 %has_cap, label %record, label %grow, !prof !7\n").append("grow:\n").append("  call void @_ZN16GarbageCollector12grow_trackedEv(ptr @_ZN16GarbageCollector9singletonE)\n").append("  br label %record\n").append("record:\n").append("  %est_p = getelementptr inbounds i8, ptr %oobj, i64 4\n").append("  store i32 %est32, ptr %est_p, align 4\n").append("  %idx_p = getelementptr inbounds i8, ptr %oobj, i64 8\n").append("  store i64 %count, ptr %idx_p, align 8\n").append("  %tracked_p = getelementptr inbounds i8, ptr %oobj, i64 2\n").append("  store i8 1, ptr %tracked_p, align 2\n").append("  %objs = load ptr, ptr @_ZN16GarbageCollector9singletonE, align 8\n").append("  %objs_e = getelementptr inbounds i64, ptr %objs, i64 %count\n").append("  store ptr %oobj, ptr %objs_e, align 8\n").append("  %fbits = and i32 %size, 7\n").append("  %fl_sh = shl nuw i32 %fbits, 2\n").append("  %fl32 = or i32 %fl_sh, 2\n").append("  %fl8 = trunc i32 %fl32 to i8\n").append("  %fls_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 8\n").append("  %fls = load ptr, ptr %fls_p, align 8\n").append("  %fls_e = getelementptr inbounds i8, ptr %fls, i64 %count\n").append("  store i8 %fl8, ptr %fls_e, align 1\n").append("  %next = add i64 %count, 1\n").append("  store i64 %next, ptr %count_p, align 8\n").append("  %ac_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 104\n").append("  %ac = load i64, ptr %ac_p, align 8\n").append("  %ac1 = add i64 %ac, 1\n").append("  store i64 %ac1, ptr %ac_p, align 8\n").append("  %ta_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 152\n").append("  %ta = load i64, ptr %ta_p, align 8\n").append("  %ta1 = add i64 %ta, 1\n").append("  store i64 %ta1, ptr %ta_p, align 8\n").append("  %em_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 184\n").append("  %em = load i64, ptr %em_p, align 8\n").append("  %est64 = zext i32 %est32 to i64\n").append("  %em1 = add i64 %em, %est64\n").append("  store i64 %em1, ptr %em_p, align 8\n").append("  %ct_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 120\n").append("  %target = load i64, ptr %ct_p, align 8\n").append("  %over_target = icmp uge i64 %next, %target\n").append("  br i1 %over_target, label %trigger, label %check_mem\n").append("check_mem:\n").append("  %mt_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 176\n").append("  %mt = load i64, ptr %mt_p, align 8\n").append("  %mt_on = icmp ne i64 %mt, 0\n").append("  %over_mem = icmp ugt i64 %em1, %mt\n").append("  %trig2 = and i1 %mt_on, %over_mem\n").append("  br i1 %trig2, label %trigger, label %done, !prof !7\n").append("trigger:\n").append("  %tr_p = getelementptr inbounds i8, ptr @_ZN16GarbageCollector9singletonE, i64 128\n").append("  store i8 1, ptr %tr_p, align 1\n").append("  br label %done\n").append("done:\n").append("  %o_int = ptrtoint ptr %oobj to i64\n").append("  %tagged = or i64 %o_int, ").append(heap_tag_bits).append("\n").append("  ret i64 %tagged\n").append("}\n\n");
 
     // shared helpers for global loads, property loads and dynamic arithmetic
-    ss << "define internal i64 @aot_load_global(ptr %vm, i32 %idx) {\n"
-       << "  %i64 = zext i32 %idx to i64\n"
-       << "  %vbp = getelementptr inbounds i8, ptr %vm, i64 " << VMGlobalCacheValidStartOff << "\n"
-       << "  %vep = getelementptr inbounds i8, ptr %vm, i64 " << VMGlobalCacheValidFinishOff << "\n"
-       << "  %vb = load ptr, ptr %vbp\n"
-       << "  %ve = load ptr, ptr %vep\n"
-       << "  %vbi = ptrtoint ptr %vb to i64\n"
-       << "  %vei = ptrtoint ptr %ve to i64\n"
-       << "  %vlen = sub i64 %vei, %vbi\n"
-       << "  %inb = icmp ult i64 %i64, %vlen\n"
-       << "  br i1 %inb, label %chk, label %miss, !prof !7\n"
-       << "chk:\n"
-       << "  %vp = getelementptr inbounds i8, ptr %vb, i64 %i64\n"
-       << "  %vv = load i8, ptr %vp\n"
-       << "  %val = icmp ne i8 %vv, 0\n"
-       << "  br i1 %val, label %hit, label %miss, !prof !7\n"
-       << "hit:\n"
-       << "  %cbp = getelementptr inbounds i8, ptr %vm, i64 " << VMGlobalCacheStartOff << "\n"
-       << "  %cb = load ptr, ptr %cbp\n"
-       << "  %cp = getelementptr inbounds i64, ptr %cb, i64 %i64\n"
-       << "  %cv = load i64, ptr %cp\n"
-       << "  ret i64 %cv\n"
-       << "miss:\n"
-       << "  %sv = tail call i64 @aot_load_global_slow(ptr %vm, i32 %idx) #0\n"
-       << "  ret i64 %sv\n"
-       << "}\n\n";
+    ss.append("define internal i64 @aot_load_global(ptr %vm, i32 %idx) {\n").append("  %i64 = zext i32 %idx to i64\n").append("  %vbp = getelementptr inbounds i8, ptr %vm, i64 ").append(VMGlobalCacheValidStartOff).append("\n").append("  %vep = getelementptr inbounds i8, ptr %vm, i64 ").append(VMGlobalCacheValidFinishOff).append("\n").append("  %vb = load ptr, ptr %vbp\n").append("  %ve = load ptr, ptr %vep\n").append("  %vbi = ptrtoint ptr %vb to i64\n").append("  %vei = ptrtoint ptr %ve to i64\n").append("  %vlen = sub i64 %vei, %vbi\n").append("  %inb = icmp ult i64 %i64, %vlen\n").append("  br i1 %inb, label %chk, label %miss, !prof !7\n").append("chk:\n").append("  %vp = getelementptr inbounds i8, ptr %vb, i64 %i64\n").append("  %vv = load i8, ptr %vp\n").append("  %val = icmp ne i8 %vv, 0\n").append("  br i1 %val, label %hit, label %miss, !prof !7\n").append("hit:\n").append("  %cbp = getelementptr inbounds i8, ptr %vm, i64 ").append(VMGlobalCacheStartOff).append("\n").append("  %cb = load ptr, ptr %cbp\n").append("  %cp = getelementptr inbounds i64, ptr %cb, i64 %i64\n").append("  %cv = load i64, ptr %cp\n").append("  ret i64 %cv\n").append("miss:\n").append("  %sv = tail call i64 @aot_load_global_slow(ptr %vm, i32 %idx) #0\n").append("  ret i64 %sv\n").append("}\n\n");
 
-    ss << "define internal i64 @aot_load_prop(ptr %vm, i64 %ob, i32 %name_idx, ptr %g_shape, ptr %g_slot) {\n"
-       << "  %ih = call i1 @nb_is_heap(i64 %ob)\n"
-       << "  br i1 %ih, label %hp, label %slow, !prof !7\n"
-       << "hp:\n"
-       << "  %op = call ptr @nb_heap_ptr(i64 %ob)\n"
-       << "  %gfp = getelementptr inbounds i8, ptr %op, i64 " << kHeapHeaderGcFastObjOff << "\n"
-       << "  %gf = load i8, ptr %gfp, !tbaa !5\n"
-       << "  %isgf = icmp eq i8 %gf, 1\n"
-       << "  br i1 %isgf, label %obj_inl, label %chk_gen, !prof !7\n"
-       << "obj_inl:\n"
-       << "  %cshi = load ptr, ptr %g_shape, !tbaa !4\n"
-       << "  %oshpi = getelementptr inbounds i8, ptr %op, i64 " << ObjShapeOff << "\n"
-       << "  %oshi = load ptr, ptr %oshpi, !tbaa !5\n"
-       << "  %eqsi = icmp eq ptr %cshi, %oshi\n"
-       << "  br i1 %eqsi, label %fast_inl, label %slow, !prof !7\n"
-       << "fast_inl:\n"
-       << "  %sl32i = load i32, ptr %g_slot, !tbaa !4\n"
-       << "  %sl64i = zext i32 %sl32i to i64\n"
-       << "  %fbi = getelementptr inbounds i8, ptr %op, i64 " << kObjInlineFieldsOff << "\n"
-       << "  %fpi = getelementptr inbounds i64, ptr %fbi, i64 %sl64i\n"
-       << "  %fvi = load i64, ptr %fpi, !tbaa !6\n"
-       << "  ret i64 %fvi\n"
-       << "chk_gen:\n"
-       << "  %ttp = getelementptr inbounds i8, ptr %op, i64 " << kHeapHeaderTypeTagOff << "\n"
-       << "  %tt = load i8, ptr %ttp, !tbaa !5\n"
-       << "  %iso = icmp eq i8 %tt, " << static_cast<int>(ValueTag::Object) << "\n"
-       << "  br i1 %iso, label %obj_g, label %slow\n"
-       << "obj_g:\n"
-       << "  %dmp = getelementptr inbounds i8, ptr %op, i64 " << ObjDictModeOff << "\n"
-       << "  %dm = load i8, ptr %dmp, !tbaa !5\n"
-       << "  %lmp = getelementptr inbounds i8, ptr %op, i64 " << ObjLazyFieldMaskOff << "\n"
-       << "  %lm = load i64, ptr %lmp, !tbaa !5\n"
-       << "  %ndm = icmp eq i8 %dm, 0\n"
-       << "  %nlm = icmp eq i64 %lm, 0\n"
-       << "  %ok1 = and i1 %ndm, %nlm\n"
-       << "  br i1 %ok1, label %obj, label %slow\n"
-       << "obj:\n"
-       << "  %csh = load ptr, ptr %g_shape, !tbaa !4\n"
-       << "  %oshp = getelementptr inbounds i8, ptr %op, i64 " << ObjShapeOff << "\n"
-       << "  %osh = load ptr, ptr %oshp, !tbaa !5\n"
-       << "  %eqs = icmp eq ptr %csh, %osh\n"
-       << "  br i1 %eqs, label %fast, label %slow, !prof !7\n"
-       << "fast:\n"
-       << "  %sl32 = load i32, ptr %g_slot, !tbaa !4\n"
-       << "  %sl64 = zext i32 %sl32 to i64\n"
-       << "  %fbp = getelementptr inbounds i8, ptr %op, i64 " << ObjFieldsStartOff << "\n"
-       << "  %fb = load ptr, ptr %fbp, !tbaa !5\n"
-       << "  %fp = getelementptr inbounds i64, ptr %fb, i64 %sl64\n"
-       << "  %fv = load i64, ptr %fp, !tbaa !6\n"
-       << "  ret i64 %fv\n"
-       << "slow:\n"
-       << "  %sv = tail call i64 @aot_load_prop_slow(ptr %vm, i64 %ob, i32 %name_idx, ptr %g_shape, ptr %g_slot) #0\n"
-       << "  ret i64 %sv\n"
-       << "}\n\n";
+    ss.append("define internal i64 @aot_load_prop(ptr %vm, i64 %ob, i32 %name_idx, ptr %g_shape, ptr %g_slot) {\n").append("  %ih = call i1 @nb_is_heap(i64 %ob)\n").append("  br i1 %ih, label %hp, label %slow, !prof !7\n").append("hp:\n").append("  %op = call ptr @nb_heap_ptr(i64 %ob)\n").append("  %gfp = getelementptr inbounds i8, ptr %op, i64 ").append(kHeapHeaderGcFastObjOff).append("\n").append("  %gf = load i8, ptr %gfp, !tbaa !5\n").append("  %isgf = icmp eq i8 %gf, 1\n").append("  br i1 %isgf, label %obj_inl, label %chk_gen, !prof !7\n").append("obj_inl:\n").append("  %cshi = load ptr, ptr %g_shape, !tbaa !4\n").append("  %oshpi = getelementptr inbounds i8, ptr %op, i64 ").append(ObjShapeOff).append("\n").append("  %oshi = load ptr, ptr %oshpi, !tbaa !5\n").append("  %eqsi = icmp eq ptr %cshi, %oshi\n").append("  br i1 %eqsi, label %fast_inl, label %slow, !prof !7\n").append("fast_inl:\n").append("  %sl32i = load i32, ptr %g_slot, !tbaa !4\n").append("  %sl64i = zext i32 %sl32i to i64\n").append("  %fbi = getelementptr inbounds i8, ptr %op, i64 ").append(kObjInlineFieldsOff).append("\n").append("  %fpi = getelementptr inbounds i64, ptr %fbi, i64 %sl64i\n").append("  %fvi = load i64, ptr %fpi, !tbaa !6\n").append("  ret i64 %fvi\n").append("chk_gen:\n").append("  %ttp = getelementptr inbounds i8, ptr %op, i64 ").append(kHeapHeaderTypeTagOff).append("\n").append("  %tt = load i8, ptr %ttp, !tbaa !5\n").append("  %iso = icmp eq i8 %tt, ").append(static_cast<int>(ValueTag::Object)).append("\n").append("  br i1 %iso, label %obj_g, label %slow\n").append("obj_g:\n").append("  %dmp = getelementptr inbounds i8, ptr %op, i64 ").append(ObjDictModeOff).append("\n").append("  %dm = load i8, ptr %dmp, !tbaa !5\n").append("  %lmp = getelementptr inbounds i8, ptr %op, i64 ").append(ObjLazyFieldMaskOff).append("\n").append("  %lm = load i64, ptr %lmp, !tbaa !5\n").append("  %ndm = icmp eq i8 %dm, 0\n").append("  %nlm = icmp eq i64 %lm, 0\n").append("  %ok1 = and i1 %ndm, %nlm\n").append("  br i1 %ok1, label %obj, label %slow\n").append("obj:\n").append("  %csh = load ptr, ptr %g_shape, !tbaa !4\n").append("  %oshp = getelementptr inbounds i8, ptr %op, i64 ").append(ObjShapeOff).append("\n").append("  %osh = load ptr, ptr %oshp, !tbaa !5\n").append("  %eqs = icmp eq ptr %csh, %osh\n").append("  br i1 %eqs, label %fast, label %slow, !prof !7\n").append("fast:\n").append("  %sl32 = load i32, ptr %g_slot, !tbaa !4\n").append("  %sl64 = zext i32 %sl32 to i64\n").append("  %fbp = getelementptr inbounds i8, ptr %op, i64 ").append(ObjFieldsStartOff).append("\n").append("  %fb = load ptr, ptr %fbp, !tbaa !5\n").append("  %fp = getelementptr inbounds i64, ptr %fb, i64 %sl64\n").append("  %fv = load i64, ptr %fp, !tbaa !6\n").append("  ret i64 %fv\n").append("slow:\n").append("  %sv = tail call i64 @aot_load_prop_slow(ptr %vm, i64 %ob, i32 %name_idx, ptr %g_shape, ptr %g_slot) #0\n").append("  ret i64 %sv\n").append("}\n\n");
 
     auto emit_dyn_binop_helper = [&](const char *fname, const char *slow_fn, int kind) {
-        ss << "define internal i64 @" << fname << "(ptr %vm, i64 %a, i64 %b) {\n"
-           << "  %ia = call i1 @nb_is_int(i64 %a)\n"
-           << "  %ib = call i1 @nb_is_int(i64 %b)\n"
-           << "  %both = and i1 %ia, %ib\n"
-           << "  br i1 %both, label %fast, label %slow, !prof !7\n"
-           << "fast:\n"
-           << "  %ua = call i64 @nb_unbox_int(i64 %a)\n"
-           << "  %ub = call i64 @nb_unbox_int(i64 %b)\n";
+        ss.append("define internal i64 @").append(fname).append("(ptr %vm, i64 %a, i64 %b) {\n").append("  %ia = call i1 @nb_is_int(i64 %a)\n").append("  %ib = call i1 @nb_is_int(i64 %b)\n").append("  %both = and i1 %ia, %ib\n").append("  br i1 %both, label %fast, label %slow, !prof !7\n").append("fast:\n").append("  %ua = call i64 @nb_unbox_int(i64 %a)\n").append("  %ub = call i64 @nb_unbox_int(i64 %b)\n");
         if (kind == 0 || kind == 1) { // add / sub
-            ss << "  %rv = " << (kind == 0 ? "add" : "sub") << " i64 %ua, %ub\n"
-               << "  %sh = shl i64 %rv, 16\n"
-               << "  %as = ashr i64 %sh, 16\n"
-               << "  %ov = icmp ne i64 %as, %rv\n"
-               << "  br i1 %ov, label %slow, label %ok, !prof !8\n";
+            ss.append("  %rv = ").append((kind == 0 ? "add" : "sub")).append(" i64 %ua, %ub\n").append("  %sh = shl i64 %rv, 16\n").append("  %as = ashr i64 %sh, 16\n").append("  %ov = icmp ne i64 %as, %rv\n").append("  br i1 %ov, label %slow, label %ok, !prof !8\n");
         } else if (kind == 2) { // mul
-            ss << "  %pr = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %ua, i64 %ub)\n"
-               << "  %rv = extractvalue { i64, i1 } %pr, 0\n"
-               << "  %ov64 = extractvalue { i64, i1 } %pr, 1\n"
-               << "  %sh = shl i64 %rv, 16\n"
-               << "  %as = ashr i64 %sh, 16\n"
-               << "  %ov48 = icmp ne i64 %as, %rv\n"
-               << "  %ov = or i1 %ov64, %ov48\n"
-               << "  br i1 %ov, label %slow, label %ok, !prof !8\n";
+            ss.append("  %pr = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %ua, i64 %ub)\n").append("  %rv = extractvalue { i64, i1 } %pr, 0\n").append("  %ov64 = extractvalue { i64, i1 } %pr, 1\n").append("  %sh = shl i64 %rv, 16\n").append("  %as = ashr i64 %sh, 16\n").append("  %ov48 = icmp ne i64 %as, %rv\n").append("  %ov = or i1 %ov64, %ov48\n").append("  br i1 %ov, label %slow, label %ok, !prof !8\n");
         } else { // mod
-            ss << "  %z = icmp eq i64 %ub, 0\n"
-               << "  br i1 %z, label %slow, label %nz, !prof !8\n"
-               << "nz:\n"
-               << "  %rv = srem i64 %ua, %ub\n"
-               << "  br label %ok\n";
+            ss.append("  %z = icmp eq i64 %ub, 0\n").append("  br i1 %z, label %slow, label %nz, !prof !8\n").append("nz:\n").append("  %rv = srem i64 %ua, %ub\n").append("  br label %ok\n");
         }
-        ss << "ok:\n"
-           << "  %bx = call i64 @nb_box_int(i64 %rv)\n"
-           << "  ret i64 %bx\n"
-           << "slow:\n"
-           << "  %sv = tail call i64 @" << slow_fn << "(ptr %vm, i64 %a, i64 %b) #0\n"
-           << "  ret i64 %sv\n"
-           << "}\n\n";
+        ss.append("ok:\n").append("  %bx = call i64 @nb_box_int(i64 %rv)\n").append("  ret i64 %bx\n").append("slow:\n").append("  %sv = tail call i64 @").append(slow_fn).append("(ptr %vm, i64 %a, i64 %b) #0\n").append("  ret i64 %sv\n").append("}\n\n");
     };
     emit_dyn_binop_helper("aot_dyn_add", "aot_dyn_add_slow", 0);
     emit_dyn_binop_helper("aot_dyn_sub", "aot_dyn_sub_slow", 1);
     emit_dyn_binop_helper("aot_dyn_mul", "aot_dyn_mul_slow", 2);
     emit_dyn_binop_helper("aot_dyn_mod", "aot_dyn_mod_slow", 3);
 
-    ss << "define internal i64 @aot_dyn_mod_m31(ptr %vm, i64 %a) {\n"
-       << "  %ia = call i1 @nb_is_int(i64 %a)\n"
-       << "  br i1 %ia, label %fast, label %slow, !prof !7\n"
-       << "fast:\n"
-       << "  %ua = call i64 @nb_unbox_int(i64 %a)\n"
-       << "  %nn = icmp sge i64 %ua, 0\n"
-       << "  br i1 %nn, label %pos, label %neg, !prof !7\n"
-       << "pos:\n"
-       << "  %lo1 = and i64 %ua, 2147483647\n"
-       << "  %hi1 = lshr i64 %ua, 31\n"
-       << "  %t1 = add nuw nsw i64 %lo1, %hi1\n"
-       << "  %lo2 = and i64 %t1, 2147483647\n"
-       << "  %hi2 = lshr i64 %t1, 31\n"
-       << "  %t2 = add nuw nsw i64 %lo2, %hi2\n"
-       << "  %ism = icmp eq i64 %t2, 2147483647\n"
-       << "  %rp = select i1 %ism, i64 0, i64 %t2\n"
-       << "  %bxp = call i64 @nb_box_int(i64 %rp)\n"
-       << "  ret i64 %bxp\n"
-       << "neg:\n"
-       << "  %rn = srem i64 %ua, 2147483647\n"
-       << "  %bxn = call i64 @nb_box_int(i64 %rn)\n"
-       << "  ret i64 %bxn\n"
-       << "slow:\n"
-       << "  %sv = tail call i64 @aot_dyn_mod_slow(ptr %vm, i64 %a, i64 " << Value::make_int(2147483647LL).raw_bits() << ") #0\n"
-       << "  ret i64 %sv\n"
-       << "}\n\n";
+    ss.append("define internal i64 @aot_dyn_mod_m31(ptr %vm, i64 %a) {\n").append("  %ia = call i1 @nb_is_int(i64 %a)\n").append("  br i1 %ia, label %fast, label %slow, !prof !7\n").append("fast:\n").append("  %ua = call i64 @nb_unbox_int(i64 %a)\n").append("  %nn = icmp sge i64 %ua, 0\n").append("  br i1 %nn, label %pos, label %neg, !prof !7\n").append("pos:\n").append("  %lo1 = and i64 %ua, 2147483647\n").append("  %hi1 = lshr i64 %ua, 31\n").append("  %t1 = add nuw nsw i64 %lo1, %hi1\n").append("  %lo2 = and i64 %t1, 2147483647\n").append("  %hi2 = lshr i64 %t1, 31\n").append("  %t2 = add nuw nsw i64 %lo2, %hi2\n").append("  %ism = icmp eq i64 %t2, 2147483647\n").append("  %rp = select i1 %ism, i64 0, i64 %t2\n").append("  %bxp = call i64 @nb_box_int(i64 %rp)\n").append("  ret i64 %bxp\n").append("neg:\n").append("  %rn = srem i64 %ua, 2147483647\n").append("  %bxn = call i64 @nb_box_int(i64 %rn)\n").append("  ret i64 %bxn\n").append("slow:\n").append("  %sv = tail call i64 @aot_dyn_mod_slow(ptr %vm, i64 %a, i64 ").append(Value::make_int(2147483647LL).raw_bits()).append(") #0\n").append("  ret i64 %sv\n").append("}\n\n");
 
-    ss << "define internal i64 @aot_dyn_add_mod_m31(ptr %vm, i64 %a, i64 %b) {\n"
-       << "  %ia = call i1 @nb_is_int(i64 %a)\n"
-       << "  %ib = call i1 @nb_is_int(i64 %b)\n"
-       << "  %both = and i1 %ia, %ib\n"
-       << "  br i1 %both, label %fast, label %slow, !prof !7\n"
-       << "fast:\n"
-       << "  %ua = call i64 @nb_unbox_int(i64 %a)\n"
-       << "  %ub = call i64 @nb_unbox_int(i64 %b)\n"
-       << "  %sum = add nsw i64 %ua, %ub\n"
-       << "  %nn = icmp sge i64 %sum, 0\n"
-       << "  br i1 %nn, label %pos, label %neg, !prof !7\n"
-       << "pos:\n"
-       << "  %lo1 = and i64 %sum, 2147483647\n"
-       << "  %hi1 = lshr i64 %sum, 31\n"
-       << "  %t1 = add nuw nsw i64 %lo1, %hi1\n"
-       << "  %lo2 = and i64 %t1, 2147483647\n"
-       << "  %hi2 = lshr i64 %t1, 31\n"
-       << "  %t2 = add nuw nsw i64 %lo2, %hi2\n"
-       << "  %ism = icmp eq i64 %t2, 2147483647\n"
-       << "  %rp = select i1 %ism, i64 0, i64 %t2\n"
-       << "  %bxp = call i64 @nb_box_int(i64 %rp)\n"
-       << "  ret i64 %bxp\n"
-       << "neg:\n"
-       << "  %rn = srem i64 %sum, 2147483647\n"
-       << "  %bxn = call i64 @nb_box_int(i64 %rn)\n"
-       << "  ret i64 %bxn\n"
-       << "slow:\n"
-       << "  %sv0 = call i64 @aot_dyn_add_slow(ptr %vm, i64 %a, i64 %b) #0\n"
-       << "  %sv = tail call i64 @aot_dyn_mod_m31(ptr %vm, i64 %sv0)\n"
-       << "  ret i64 %sv\n"
-       << "}\n\n";
+    ss.append("define internal i64 @aot_dyn_add_mod_m31(ptr %vm, i64 %a, i64 %b) {\n").append("  %ia = call i1 @nb_is_int(i64 %a)\n").append("  %ib = call i1 @nb_is_int(i64 %b)\n").append("  %both = and i1 %ia, %ib\n").append("  br i1 %both, label %fast, label %slow, !prof !7\n").append("fast:\n").append("  %ua = call i64 @nb_unbox_int(i64 %a)\n").append("  %ub = call i64 @nb_unbox_int(i64 %b)\n").append("  %sum = add nsw i64 %ua, %ub\n").append("  %nn = icmp sge i64 %sum, 0\n").append("  br i1 %nn, label %pos, label %neg, !prof !7\n").append("pos:\n").append("  %lo1 = and i64 %sum, 2147483647\n").append("  %hi1 = lshr i64 %sum, 31\n").append("  %t1 = add nuw nsw i64 %lo1, %hi1\n").append("  %lo2 = and i64 %t1, 2147483647\n").append("  %hi2 = lshr i64 %t1, 31\n").append("  %t2 = add nuw nsw i64 %lo2, %hi2\n").append("  %ism = icmp eq i64 %t2, 2147483647\n").append("  %rp = select i1 %ism, i64 0, i64 %t2\n").append("  %bxp = call i64 @nb_box_int(i64 %rp)\n").append("  ret i64 %bxp\n").append("neg:\n").append("  %rn = srem i64 %sum, 2147483647\n").append("  %bxn = call i64 @nb_box_int(i64 %rn)\n").append("  ret i64 %bxn\n").append("slow:\n").append("  %sv0 = call i64 @aot_dyn_add_slow(ptr %vm, i64 %a, i64 %b) #0\n").append("  %sv = tail call i64 @aot_dyn_mod_m31(ptr %vm, i64 %sv0)\n").append("  ret i64 %sv\n").append("}\n\n");
 
-    ss << "define internal ptr @nb_heap_ptr(i64 %v) alwaysinline {\n"
-       << "  %d = xor i64 %v, " << heap_tag_bits << "\n"
-       << "  %p = inttoptr i64 %d to ptr\n"
-       << "  ret ptr %p\n"
-       << "}\n\n";
+    ss.append("define internal ptr @nb_heap_ptr(i64 %v) alwaysinline {\n").append("  %d = xor i64 %v, ").append(heap_tag_bits).append("\n").append("  %p = inttoptr i64 %d to ptr\n").append("  ret ptr %p\n").append("}\n\n");
 
-    ss << "define internal i64 @nb_box_float(double %d) alwaysinline {\n"
-       << "  %u = fcmp uno double %d, %d\n"
-       << "  %b = bitcast double %d to i64\n"
-       << "  %r = select i1 %u, i64 9221120237041090560, i64 %b\n"
-       << "  ret i64 %r\n"
-       << "}\n\n";
+    ss.append("define internal i64 @nb_box_float(double %d) alwaysinline {\n").append("  %u = fcmp uno double %d, %d\n").append("  %b = bitcast double %d to i64\n").append("  %r = select i1 %u, i64 9221120237041090560, i64 %b\n").append("  ret i64 %r\n").append("}\n\n");
 
-    ss << "define internal double @nb_to_double(i64 %v) alwaysinline {\n"
-       << "  %ii = call i1 @nb_is_int(i64 %v)\n"
-       << "  br i1 %ii, label %int_c, label %flt_c\n"
-       << "int_c:\n"
-       << "  %iv = call i64 @nb_unbox_int(i64 %v)\n"
-       << "  %fd = sitofp i64 %iv to double\n"
-       << "  ret double %fd\n"
-       << "flt_c:\n"
-       << "  %dd = bitcast i64 %v to double\n"
-       << "  ret double %dd\n"
-       << "}\n\n";
+    ss.append("define internal double @nb_to_double(i64 %v) alwaysinline {\n").append("  %ii = call i1 @nb_is_int(i64 %v)\n").append("  br i1 %ii, label %int_c, label %flt_c\n").append("int_c:\n").append("  %iv = call i64 @nb_unbox_int(i64 %v)\n").append("  %fd = sitofp i64 %iv to double\n").append("  ret double %fd\n").append("flt_c:\n").append("  %dd = bitcast i64 %v to double\n").append("  ret double %dd\n").append("}\n\n");
 
     // truthiness check with scalar fast paths
-    ss << "define internal i1 @nb_is_truthy(ptr %vm, i64 %v) alwaysinline {\n"
-       << "  %tag = lshr i64 %v, 48\n"
-       << "  %is_bool = icmp eq i64 %tag, " << tag._bool << "\n"
-       << "  br i1 %is_bool, label %l_bool, label %l_chk_int\n"
-       << "l_bool:\n"
-       << "  %bv = trunc i64 %v to i1\n"
-       << "  ret i1 %bv\n"
-       << "l_chk_int:\n"
-       << "  %is_int = icmp eq i64 %tag, " << tag._int << "\n"
-       << "  br i1 %is_int, label %l_int, label %l_chk_none\n"
-       << "l_int:\n"
-       << "  %iv = and i64 %v, " << nb.ptr_mask << "\n"
-       << "  %nz = icmp ne i64 %iv, 0\n"
-       << "  ret i1 %nz\n"
-       << "l_chk_none:\n"
-       << "  %is_none = icmp eq i64 %tag, " << tag._none << "\n"
-       << "  br i1 %is_none, label %l_none, label %l_slow\n"
-       << "l_none:\n"
-       << "  ret i1 false\n"
-       << "l_slow:\n"
-       << "  %endp_ptr = getelementptr i8, ptr %vm, i64 " << VMStackFinishOff << "\n"
-       << "  %endp = load ptr, ptr %endp_ptr\n"
-       << "  store i64 %v, ptr %endp\n"
-       << "  %endp1 = getelementptr i8, ptr %endp, i64 8\n"
-       << "  store ptr %endp1, ptr %endp_ptr\n"
-       << "  %r = call i64 @jit_check_truthy(ptr %vm)\n"
-       << "  %rb = icmp ne i64 %r, 0\n"
-       << "  ret i1 %rb\n"
-       << "}\n\n";
+    ss.append("define internal i1 @nb_is_truthy(ptr %vm, i64 %v) alwaysinline {\n").append("  %tag = lshr i64 %v, 48\n").append("  %is_bool = icmp eq i64 %tag, ").append(tag._bool).append("\n").append("  br i1 %is_bool, label %l_bool, label %l_chk_int\n").append("l_bool:\n").append("  %bv = trunc i64 %v to i1\n").append("  ret i1 %bv\n").append("l_chk_int:\n").append("  %is_int = icmp eq i64 %tag, ").append(tag._int).append("\n").append("  br i1 %is_int, label %l_int, label %l_chk_none\n").append("l_int:\n").append("  %iv = and i64 %v, ").append(nb.ptr_mask).append("\n").append("  %nz = icmp ne i64 %iv, 0\n").append("  ret i1 %nz\n").append("l_chk_none:\n").append("  %is_none = icmp eq i64 %tag, ").append(tag._none).append("\n").append("  br i1 %is_none, label %l_none, label %l_slow\n").append("l_none:\n").append("  ret i1 false\n").append("l_slow:\n").append("  %endp_ptr = getelementptr i8, ptr %vm, i64 ").append(VMStackFinishOff).append("\n").append("  %endp = load ptr, ptr %endp_ptr\n").append("  store i64 %v, ptr %endp\n").append("  %endp1 = getelementptr i8, ptr %endp, i64 8\n").append("  store ptr %endp1, ptr %endp_ptr\n").append("  %r = call i64 @jit_check_truthy(ptr %vm)\n").append("  %rb = icmp ne i64 %r, 0\n").append("  ret i1 %rb\n").append("}\n\n");
         // clang-format on
     }
     // inline function return helper
-    ss << "define internal void @vm_inline_return(ptr %vm, i64 %ret_val) alwaysinline {\n"
-       << "  %ff_ptr = getelementptr i8, ptr %vm, i64 " << FramesFinishOff << "\n"
-       << "  %ff_old = load ptr, ptr %ff_ptr\n"
-       << "  %ff = getelementptr i8, ptr %ff_old, i64 " << (-FrameSize) << "\n"
-       << "  store ptr %ff, ptr %ff_ptr\n"
-       << "  %sb_ptr = getelementptr i8, ptr %ff, i64 " << SlotBaseOff << "\n"
-       << "  %sb_idx = load i64, ptr %sb_ptr\n"
-       << "  %st_start_ptr = getelementptr i8, ptr %vm, i64 " << VMStackStartOff << "\n"
-       << "  %st_start = load ptr, ptr %st_start_ptr\n"
-       << "  %dst = getelementptr i64, ptr %st_start, i64 %sb_idx\n"
-       << "  store i64 %ret_val, ptr %dst\n"
-       << "  %new_end = getelementptr i64, ptr %dst, i64 1\n"
-       << "  %st_end_ptr = getelementptr i8, ptr %vm, i64 " << VMStackFinishOff << "\n"
-       << "  store ptr %new_end, ptr %st_end_ptr\n"
-       << "  ret void\n"
-       << "}\n\n";
+    ss.append("define internal void @vm_inline_return(ptr %vm, i64 %ret_val) alwaysinline {\n")
+        .append("  %ff_ptr = getelementptr i8, ptr %vm, i64 ")
+        .append(FramesFinishOff)
+        .append("\n")
+        .append("  %ff_old = load ptr, ptr %ff_ptr\n")
+        .append("  %ff = getelementptr i8, ptr %ff_old, i64 ")
+        .append((-FrameSize))
+        .append("\n")
+        .append("  store ptr %ff, ptr %ff_ptr\n")
+        .append("  %sb_ptr = getelementptr i8, ptr %ff, i64 ")
+        .append(SlotBaseOff)
+        .append("\n")
+        .append("  %sb_idx = load i64, ptr %sb_ptr\n")
+        .append("  %st_start_ptr = getelementptr i8, ptr %vm, i64 ")
+        .append(VMStackStartOff)
+        .append("\n")
+        .append("  %st_start = load ptr, ptr %st_start_ptr\n")
+        .append("  %dst = getelementptr i64, ptr %st_start, i64 %sb_idx\n")
+        .append("  store i64 %ret_val, ptr %dst\n")
+        .append("  %new_end = getelementptr i64, ptr %dst, i64 1\n")
+        .append("  %st_end_ptr = getelementptr i8, ptr %vm, i64 ")
+        .append(VMStackFinishOff)
+        .append("\n")
+        .append("  store ptr %new_end, ptr %st_end_ptr\n")
+        .append("  ret void\n")
+        .append("}\n\n");
 
     // load a VM slot pointer
-    ss << "define internal ptr @vm_slot_ptr(ptr %vm, i64 %sb_idx, i64 %slot) alwaysinline {\n"
-       << "  %st_start_ptr = getelementptr i8, ptr %vm, i64 " << VMStackStartOff << "\n"
-       << "  %st_start = load ptr, ptr %st_start_ptr\n"
-       << "  %idx = add i64 %sb_idx, %slot\n"
-       << "  %p = getelementptr i64, ptr %st_start, i64 %idx\n"
-       << "  ret ptr %p\n"
-       << "}\n\n";
+    ss.append("define internal ptr @vm_slot_ptr(ptr %vm, i64 %sb_idx, i64 %slot) alwaysinline {\n")
+        .append("  %st_start_ptr = getelementptr i8, ptr %vm, i64 ")
+        .append(VMStackStartOff)
+        .append("\n")
+        .append("  %st_start = load ptr, ptr %st_start_ptr\n")
+        .append("  %idx = add i64 %sb_idx, %slot\n")
+        .append("  %p = getelementptr i64, ptr %st_start, i64 %idx\n")
+        .append("  ret ptr %p\n")
+        .append("}\n\n");
 
     // reset vm->stack.end for a frame
-    ss << "define internal ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 %num_slots) alwaysinline {\n"
-       << "  %p = call ptr @vm_slot_ptr(ptr %vm, i64 %sb_idx, i64 %num_slots)\n"
-       << "  %st_end_ptr = getelementptr i8, ptr %vm, i64 " << VMStackFinishOff << "\n"
-       << "  store ptr %p, ptr %st_end_ptr\n"
-       << "  ret ptr %p\n"
-       << "}\n\n";
+    ss.append("define internal ptr @vm_reset_stack_end(ptr %vm, i64 %sb_idx, i64 %num_slots) alwaysinline {\n")
+        .append("  %p = call ptr @vm_slot_ptr(ptr %vm, i64 %sb_idx, i64 %num_slots)\n")
+        .append("  %st_end_ptr = getelementptr i8, ptr %vm, i64 ")
+        .append(VMStackFinishOff)
+        .append("\n")
+        .append("  store ptr %p, ptr %st_end_ptr\n")
+        .append("  ret ptr %p\n")
+        .append("}\n\n");
 
     out_.append(ss.str());
 }
@@ -2142,15 +1685,15 @@ bool LlvmModuleEmitter::emit_function(
                 continue;
             }
             std::string gname = "@aot_carr_" + std::to_string(obj_site_id_++);
-            std::ostringstream gdef;
-            gdef << gname << " = private unnamed_addr constant [" << cvals.size() << " x i64] [";
+            TextBuilder gdef;
+            gdef.append(gname).append(" = private unnamed_addr constant [").append(cvals.size()).append(" x i64] [");
             for (size_t i = 0; i < cvals.size(); ++i) {
                 if (i) {
-                    gdef << ", ";
+                    gdef.append(", ");
                 }
-                gdef << "i64 " << cvals[i];
+                gdef.append("i64 ").append(cvals[i]);
             }
-            gdef << "], align 16";
+            gdef.append("], align 16");
             module_globals_.push_back(gdef.str());
             const_int_arr_global[s] = {gname, cvals.size()};
         }
@@ -11435,23 +10978,39 @@ void LlvmModuleEmitter::emit_module_entry(
     //                        ptr functions, i64 function_count, ptr source_path,
     //                        ptr leaf_functions, i64 leaf_function_count, ptr metadata }
     line("%struct.NariAotModule = type { i32, i32, ptr, i64, ptr, i64, ptr, ptr, i64, ptr }");
-    std::ostringstream ms;
-    ms << "@nari_aot_module = private unnamed_addr constant %struct.NariAotModule {\n"
-       << "  i32 " << NARI_AOT_ABI_VERSION << ",\n"
-       << "  i32 " << (static_metadata ? NARI_AOT_MODULE_FLAG_STATIC_METADATA : 0u) << ",\n"
-       << "  ptr " << (static_metadata ? "null" : "@nari_aot_chunk_data") << ",\n"
-       << "  i64 " << (static_metadata ? 0u : chunk_bytes.size()) << ",\n"
-       << "  ptr @nari_aot_fn_table,\n"
-       << "  i64 " << functions.size() << ",\n"
-       << "  ptr @nari_aot_source_path,\n"
-       << "  ptr " << (leaves.empty() ? "null" : "@nari_aot_leaf_table") << ",\n"
-       << "  i64 " << leaves.size() << ",\n"
-       << "  ptr " << (static_metadata ? "@nari_aot_metadata" : "null") << "\n"
-       << "}, align 8\n\n";
-    ms << "define i32 @main(i32 %argc, ptr %argv) {\n"
-       << "  %rc = call i32 @nari_aot_run(ptr @nari_aot_module, i32 %argc, ptr %argv)\n"
-       << "  ret i32 %rc\n"
-       << "}\n";
+    TextBuilder ms;
+    ms.append("@nari_aot_module = private unnamed_addr constant %struct.NariAotModule {\n")
+        .append("  i32 ")
+        .append(NARI_AOT_ABI_VERSION)
+        .append(",\n")
+        .append("  i32 ")
+        .append((static_metadata ? NARI_AOT_MODULE_FLAG_STATIC_METADATA : 0u))
+        .append(",\n")
+        .append("  ptr ")
+        .append((static_metadata ? "null" : "@nari_aot_chunk_data"))
+        .append(",\n")
+        .append("  i64 ")
+        .append((static_metadata ? 0u : chunk_bytes.size()))
+        .append(",\n")
+        .append("  ptr @nari_aot_fn_table,\n")
+        .append("  i64 ")
+        .append(functions.size())
+        .append(",\n")
+        .append("  ptr @nari_aot_source_path,\n")
+        .append("  ptr ")
+        .append((leaves.empty() ? "null" : "@nari_aot_leaf_table"))
+        .append(",\n")
+        .append("  i64 ")
+        .append(leaves.size())
+        .append(",\n")
+        .append("  ptr ")
+        .append((static_metadata ? "@nari_aot_metadata" : "null"))
+        .append("\n")
+        .append("}, align 8\n\n");
+    ms.append("define i32 @main(i32 %argc, ptr %argv) {\n")
+        .append("  %rc = call i32 @nari_aot_run(ptr @nari_aot_module, i32 %argc, ptr %argv)\n")
+        .append("  ret i32 %rc\n")
+        .append("}\n");
 
     // emit builtin tables for only the builtins this program uses
     std::unordered_set<std::string> used_names;
