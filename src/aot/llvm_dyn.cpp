@@ -59,6 +59,7 @@ struct LlvmApi {
     LLVMBool (*TargetMachineEmitToFile)(LLVMTargetMachineRef, LLVMModuleRef, const char *, int, char **) = nullptr;
     LLVMPassBuilderOptionsRef (*CreatePassBuilderOptions)() = nullptr;
     void (*DisposePassBuilderOptions)(LLVMPassBuilderOptionsRef) = nullptr;
+    void (*SetLoopUnrolling)(LLVMPassBuilderOptionsRef, LLVMBool) = nullptr;
     LLVMErrorRef (*RunPasses)(LLVMModuleRef, const char *, LLVMTargetMachineRef, LLVMPassBuilderOptionsRef) = nullptr;
     char *(*GetErrorMessage)(LLVMErrorRef) = nullptr;
     void (*DisposeErrorMessage)(char *) = nullptr;
@@ -236,6 +237,7 @@ bool load_backend_locked(std::string &error) {
               required(api.InitAsmPrinter, init_names.asm_printer);
     optional(api.GetDefaultTargetTriple, "LLVMGetDefaultTargetTriple");
     optional(api.GetHostCPUFeatures, "LLVMGetHostCPUFeatures");
+    optional(api.SetLoopUnrolling, "LLVMPassBuilderOptionsSetLoopUnrolling");
     if (!ok) {
         return false;
     }
@@ -390,16 +392,24 @@ bool llvm_dyn_compile_module(const std::string &ir_text, const std::string &obje
     }
 
     if (opt_level > 0) {
-        LLVMPassBuilderOptionsRef options = api.CreatePassBuilderOptions();
-        const std::string pipeline = "default<O" + std::to_string(opt_level) + ">";
-        LLVMErrorRef pass_error = api.RunPasses(module, pipeline.c_str(), target_machine, options);
-        api.DisposePassBuilderOptions(options);
-        if (pass_error) {
-            error = "LLVM optimization failed: " + take_error(api, pass_error);
-            api.DisposeTargetMachine(target_machine);
-            api.DisposeModule(module);
-            api.ContextDispose(context);
-            return false;
+        const int pass_count = opt_level >= 2 ? 3 : 1;
+        const int pipeline_level = opt_level >= 2 ? 3 : opt_level;
+        const std::string pipeline = "default<O" + std::to_string(pipeline_level) + ">";
+        for (int pass = 0; pass < pass_count; ++pass) {
+            LLVMPassBuilderOptionsRef options = api.CreatePassBuilderOptions();
+            // The first pass disables runtime unrolling before later passes clean up inlined helpers.
+            if (pass == 0 && pass_count > 1 && api.SetLoopUnrolling) {
+                api.SetLoopUnrolling(options, 0);
+            }
+            LLVMErrorRef pass_error = api.RunPasses(module, pipeline.c_str(), target_machine, options);
+            api.DisposePassBuilderOptions(options);
+            if (pass_error) {
+                error = "LLVM optimization failed: " + take_error(api, pass_error);
+                api.DisposeTargetMachine(target_machine);
+                api.DisposeModule(module);
+                api.ContextDispose(context);
+                return false;
+            }
         }
     }
 
