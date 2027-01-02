@@ -19,7 +19,7 @@ Every program gets these prelude globals without an import:
 | `stdlib_version` | Standard library version string |
 
 ```nari
-print(stdlib_version); // plain release version, e.g. "0.6.0" (`nari --version` may add a git hash)
+print(stdlib_version); // plain release version, e.g. "0.6.2" (`nari --version` may add a git hash)
 ```
 
 The remaining modules are imported explicitly:

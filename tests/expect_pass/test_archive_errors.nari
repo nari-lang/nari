@@ -16,7 +16,8 @@ func is_unsupported_error(err: Error) -> bool {
     };
 }
 
-// 1. list() on a missing file: libarchive open failure -> Err(IoError).
+
+// list() on a missing file: libarchive open failure -> Err(IoError).
 let r1 = Archive.list("/no/such/archive.tar.gz");
 if (r1.is_err() && is_io_error(r1.unwrap_err())) {
     errs = errs + 1;
@@ -25,7 +26,7 @@ if (r1.is_err() && is_io_error(r1.unwrap_err())) {
     print("FAIL: list did not return Err(IoError)");
 }
 
-// 2. extract() on a missing file -> Err.
+// extract() on a missing file -> Err.
 let r2 = Archive.extract("/no/such/archive.tar.gz", "/tmp/__nari_archive_err_test__");
 if (r2.is_err() && is_io_error(r2.unwrap_err())) {
     errs = errs + 1;
@@ -34,7 +35,7 @@ if (r2.is_err() && is_io_error(r2.unwrap_err())) {
     print("FAIL: extract did not return Err(IoError)");
 }
 
-// 3. create() with unsupported extension -> our own validation Err.
+// create() with unsupported extension -> our own validation Err.
 let r3 = Archive.create("/tmp/__nari_archive_err_test__.bogus", ["/etc/hostname"]);
 if (r3.is_err() && is_unsupported_error(r3.unwrap_err())) {
     errs = errs + 1;
@@ -43,7 +44,7 @@ if (r3.is_err() && is_unsupported_error(r3.unwrap_err())) {
     print("FAIL: create did not return Err(UnsupportedError)");
 }
 
-// 4. create() with a non-existent source file -> Err.
+// create() with a non-existent source file -> Err.
 let r4 = Archive.create("/tmp/__nari_archive_err_test__.tar", ["/no/such/source/file"]);
 if (r4.is_err() && is_io_error(r4.unwrap_err())) {
     errs = errs + 1;
