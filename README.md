@@ -65,6 +65,9 @@ naric --aot script.nari -o script
 The executable statically links the AOT runtime archives installed with `naric`.
 On nariup installations, select the optional LLVM AOT backend during
 install or run `nariup install --with-llvm` to enable `naric --aot`.
+On Linux, `naric --aot` prefers `mold` when available, then falls back to
+`ld.lld` and GNU `ld`. Set `NARI_AOT_LINKER` to `mold`, `lld`, or `ld`
+(or a linker path) to force a specific linker.
 Fully native programs that do not reference runtime `eval()` link the smaller
 interpreter-free runtime, while programs with interpreter fallbacks or `eval()`
 link the full runtime. Use `--strict-aot` to reject interpreter fallbacks and `--verbose` to list them.

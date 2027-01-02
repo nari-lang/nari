@@ -150,9 +150,10 @@ jobs:
             $preinstalled = "C:\Program Files\LLVM\bin\LLVM-C.dll"
             if (Test-Path $preinstalled) {
               Copy-Item $preinstalled $dest
-            } elseif ("${{ matrix.arch }}" -eq "x86_64") {
-              $installer = "build/LLVM-20.1.8-win64.exe"
-              $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-win64.exe"
+            } else {
+              $installerTag = if ("${{ matrix.arch }}" -eq "x86_64") { "win64" } else { "woa64" }
+              $installer = "build/LLVM-20.1.8-$installerTag.exe"
+              $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-$installerTag.exe"
               Write-Host "Downloading LLVM-C.dll from $url"
               Invoke-WebRequest -Uri $url -OutFile $installer
               $seven = (Get-Command 7z -ErrorAction SilentlyContinue).Source
@@ -160,8 +161,6 @@ jobs:
               & $seven x -y "-obuild/llvm-extract" $installer "bin/LLVM-C.dll"
               Copy-Item "build/llvm-extract/bin/LLVM-C.dll" $dest
               Remove-Item $installer, "build/llvm-extract" -Recurse -Force -ErrorAction SilentlyContinue
-            } else {
-              throw "LLVM-C.dll is required for Windows AOT tests"
             }
           }
           Copy-Item $dest "build/release/LLVM-C.dll"

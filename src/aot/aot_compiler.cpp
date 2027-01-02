@@ -12,6 +12,7 @@
 #include "parser_api.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -270,8 +271,22 @@ static std::string find_runtime_library(const char *argv0, const char *base_name
 }
 
 #ifdef __linux__
+enum class LinuxLinkerKind {
+    Mold,
+    Lld,
+    GnuLd,
+};
+
+struct LinuxLinkerCandidate {
+    std::string path;
+    LinuxLinkerKind kind = LinuxLinkerKind::Mold;
+    std::vector<std::string> extra_args;
+};
+
 struct LinuxLinkTools {
-    std::string mold;
+    std::string linker;
+    LinuxLinkerKind kind = LinuxLinkerKind::Mold;
+    std::vector<std::string> linker_args;
     std::string crt1;
     std::string crti;
     std::string crtn;
@@ -283,6 +298,97 @@ struct LinuxLinkTools {
     std::string emulation;
     std::vector<std::string> lib_dirs;
 };
+
+static std::string linux_find_on_path(const char *name);
+
+static std::string linux_lower_copy(std::string value) {
+    for (char &c : value) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return value;
+}
+
+static std::string linux_basename(const std::string &path) {
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+static LinuxLinkerKind linux_linker_kind_for_path(const std::string &path) {
+    const std::string base = linux_lower_copy(linux_basename(path));
+    if (base.find("mold") != std::string::npos) {
+        return LinuxLinkerKind::Mold;
+    }
+    if (base.find("lld") != std::string::npos) {
+        return LinuxLinkerKind::Lld;
+    }
+    return LinuxLinkerKind::GnuLd;
+}
+
+static void linux_finalize_linker_candidate(LinuxLinkerCandidate &candidate) {
+    if (candidate.kind == LinuxLinkerKind::Lld && linux_lower_copy(linux_basename(candidate.path)) == "lld") {
+        candidate.extra_args = {"-flavor", "gnu"};
+    }
+}
+
+static void linux_add_linker_candidate(std::vector<LinuxLinkerCandidate> &candidates, const std::string &path, LinuxLinkerKind kind) {
+    if (path.empty() || !aot_path_executable(path)) {
+        return;
+    }
+    for (const auto &candidate : candidates) {
+        if (candidate.path == path) {
+            return;
+        }
+    }
+    LinuxLinkerCandidate candidate;
+    candidate.path = path;
+    candidate.kind = kind;
+    linux_finalize_linker_candidate(candidate);
+    candidates.push_back(std::move(candidate));
+}
+
+static void
+linux_collect_linkers(const char *argv0, std::initializer_list<const char *> names, LinuxLinkerKind kind, std::vector<LinuxLinkerCandidate> &candidates) {
+    for (const char *name : names) {
+        linux_add_linker_candidate(candidates, find_file_in_runtime_dirs(argv0, name), kind);
+        linux_add_linker_candidate(candidates, linux_find_on_path(name), kind);
+    }
+}
+
+static bool linux_resolve_linker_spec(const char *argv0, const std::string &spec, LinuxLinkerCandidate &candidate) {
+    const std::string lower = linux_lower_copy(spec);
+    std::vector<LinuxLinkerCandidate> candidates;
+    if (lower == "mold") {
+        linux_collect_linkers(argv0, {"ld.mold", "mold"}, LinuxLinkerKind::Mold, candidates);
+        for (const char *path : {"/usr/bin/ld.mold", "/usr/bin/mold", "/usr/local/bin/mold"}) {
+            linux_add_linker_candidate(candidates, path, LinuxLinkerKind::Mold);
+        }
+    } else if (lower == "lld") {
+        linux_collect_linkers(argv0, {"ld.lld", "lld"}, LinuxLinkerKind::Lld, candidates);
+        for (const char *path : {"/usr/bin/ld.lld", "/usr/local/bin/ld.lld", "/usr/bin/lld"}) {
+            linux_add_linker_candidate(candidates, path, LinuxLinkerKind::Lld);
+        }
+    } else if (lower == "ld" || lower == "bfd" || lower == "gnu" || lower == "ld.bfd") {
+        linux_collect_linkers(argv0, {"ld.bfd", "ld"}, LinuxLinkerKind::GnuLd, candidates);
+        for (const char *path : {"/usr/bin/ld.bfd", "/usr/bin/ld", "/usr/local/bin/ld"}) {
+            linux_add_linker_candidate(candidates, path, LinuxLinkerKind::GnuLd);
+        }
+    } else {
+        std::string path;
+        if (spec.find('/') != std::string::npos) {
+            path = spec;
+        } else {
+            path = linux_find_on_path(spec.c_str());
+        }
+        if (!path.empty()) {
+            linux_add_linker_candidate(candidates, path, linux_linker_kind_for_path(path));
+        }
+    }
+    if (candidates.empty()) {
+        return false;
+    }
+    candidate = std::move(candidates.front());
+    return true;
+}
 
 static std::vector<std::string> linux_glob(const char *pattern) {
     std::vector<std::string> result;
@@ -298,6 +404,30 @@ static std::vector<std::string> linux_glob(const char *pattern) {
     return result;
 }
 
+static std::string linux_find_on_path(const char *name) {
+    const char *env = std::getenv("PATH");
+    if (!env || !*env) {
+        return {};
+    }
+    const std::string value(env);
+    size_t start = 0;
+    while (start <= value.size()) {
+        const size_t end = value.find(':', start);
+        const std::string dir = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!dir.empty()) {
+            const std::string candidate = aot_path_join(dir, name);
+            if (aot_path_executable(candidate)) {
+                return candidate;
+            }
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
 static bool linux_find_in_dirs(const std::vector<std::string> &dirs, const char *name, std::string &out) {
     for (const std::string &dir : dirs) {
         std::string path = aot_path_join(dir, name);
@@ -309,30 +439,45 @@ static bool linux_find_in_dirs(const std::vector<std::string> &dirs, const char 
     return false;
 }
 
-static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
-    std::vector<std::string> mold_candidates;
-    if (const char *env = std::getenv("NARI_MOLD")) {
+static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools, std::string &error) {
+    LinuxLinkerCandidate selected;
+    bool have_selected = false;
+    bool prefer_mold = false;
+    std::vector<LinuxLinkerCandidate> mold_candidates;
+    std::vector<LinuxLinkerCandidate> lld_candidates;
+    std::vector<LinuxLinkerCandidate> bfd_candidates;
+
+    if (const char *env = std::getenv("NARI_AOT_LINKER")) {
         if (*env) {
-            mold_candidates.emplace_back(env);
+            if (!linux_resolve_linker_spec(argv0, env, selected)) {
+                error = "requested AOT linker not found: " + std::string(env);
+                return false;
+            }
+            have_selected = true;
         }
     }
-    for (const char *name : {"ld.mold", "mold"}) {
-        std::string found = find_file_in_runtime_dirs(argv0, name);
-        if (!found.empty()) {
-            mold_candidates.push_back(std::move(found));
+    if (!have_selected) {
+        if (const char *env = std::getenv("NARI_MOLD")) {
+            if (*env) {
+                const size_t before = mold_candidates.size();
+                linux_add_linker_candidate(mold_candidates, env, LinuxLinkerKind::Mold);
+                if (mold_candidates.size() > before) {
+                    prefer_mold = true;
+                }
+            }
         }
-    }
-    for (const char *path : {"/usr/bin/ld.mold", "/usr/bin/mold", "/usr/local/bin/mold"}) {
-        mold_candidates.emplace_back(path);
-    }
-    for (const std::string &cand : mold_candidates) {
-        if (aot_path_executable(cand)) {
-            tools.mold = cand;
-            break;
+        linux_collect_linkers(argv0, {"ld.mold", "mold"}, LinuxLinkerKind::Mold, mold_candidates);
+        for (const char *path : {"/usr/bin/ld.mold", "/usr/bin/mold", "/usr/local/bin/mold"}) {
+            linux_add_linker_candidate(mold_candidates, path, LinuxLinkerKind::Mold);
         }
-    }
-    if (tools.mold.empty()) {
-        return false;
+        linux_collect_linkers(argv0, {"ld.lld", "lld"}, LinuxLinkerKind::Lld, lld_candidates);
+        for (const char *path : {"/usr/bin/ld.lld", "/usr/local/bin/ld.lld", "/usr/bin/lld"}) {
+            linux_add_linker_candidate(lld_candidates, path, LinuxLinkerKind::Lld);
+        }
+        linux_collect_linkers(argv0, {"ld.bfd", "ld"}, LinuxLinkerKind::GnuLd, bfd_candidates);
+        for (const char *path : {"/usr/bin/ld.bfd", "/usr/bin/ld", "/usr/local/bin/ld"}) {
+            linux_add_linker_candidate(bfd_candidates, path, LinuxLinkerKind::GnuLd);
+        }
     }
 
     if (const char *env = std::getenv("NARI_AOT_SYSROOT")) {
@@ -406,15 +551,19 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
     }
 
     if (!linux_find_in_dirs(dirs, "crt1.o", tools.crt1)) {
+        error = "AOT linker tools not found: crt1.o is missing (install libc development files)";
         return false;
     }
     if (!linux_find_in_dirs(dirs, "crti.o", tools.crti)) {
+        error = "AOT linker tools not found: crti.o is missing (install libc development files)";
         return false;
     }
     if (!linux_find_in_dirs(dirs, "crtn.o", tools.crtn)) {
+        error = "AOT linker tools not found: crtn.o is missing (install libc development files)";
         return false;
     }
     if (tools.crtbegin.empty() || tools.crtend.empty()) {
+        error = "AOT linker tools not found: crtbegin.o/crtend.o are missing (install gcc runtime files)";
         return false;
     }
 
@@ -437,6 +586,7 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         find_dynamic_linker({"/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/usr/lib64/ld-linux-x86-64.so.2"});
 #endif
     if (tools.dynamic_linker.empty()) {
+        error = "AOT linker tools not found: dynamic linker is missing";
         return false;
     }
 
@@ -458,8 +608,10 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
     for (const char *path : {"/usr/lib/LLVMgold.so", "/usr/lib64/LLVMgold.so", "/usr/lib/bfd-plugins/LLVMgold.so"}) {
         gold_candidates.emplace_back(path);
     }
-    for (const std::string &match : linux_glob("/usr/lib/llvm-*/lib/LLVMgold.so")) {
-        gold_candidates.push_back(match);
+    for (const char *pattern : {"/usr/lib/LLVMgold*.so", "/usr/lib64/LLVMgold*.so", "/usr/lib/bfd-plugins/LLVMgold*.so", "/usr/lib/llvm-*/lib/LLVMgold*.so"}) {
+        for (const std::string &match : linux_glob(pattern)) {
+            gold_candidates.push_back(match);
+        }
     }
     for (const std::string &cand : gold_candidates) {
         if (aot_path_readable(cand)) {
@@ -468,6 +620,29 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         }
     }
 
+    if (!have_selected) {
+        if (!mold_candidates.empty() && (prefer_mold || !tools.llvm_gold.empty() || lld_candidates.empty())) {
+            selected = mold_candidates.front();
+            have_selected = true;
+        } else if (!lld_candidates.empty()) {
+            selected = lld_candidates.front();
+            have_selected = true;
+        } else if (!mold_candidates.empty()) {
+            selected = mold_candidates.front();
+            have_selected = true;
+        } else if (!bfd_candidates.empty()) {
+            selected = bfd_candidates.front();
+            have_selected = true;
+        }
+    }
+    if (!have_selected) {
+        error = "AOT linker tools not found (need mold, ld.lld, or ld plus CRT objects and a dynamic linker)";
+        return false;
+    }
+
+    tools.linker = std::move(selected.path);
+    tools.kind = selected.kind;
+    tools.linker_args = std::move(selected.extra_args);
     tools.lib_dirs = std::move(dirs);
     return true;
 }
@@ -1586,55 +1761,74 @@ static bool build_aot_link_command(
 ) {
 #if defined(__linux__)
     LinuxLinkTools linux_tools;
-    if (!resolve_linux_link_tools(argv0, linux_tools)) {
-        error = "AOT linker tools not found (need mold, CRT objects, and a dynamic linker)";
+    if (!resolve_linux_link_tools(argv0, linux_tools, error)) {
         return false;
     }
-    cmd = {
-        linux_tools.mold,
-        "--hash-style=gnu",
-        "--build-id=none",
-        "--no-eh-frame-hdr",
-        "--no-rosegment",
-        "-z",
-        "norelro",
-        "-z",
-        "nosectionheader",
-        "--no-pie",
-        "-m",
-        linux_tools.emulation,
-        "-dynamic-linker",
-        linux_tools.dynamic_linker,
-        "-o",
-        output_path,
-        linux_tools.crt1,
-        linux_tools.crti,
-        linux_tools.crtbegin,
-    };
+    cmd.clear();
+    cmd.push_back(linux_tools.linker);
+    for (const std::string &arg : linux_tools.linker_args) {
+        cmd.push_back(arg);
+    }
+    cmd.push_back("--hash-style=gnu");
+    cmd.push_back("--build-id=none");
+    cmd.push_back("--no-eh-frame-hdr");
+    if (linux_tools.kind != LinuxLinkerKind::GnuLd) {
+        cmd.push_back("--no-rosegment");
+    }
+    cmd.push_back("-z");
+    cmd.push_back("norelro");
+    if (linux_tools.kind == LinuxLinkerKind::Mold) {
+        cmd.push_back("-z");
+        cmd.push_back("nosectionheader");
+    }
+    cmd.push_back("--no-pie");
+    cmd.push_back("-m");
+    cmd.push_back(linux_tools.emulation);
+    cmd.push_back("-dynamic-linker");
+    cmd.push_back(linux_tools.dynamic_linker);
+    cmd.push_back("-o");
+    cmd.push_back(output_path);
+    cmd.push_back(linux_tools.crt1);
+    cmd.push_back(linux_tools.crti);
+    cmd.push_back(linux_tools.crtbegin);
     if (!linux_tools.sysroot.empty() && linux_tools.sysroot != "/") {
         cmd.push_back("--sysroot=" + linux_tools.sysroot);
     }
     for (const std::string &dir : linux_tools.lib_dirs) {
         cmd.push_back("-L" + dir);
     }
-    if (!linux_tools.llvm_gold.empty()) {
-        cmd.push_back("-plugin");
-        cmd.push_back(linux_tools.llvm_gold);
-        std::string cpu = llvm_dyn_host_cpu();
-        if (!cpu.empty()) {
-            cmd.push_back("-plugin-opt=mcpu=" + cpu);
+    if (linux_tools.kind == LinuxLinkerKind::Mold || linux_tools.kind == LinuxLinkerKind::GnuLd) {
+        if (!linux_tools.llvm_gold.empty()) {
+            cmd.push_back("-plugin");
+            cmd.push_back(linux_tools.llvm_gold);
+            std::string cpu = llvm_dyn_host_cpu();
+            if (!cpu.empty()) {
+                cmd.push_back("-plugin-opt=mcpu=" + cpu);
+            }
+            cmd.push_back("-plugin-opt=O3");
+            cmd.push_back("-plugin-opt=thinlto");
+            cmd.push_back("-plugin-opt=-inline-threshold=120");
         }
-        cmd.push_back("-plugin-opt=O3");
-        cmd.push_back("-plugin-opt=thinlto");
-        cmd.push_back("-plugin-opt=-inline-threshold=120");
-    }
-    if (!cache_dir.empty()) {
-        cmd.push_back("--thinlto-cache-dir=" + cache_dir);
-        cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+        if (linux_tools.kind == LinuxLinkerKind::Mold && !cache_dir.empty()) {
+            cmd.push_back("--thinlto-cache-dir=" + cache_dir);
+            cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+        }
+    } else if (linux_tools.kind == LinuxLinkerKind::Lld) {
+        // lld has built-in LTO and does not need LLVMgold.so.
+        cmd.push_back("--lto-O3");
+        if (!cache_dir.empty()) {
+            cmd.push_back("--thinlto-cache-dir=" + cache_dir);
+            cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+        }
     }
     cmd.push_back("--gc-sections");
-    cmd.push_back("--icf=all");
-    cmd.push_back("--pack-dyn-relocs=relr");
+    if (linux_tools.kind != LinuxLinkerKind::GnuLd) {
+        cmd.push_back("--icf=all");
+        cmd.push_back("--pack-dyn-relocs=relr");
+    } else {
+        cmd.push_back("-z");
+        cmd.push_back("pack-relative-relocs");
+    }
     cmd.push_back("--strip-all");
     for (const auto &inp : inputs_for_link) {
         cmd.push_back(inp);
@@ -3487,7 +3681,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
 #if defined(_WIN32)
         const char *linker_name = "lld-link/link";
 #else
-        const char *linker_name = "mold";
+        const char *linker_name = cmd.empty() ? "linker" : cmd[0].c_str();
 #endif
         fprintf(
             stderr,
