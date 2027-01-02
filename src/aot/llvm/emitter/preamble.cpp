@@ -65,6 +65,14 @@ void LlvmModuleEmitter::emit_preamble() {
     ss.append("target datalayout = \"e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n");
     ss.append("target triple = \"x86_64-pc-windows-msvc\"\n\n");
 #endif
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+    ss.append("target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\"\n");
+    ss.append("target triple = \"arm64-apple-macosx11.0.0\"\n\n");
+#else
+    ss.append("target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n");
+    ss.append("target triple = \"x86_64-apple-macosx11.0.0\"\n\n");
+#endif
 #elif defined(__aarch64__)
     ss.append("target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32\"\n");
     ss.append("target triple = \"aarch64-unknown-linux-gnu\"\n\n");

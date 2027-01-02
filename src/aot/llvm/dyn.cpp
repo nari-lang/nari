@@ -557,7 +557,7 @@ bool llvm_dyn_compile_module(const std::string &ir_text, const std::string &obje
     char *cpu = api.GetHostCPUName();
     char *features = api.GetHostCPUFeatures ? api.GetHostCPUFeatures() : nullptr;
     const int codegen_level = std::clamp(opt_level, 0, 3);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     const int reloc_model = 2; // LLVMRelocPIC
 #else
     const int reloc_model = 1; // LLVMRelocStatic
