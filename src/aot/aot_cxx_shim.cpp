@@ -1,4 +1,6 @@
 // Minimal libc++ runtime replacements for pure-native AOT binaries.
+#include "compiler_support.h"
+
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -21,6 +23,14 @@
 #include <time.h>
 #include <typeinfo>
 #include <unistd.h>
+
+#if defined(_LIBCPP_VERBOSE_ABORT_NOEXCEPT)
+#define NARI_AOT_VERBOSE_ABORT_NOEXCEPT _LIBCPP_VERBOSE_ABORT_NOEXCEPT
+#elif defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 210000
+#define NARI_AOT_VERBOSE_ABORT_NOEXCEPT noexcept
+#else
+#define NARI_AOT_VERBOSE_ABORT_NOEXCEPT
+#endif
 
 namespace std {
 inline namespace __1 {
@@ -268,7 +278,7 @@ const void *__shared_weak_count::__get_deleter(const type_info &) const noexcept
     return nullptr;
 }
 
-void __libcpp_verbose_abort(const char *format, ...) noexcept {
+void __libcpp_verbose_abort(const char *format, ...) NARI_AOT_VERBOSE_ABORT_NOEXCEPT {
     va_list ap;
     va_start(ap, format);
     std::vfprintf(stderr, format, ap);
@@ -276,6 +286,8 @@ void __libcpp_verbose_abort(const char *format, ...) noexcept {
     std::fputc('\n', stderr);
     std::abort();
 }
+
+#undef NARI_AOT_VERBOSE_ABORT_NOEXCEPT
 
 // clock / thread
 namespace chrono {

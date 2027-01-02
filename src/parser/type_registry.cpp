@@ -70,8 +70,6 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
             fn->variant_payload_kind = 3;
             for (const auto &tf : variant.named_fields) {
                 const auto &field_name = tf.name;
-                const auto &field_type = tf.type;
-                (void)field_type;
                 fn->variant_struct_fields.push_back(field_name);
             }
         } else if (variant.is_tuple()) {
@@ -87,13 +85,11 @@ std::vector<nari::FunctionPtr> generate_enum_constructors(const nari::EnumDecl &
             // struct variant: params are the named fields, __data is an object
             for (const auto &tf : variant.named_fields) {
                 const auto &field_name = tf.name;
-                const auto &field_type = tf.type;
                 fn->params.push_back(nari::Param(field_name));
             }
             auto data_obj = std::make_unique<nari::ObjectLiteralExpr>();
             for (const auto &tf : variant.named_fields) {
                 const auto &field_name = tf.name;
-                const auto &field_type = tf.type;
                 data_obj->entries.push_back({field_name, std::make_unique<nari::IdentExpr>(field_name)});
             }
             obj->entries.push_back({"__data", std::move(data_obj)});
