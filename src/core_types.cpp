@@ -48,6 +48,11 @@ template struct PooledHeapObject<ObjectObj>;
 template struct PooledHeapObject<ObjectExtras>;
 template struct PooledHeapObject<FunctionData>;
 
+extern "C" {
+void *nari_aot_gc_singleton_ptr = &GarbageCollector::instance();
+HeaderPool *nari_aot_object_pool_ptr = &PooledHeapObject<ObjectObj>::pool;
+}
+
 Value Value::make_array() {
     Value val;
     auto &gc = GarbageCollector::instance();
@@ -370,25 +375,13 @@ bool ObjectObj::invoke_lazy_field(uint32_t slot, const Value *args, size_t argc,
            extras->lazy_field_invoker(extras->lazy_field_context, this, slot, args, argc, result);
 }
 
-#if COMPILER_IS_REAL_MSVC
-inline int ctzll(uint64_t x) {
-    unsigned long index;
-    _BitScanForward64(&index, x);
-    return static_cast<int>(index);
-}
-#else
-inline int ctzll(uint64_t x) {
-    return __builtin_ctzll(x);
-}
-#endif
-
 void ObjectObj::promote_to_dict_mode() {
     if (dict_mode) {
         return;
     }
     // Dict storage has no slot-level lazy hook, so realize pending fields first.
     while (lazy_field_mask) {
-        const uint32_t slot = static_cast<uint32_t>(ctzll(lazy_field_mask));
+        const uint32_t slot = static_cast<uint32_t>(nari_bits::ctz64(lazy_field_mask));
         materialize_lazy_field(slot);
         clear_lazy_field(slot);
     }
@@ -964,7 +957,7 @@ void nari_aot_set_runtime_hooks(const AotRuntimeHooks *hooks) {
     g_aot_runtime_hooks = hooks;
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_format_value_impl(const Value *v, bool in_container_context, std::string *out) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_format_value_impl(const Value *v, bool in_container_context, std::string *out) {
     NariVec<const void *> seen;
     NariStringBuilder builder;
     append_value_text(*v, in_container_context, seen, builder);

@@ -52,6 +52,8 @@ meson compile -C build\release
 
 Output: `build\release\nari.exe`, `build\release\naric.exe`, and `build\release\nari-lsp.exe`. The JIT is enabled by default on Windows (pass `-Ddisable_jit=true` to opt out).
 
+`naric.exe --aot` loads `LLVM-C.dll` dynamically (from `NARI_LLVM_DYLIB`, next to `naric.exe`, or from `lib\llvm\` under the install prefix).
+
 ## Using clang-cl instead of MSVC
 
 Pass `-ClangCl` to `build.ps1`, or manually add the native file:
@@ -78,6 +80,9 @@ Recommended usage:
 ./build_wine.sh --release
 ./build_wine.sh --win7 --release
 ```
+
+By default the portable toolchain installer uses VS 2022, MSVC 14.44, and
+Windows SDK 22621. Override them with the options below.
 
 Useful options:
 

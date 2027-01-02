@@ -89,6 +89,18 @@ void LlvmModuleEmitter::emit_module_entry(
         line("  %rc = call i32 @nari_aot_run_minimal(ptr @nari_aot_module, i32 %argc, ptr %argv)");
         line("  ret i32 %rc");
         line("}");
+#if defined(_WIN32)
+        // Minimal modules still define empty builtin tables so Windows linkers
+        // can resolve references from unused runtime helper sections.
+        line("%struct.NariAotNamedBuiltin = type { ptr, ptr }");
+        line("%struct.NariAotInternalBuiltin = type { i32, i32, ptr, ptr }");
+        line("@nari_aot_global_builtins = constant [1 x %struct.NariAotNamedBuiltin] zeroinitializer, align 8");
+        line("@nari_aot_global_builtin_count = constant i64 0, align 8");
+        line("@nari_aot_method_builtins = constant [1 x %struct.NariAotNamedBuiltin] zeroinitializer, align 8");
+        line("@nari_aot_method_builtin_count = constant i64 0, align 8");
+        line("@nari_aot_internal_builtins = constant [1 x %struct.NariAotInternalBuiltin] zeroinitializer, align 8");
+        line("@nari_aot_internal_builtin_count = constant i64 0, align 8");
+#endif
         emit_common_metadata();
         prune_unused_declarations();
         return;

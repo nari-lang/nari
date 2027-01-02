@@ -22,7 +22,7 @@ struct NariAotBuiltinAccess {
 };
 
 #ifdef NARI_AOT_NO_INTERPRETER
-extern "C" __attribute__((noinline)) uint64_t nari_aot_bg_builtin_print_debug(void *, void *argv, uint64_t argc, const void *) {
+extern "C" NARI_ATTR_NOINLINE uint64_t nari_aot_bg_builtin_print_debug(void *, void *argv, uint64_t argc, const void *) {
     if (argc) {
         const Value &value = static_cast<const Value *>(argv)[0];
         const uint64_t raw = value.raw_bits();
@@ -47,7 +47,7 @@ extern "C" __attribute__((noinline)) uint64_t nari_aot_bg_builtin_print_debug(vo
     return Value::none().raw_bits();
 }
 
-extern "C" __attribute__((noinline)) uint64_t nari_aot_bg_builtin_print_min(void *, void *argv, uint64_t argc, const void *) {
+extern "C" NARI_ATTR_NOINLINE uint64_t nari_aot_bg_builtin_print_min(void *, void *argv, uint64_t argc, const void *) {
     if (argc) {
         const Value &value = static_cast<const Value *>(argv)[0];
         const uint64_t raw = value.raw_bits();

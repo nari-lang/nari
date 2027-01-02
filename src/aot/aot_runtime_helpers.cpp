@@ -435,7 +435,7 @@ void aot_delegate_prepare(VM *vm, uint64_t delegate_bits) {
     }
 }
 
-__attribute__((always_inline)) uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
+NARI_ATTR_ALWAYS_INLINE uint64_t aot_call_delegate_3_prepared(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
     Value callee = Value::from_raw(callee_bits);
     DelegateData *d = callee.is_delegate() ? callee.get_delegate() : nullptr;
     if (NARI_LIKELY(
@@ -461,7 +461,7 @@ __attribute__((always_inline)) uint64_t aot_call_delegate_3_prepared(VM *vm, uin
     return UINT64_MAX;
 }
 
-__attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(const char *pdata, size_t plen, const char *np, size_t nlen) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD static uint64_t aot_str_concat_str_int_long(const char *pdata, size_t plen, const char *np, size_t nlen) {
     std::string out;
     out.reserve(plen + nlen);
     out.append(pdata, plen);
@@ -469,7 +469,7 @@ __attribute__((noinline, cold)) static uint64_t aot_str_concat_str_int_long(cons
     return Value::make_string(std::move(out)).raw_bits();
 }
 
-__attribute__((always_inline)) uint64_t aot_str_concat_str_int_raw(uint64_t str_bits, int64_t n) {
+NARI_ATTR_ALWAYS_INLINE uint64_t aot_str_concat_str_int_raw(uint64_t str_bits, int64_t n) {
     Value sv = Value::from_raw(str_bits);
     if (NARI_UNLIKELY(!sv.is_string())) {
         return UINT64_MAX;
@@ -616,7 +616,7 @@ bool method_state_failed(VM *vm) {
 
 } // namespace
 
-__attribute__((noinline)) Value invoke_builtin_variant_method(VM *vm, uint16_t method_id, const Value &receiver, const Value *args, size_t argc) {
+NARI_ATTR_NOINLINE Value invoke_builtin_variant_method(VM *vm, uint16_t method_id, const Value &receiver, const Value *args, size_t argc) {
     if (NARI_UNLIKELY(!vm || !vm->runtime || method_id == 0)) {
         return Value::none();
     }

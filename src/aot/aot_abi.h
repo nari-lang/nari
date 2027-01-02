@@ -1,12 +1,12 @@
 #pragma once
-// ABI shared between generated AOT ELF code and libnari_aot_runtime.so.
+// ABI shared between generated AOT code and the static AOT runtime.
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define NARI_AOT_ABI_VERSION 8u
+#define NARI_AOT_ABI_VERSION 9u
 #define NARI_AOT_FUNC_FLAG_PARAM1_NO_ESCAPE 1u
 #define NARI_AOT_MODULE_FLAG_STATIC_METADATA 1u
 // Minimal-entry literal strings are tagged pointers to [u64 len][bytes].

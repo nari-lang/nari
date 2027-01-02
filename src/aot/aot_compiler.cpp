@@ -11,63 +11,228 @@
 #include "jit/ir_opt.h"
 #include "parser_api.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef __linux__
-#include <glob.h>
-#endif
+#include <initializer_list>
 #include <memory>
 #include <queue>
 #include <string>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <thread>
-#include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <glob.h>
+#endif
+#endif
 
 namespace nari {
 namespace aot {
+
+std::string normalize_output_path(const std::string &path) {
+#if defined(_WIN32)
+    if (!path.empty()) {
+        const size_t slash = path.find_last_of("/\\");
+        const size_t name_start = slash == std::string::npos ? 0 : slash + 1;
+        if (path.find('.', name_start) == std::string::npos) {
+            return path + ".exe";
+        }
+    }
+#endif
+    return path;
+}
+
+static std::string aot_path_dirname(const std::string &path) {
+    size_t slash = path.find_last_of("/\\");
+    if (slash == std::string::npos) {
+        return ".";
+    }
+    if (slash == 0) {
+        return path.substr(0, 1);
+    }
+#if defined(_WIN32)
+    if (slash == 2 && path[1] == ':') {
+        return path.substr(0, slash + 1);
+    }
+#endif
+    return path.substr(0, slash);
+}
+
+static std::string aot_path_join(const std::string &dir, const std::string &name) {
+    if (dir.empty()) {
+        return name;
+    }
+    if (name.empty()) {
+        return dir;
+    }
+    char sep = '/';
+#if defined(_WIN32)
+    sep = '\\';
+#endif
+    if (dir.back() == '/' || dir.back() == '\\') {
+        return dir + name;
+    }
+    return dir + sep + name;
+}
+
+static bool aot_path_readable(const std::string &path) {
+#if defined(_WIN32)
+    return _access(path.c_str(), 4) == 0;
+#else
+    return ::access(path.c_str(), R_OK) == 0;
+#endif
+}
+
+static bool aot_path_executable(const std::string &path) {
+#if defined(_WIN32)
+    return _access(path.c_str(), 0) == 0;
+#else
+    return ::access(path.c_str(), X_OK) == 0;
+#endif
+}
+
+static bool aot_path_is_dir(const std::string &path) {
+#if defined(_WIN32)
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st {};
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static bool aot_path_writable_dir(const std::string &path) {
+    if (!aot_path_is_dir(path)) {
+        return false;
+    }
+#if defined(_WIN32)
+    return _access(path.c_str(), 2) == 0;
+#else
+    return ::access(path.c_str(), W_OK | X_OK) == 0;
+#endif
+}
+
+static bool aot_make_dir(const std::string &path) {
+#if defined(_WIN32)
+    return ::_mkdir(path.c_str()) == 0 || errno == EEXIST;
+#else
+    return ::mkdir(path.c_str(), 0755) == 0 || errno == EEXIST;
+#endif
+}
+
+static bool aot_ensure_dir(const std::string &dir) {
+    if (dir.empty()) {
+        return false;
+    }
+    std::string cur;
+    size_t i = 0;
+    if (dir.size() >= 2 && dir[1] == ':') {
+        cur = dir.substr(0, 2);
+        i = 2;
+    }
+    while (i < dir.size()) {
+        while (i < dir.size() && (dir[i] == '/' || dir[i] == '\\')) {
+            if (cur.empty() || (cur.back() != '/' && cur.back() != '\\')) {
+                cur.push_back(dir[i]);
+            }
+            ++i;
+        }
+        const size_t start = i;
+        while (i < dir.size() && dir[i] != '/' && dir[i] != '\\') {
+            ++i;
+        }
+        if (i > start) {
+            cur.append(dir, start, i - start);
+        }
+        if (!cur.empty() && !aot_path_is_dir(cur)) {
+            if (!aot_make_dir(cur) && !aot_path_is_dir(cur)) {
+                return false;
+            }
+        }
+    }
+    return aot_path_writable_dir(dir);
+}
+
+static void aot_remove_file(const std::string &path) {
+    if (path.empty()) {
+        return;
+    }
+#if defined(_WIN32)
+    DeleteFileA(path.c_str());
+#else
+    ::unlink(path.c_str());
+#endif
+}
+
+static bool aot_rename_file(const std::string &from, const std::string &to) {
+#if defined(_WIN32)
+    return MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return ::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+
+static std::string aot_executable_dir() {
+#if defined(_WIN32)
+    char exe_path[4096];
+    DWORD n = GetModuleFileNameA(nullptr, exe_path, sizeof(exe_path));
+    if (n > 0 && n < sizeof(exe_path)) {
+        return aot_path_dirname(std::string(exe_path, n));
+    }
+#else
+    char exe_path[4096];
+    ssize_t n = ::readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (n > 0) {
+        exe_path[n] = '\0';
+        return aot_path_dirname(std::string(exe_path, static_cast<size_t>(n)));
+    }
+#endif
+    return {};
+}
 
 static std::string find_file_in_runtime_dirs(const char *argv0, const char *filename) {
     auto check_dir = [filename](const std::string &dir) -> std::string {
         if (dir.empty()) {
             return {};
         }
-        std::string cand = dir + (dir.back() == '/' ? "" : "/") + filename;
-        return ::access(cand.c_str(), R_OK) == 0 ? cand : std::string();
+        std::string cand = aot_path_join(dir, filename);
+        return aot_path_readable(cand) ? cand : std::string();
     };
 
-    char exe_path[4096];
-    ssize_t n = ::readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
-    if (n > 0) {
-        exe_path[n] = '\0';
-        std::string dir(exe_path);
-        size_t slash = dir.rfind('/');
-        if (slash != std::string::npos) {
-            dir.resize(slash);
-            if (std::string found = check_dir(dir); !found.empty()) {
+    const std::string exe_dir = aot_executable_dir();
+    if (!exe_dir.empty()) {
+        if (std::string found = check_dir(exe_dir); !found.empty()) {
+            return found;
+        }
+        const std::string parent = aot_path_dirname(exe_dir);
+        for (const char *sub : {"lib", "lib64"}) {
+            if (std::string found = check_dir(aot_path_join(parent, sub)); !found.empty()) {
                 return found;
-            }
-            size_t up = dir.rfind('/');
-            if (up != std::string::npos) {
-                std::string parent = (up == 0) ? std::string("/") : dir.substr(0, up);
-                for (const char *sub : {"lib", "lib64"}) {
-                    if (std::string found = check_dir(parent + "/" + sub); !found.empty()) {
-                        return found;
-                    }
-                }
             }
         }
     }
 
     if (argv0 && *argv0) {
-        std::string dir(argv0);
-        size_t slash = dir.rfind('/');
-        if (slash != std::string::npos) {
-            dir.resize(slash);
+        const std::string dir = aot_path_dirname(std::string(argv0));
+        if (dir != ".") {
             if (std::string found = check_dir(dir); !found.empty()) {
                 return found;
             }
@@ -80,8 +245,26 @@ static std::string find_file_in_runtime_dirs(const char *argv0, const char *file
     }
 #endif
 
-    if (::access(filename, R_OK) == 0) {
+    if (aot_path_readable(filename)) {
         return std::string(filename);
+    }
+    return {};
+}
+
+static std::string find_runtime_library(const char *argv0, const char *base_name) {
+    std::vector<std::string> candidates;
+#if defined(_WIN32)
+    candidates.push_back(std::string(base_name) + ".lib");
+    candidates.push_back("lib" + std::string(base_name) + ".a");
+    candidates.push_back(std::string(base_name) + ".a");
+#else
+    candidates.push_back("lib" + std::string(base_name) + ".a");
+    candidates.push_back(std::string(base_name) + ".lib");
+#endif
+    for (const std::string &candidate : candidates) {
+        if (std::string found = find_file_in_runtime_dirs(argv0, candidate.c_str()); !found.empty()) {
+            return found;
+        }
     }
     return {};
 }
@@ -96,19 +279,10 @@ struct LinuxLinkTools {
     std::string crtend;
     std::string dynamic_linker;
     std::string llvm_gold;
+    std::string sysroot;
+    std::string emulation;
     std::vector<std::string> lib_dirs;
 };
-
-static std::string linux_path_dirname(const std::string &path) {
-    size_t slash = path.find_last_of('/');
-    if (slash == std::string::npos) {
-        return ".";
-    }
-    if (slash == 0) {
-        return "/";
-    }
-    return path.substr(0, slash);
-}
 
 static std::vector<std::string> linux_glob(const char *pattern) {
     std::vector<std::string> result;
@@ -126,8 +300,8 @@ static std::vector<std::string> linux_glob(const char *pattern) {
 
 static bool linux_find_in_dirs(const std::vector<std::string> &dirs, const char *name, std::string &out) {
     for (const std::string &dir : dirs) {
-        std::string path = dir + "/" + name;
-        if (::access(path.c_str(), R_OK) == 0) {
+        std::string path = aot_path_join(dir, name);
+        if (aot_path_readable(path)) {
             out = std::move(path);
             return true;
         }
@@ -152,7 +326,7 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         mold_candidates.emplace_back(path);
     }
     for (const std::string &cand : mold_candidates) {
-        if (::access(cand.c_str(), X_OK) == 0) {
+        if (aot_path_executable(cand)) {
             tools.mold = cand;
             break;
         }
@@ -161,12 +335,42 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         return false;
     }
 
+    if (const char *env = std::getenv("NARI_AOT_SYSROOT")) {
+        if (*env) {
+            tools.sysroot = env;
+        }
+    }
+#if defined(__aarch64__)
+    tools.emulation = "aarch64linux";
+#else
+    tools.emulation = "elf_x86_64";
+#endif
+
     std::vector<std::string> dirs;
-    for (const char *dir : {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/lib/x86_64-linux-gnu", "/lib64", "/usr/lib", "/lib", "/usr/local/lib"}) {
-        if (::access(dir, R_OK) == 0) {
+#if defined(__aarch64__)
+    if (tools.sysroot.empty() && aot_path_readable("/usr/aarch64-linux-gnu/lib")) {
+        tools.sysroot = "/usr/aarch64-linux-gnu";
+    }
+    if (!tools.sysroot.empty() && tools.sysroot != "/") {
+        for (const char *sub : {"lib", "lib64", "usr/lib", "usr/lib64"}) {
+            const std::string dir = aot_path_join(tools.sysroot, sub);
+            if (aot_path_is_dir(dir)) {
+                dirs.push_back(dir);
+            }
+        }
+    }
+    for (const char *dir : {"/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib64", "/lib64", "/usr/lib", "/lib", "/usr/local/lib"}) {
+        if (aot_path_is_dir(dir)) {
             dirs.emplace_back(dir);
         }
     }
+#else
+    for (const char *dir : {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/lib/x86_64-linux-gnu", "/lib64", "/usr/lib", "/lib", "/usr/local/lib"}) {
+        if (aot_path_is_dir(dir)) {
+            dirs.emplace_back(dir);
+        }
+    }
+#endif
 
     std::string crt_dir;
 #if defined(__x86_64__)
@@ -179,6 +383,7 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
     const char *gcc_crt_patterns[] = {
         "/usr/lib/gcc/aarch64-linux-gnu/*/crtbegin.o",
         "/usr/lib/gcc/aarch64*-linux-gnu/*/crtbegin.o",
+        "/usr/lib/gcc-cross/aarch64-linux-gnu/*/crtbegin.o",
     };
 #else
     const char *gcc_crt_patterns[] = {nullptr};
@@ -188,16 +393,16 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
             continue;
         }
         for (const std::string &match : linux_glob(pattern)) {
-            std::string dir = linux_path_dirname(match);
-            if (::access((dir + "/crtend.o").c_str(), R_OK) == 0) {
+            std::string dir = aot_path_dirname(match);
+            if (aot_path_readable(aot_path_join(dir, "crtend.o"))) {
                 crt_dir = std::move(dir);
             }
         }
     }
     if (!crt_dir.empty()) {
         dirs.push_back(crt_dir);
-        tools.crtbegin = crt_dir + "/crtbegin.o";
-        tools.crtend = crt_dir + "/crtend.o";
+        tools.crtbegin = aot_path_join(crt_dir, "crtbegin.o");
+        tools.crtend = aot_path_join(crt_dir, "crtend.o");
     }
 
     if (!linux_find_in_dirs(dirs, "crt1.o", tools.crt1)) {
@@ -213,12 +418,24 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         return false;
     }
 
-    for (const char *ld : {"/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/usr/lib64/ld-linux-x86-64.so.2"}) {
-        if (::access(ld, R_OK) == 0) {
-            tools.dynamic_linker = ld;
-            break;
+    auto find_dynamic_linker = [&](std::initializer_list<const char *> paths) -> std::string {
+        for (const char *path : paths) {
+            if (!tools.sysroot.empty() && tools.sysroot != "/" && aot_path_readable(aot_path_join(tools.sysroot, path))) {
+                return path;
+            }
+            if (aot_path_readable(path)) {
+                return path;
+            }
         }
-    }
+        return {};
+    };
+#if defined(__aarch64__)
+    tools.dynamic_linker =
+        find_dynamic_linker({"/lib/ld-linux-aarch64.so.1", "/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"});
+#else
+    tools.dynamic_linker =
+        find_dynamic_linker({"/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/usr/lib64/ld-linux-x86-64.so.2"});
+#endif
     if (tools.dynamic_linker.empty()) {
         return false;
     }
@@ -231,11 +448,11 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
     }
     std::string dyn_lib = llvm_dyn_library_path();
     if (!dyn_lib.empty()) {
-        std::string dir = linux_path_dirname(dyn_lib);
-        gold_candidates.push_back(dir + "/LLVMgold.so");
-        std::string parent = linux_path_dirname(dir);
+        std::string dir = aot_path_dirname(dyn_lib);
+        gold_candidates.push_back(aot_path_join(dir, "LLVMgold.so"));
+        std::string parent = aot_path_dirname(dir);
         if (parent != dir) {
-            gold_candidates.push_back(parent + "/LLVMgold.so");
+            gold_candidates.push_back(aot_path_join(parent, "LLVMgold.so"));
         }
     }
     for (const char *path : {"/usr/lib/LLVMgold.so", "/usr/lib64/LLVMgold.so", "/usr/lib/bfd-plugins/LLVMgold.so"}) {
@@ -245,13 +462,181 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools) {
         gold_candidates.push_back(match);
     }
     for (const std::string &cand : gold_candidates) {
-        if (::access(cand.c_str(), R_OK) == 0) {
+        if (aot_path_readable(cand)) {
             tools.llvm_gold = cand;
             break;
         }
     }
 
     tools.lib_dirs = std::move(dirs);
+    return true;
+}
+#endif
+
+#if defined(_WIN32)
+struct WindowsLinkTools {
+    std::string linker;
+    std::string machine;
+    bool is_lld = false;
+    std::vector<std::string> lib_dirs;
+};
+
+static std::string find_executable_on_path(const char *name) {
+    if (const char *env = std::getenv("PATH")) {
+        const std::string path(env);
+        size_t start = 0;
+        while (start <= path.size()) {
+            const size_t end = path.find(';', start);
+            const std::string dir = path.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (!dir.empty()) {
+                const std::string cand = aot_path_join(dir, name);
+                if (aot_path_readable(cand)) {
+                    return cand;
+                }
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 1;
+        }
+    }
+    return {};
+}
+
+static std::vector<std::string> windows_subdirs(const std::string &dir) {
+    std::vector<std::string> result;
+    WIN32_FIND_DATAA data{};
+    const std::string pattern = aot_path_join(dir, "*");
+    HANDLE handle = FindFirstFileA(pattern.c_str(), &data);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return result;
+    }
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && std::strcmp(data.cFileName, ".") != 0 && std::strcmp(data.cFileName, "..") != 0) {
+            result.push_back(aot_path_join(dir, data.cFileName));
+        }
+    } while (FindNextFileA(handle, &data));
+    FindClose(handle);
+    return result;
+}
+
+static void append_windows_lib_dirs(const char *env_name, std::vector<std::string> &dirs) {
+    const char *env = std::getenv(env_name);
+    if (!env || !*env) {
+        return;
+    }
+    const std::string value(env);
+    size_t start = 0;
+    while (start <= value.size()) {
+        const size_t end = value.find(';', start);
+        const std::string dir = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!dir.empty() && aot_path_is_dir(dir)) {
+            dirs.push_back(dir);
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+}
+
+static void append_portable_msvc_toolchain(const char *argv0, WindowsLinkTools &tools) {
+    std::vector<std::string> roots;
+#ifdef NARI_AOT_BUILD_DIR
+    roots.push_back(aot_path_join(aot_path_dirname(NARI_AOT_BUILD_DIR), "msvc"));
+#endif
+    const std::string exe_dir = aot_executable_dir();
+    if (!exe_dir.empty()) {
+        roots.push_back(aot_path_join(aot_path_dirname(exe_dir), "msvc"));
+    }
+    if (argv0 && *argv0) {
+        const std::string argv_dir = aot_path_dirname(std::string(argv0));
+        if (argv_dir != ".") {
+            roots.push_back(aot_path_join(aot_path_dirname(argv_dir), "msvc"));
+        }
+    }
+
+    auto add_lib_dir = [&](const std::string &dir) {
+        if (aot_path_is_dir(dir) && std::find(tools.lib_dirs.begin(), tools.lib_dirs.end(), dir) == tools.lib_dirs.end()) {
+            tools.lib_dirs.push_back(dir);
+        }
+    };
+    for (const std::string &root : roots) {
+        if (!aot_path_is_dir(root)) {
+            continue;
+        }
+        const std::string msvc_root = aot_path_join(aot_path_join(aot_path_join(root, "VC"), "Tools"), "MSVC");
+        for (const std::string &ver_dir : windows_subdirs(msvc_root)) {
+            const std::string link = aot_path_join(aot_path_join(aot_path_join(aot_path_join(ver_dir, "bin"), "Hostx64"), "x64"), "link.exe");
+            if (aot_path_readable(link)) {
+                if (tools.linker.empty()) {
+                    tools.linker = link;
+                    tools.is_lld = false;
+                }
+                add_lib_dir(aot_path_join(aot_path_join(ver_dir, "lib"), "x64"));
+            }
+        }
+        const std::string sdk_root = aot_path_join(aot_path_join(aot_path_join(root, "Windows Kits"), "10"), "Lib");
+        for (const std::string &sdk_dir : windows_subdirs(sdk_root)) {
+            add_lib_dir(aot_path_join(aot_path_join(sdk_dir, "ucrt"), "x64"));
+            add_lib_dir(aot_path_join(aot_path_join(sdk_dir, "um"), "x64"));
+        }
+    }
+}
+
+static bool resolve_windows_link_tools(const char *argv0, WindowsLinkTools &tools) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    tools.machine = "arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+    tools.machine = "x64";
+#else
+    return false;
+#endif
+    if (const char *env = std::getenv("NARI_LLD_LINK")) {
+        if (*env && aot_path_readable(env)) {
+            tools.linker = env;
+            tools.is_lld = tools.linker.find("lld-link") != std::string::npos;
+        }
+    }
+    append_windows_lib_dirs("LIB", tools.lib_dirs);
+    append_windows_lib_dirs("LIBPATH", tools.lib_dirs);
+    append_portable_msvc_toolchain(argv0, tools);
+    if (tools.linker.empty()) {
+        // Prefer link.exe so MSVC LTO archives work without lld-link.
+        std::string found = find_executable_on_path("link.exe");
+        if (!found.empty()) {
+            tools.linker = std::move(found);
+        }
+    }
+    if (tools.linker.empty()) {
+        std::vector<std::string> candidates;
+        std::string dyn_lib = llvm_dyn_library_path();
+        if (!dyn_lib.empty()) {
+            const std::string dir = aot_path_dirname(dyn_lib);
+            candidates.push_back(aot_path_join(dir, "lld-link.exe"));
+            candidates.push_back(aot_path_join(aot_path_join(dir, ".."), "bin/lld-link.exe"));
+        }
+        for (const char *name : {"lld-link.exe", "lld-link"}) {
+            std::string found = find_file_in_runtime_dirs(argv0, name);
+            if (!found.empty()) {
+                candidates.push_back(std::move(found));
+            }
+            found = find_executable_on_path(name);
+            if (!found.empty()) {
+                candidates.push_back(std::move(found));
+            }
+        }
+        for (const std::string &cand : candidates) {
+            if (aot_path_readable(cand)) {
+                tools.linker = cand;
+                tools.is_lld = cand.find("lld-link") != std::string::npos;
+                break;
+            }
+        }
+    }
+    if (tools.linker.empty()) {
+        return false;
+    }
     return true;
 }
 #endif
@@ -1052,6 +1437,60 @@ static bool scalar_replace_local_objects(nari::jit::ir::Func &f, const nari::byt
     return any_changed;
 }
 
+#if defined(_WIN32)
+static std::string quote_windows_arg(const std::string &arg) {
+    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) {
+        return arg;
+    }
+    std::string out = "\"";
+    size_t backslashes = 0;
+    for (char c : arg) {
+        if (c == '\\') {
+            backslashes++;
+            continue;
+        }
+        if (c == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, '\\');
+        backslashes = 0;
+        out.push_back(c);
+    }
+    out.append(backslashes * 2, '\\');
+    out.push_back('"');
+    return out;
+}
+
+static int run_process(const std::vector<std::string> &args) {
+    if (args.empty()) {
+        return -1;
+    }
+    std::string cmd;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i) {
+            cmd.push_back(' ');
+        }
+        cmd += quote_windows_arg(args[i]);
+    }
+    std::vector<char> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back('\0');
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd_buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(exit_code);
+}
+#else
 static pid_t spawn_process(const std::vector<std::string> &args) {
     std::vector<char *> argv;
     argv.reserve(args.size() + 1);
@@ -1079,18 +1518,416 @@ static int run_process(const std::vector<std::string> &args) {
     pid_t pid = spawn_process(args);
     return pid < 0 ? -1 : wait_process(pid);
 }
+#endif
+
+static std::string aot_process_id() {
+#if defined(_WIN32)
+    return std::to_string(static_cast<unsigned long>(GetCurrentProcessId()));
+#else
+    return std::to_string(static_cast<long>(::getpid()));
+#endif
+}
+
+static std::string aot_temp_dir() {
+    for (const char *name : {"TMPDIR", "TEMP", "TMP"}) {
+        const char *value = std::getenv(name);
+        if (value && *value) {
+            return std::string(value);
+        }
+    }
+#if defined(_WIN32)
+    return ".";
+#else
+    return "/tmp";
+#endif
+}
 
 static std::string find_conan_lib(const char *rel_path) {
 #ifdef NARI_AOT_CONAN_DIR
     std::string base = NARI_AOT_CONAN_DIR;
     if (!base.empty()) {
-        std::string full = base + "/" + rel_path;
-        if (::access(full.c_str(), R_OK) == 0) {
+        std::string full = aot_path_join(base, rel_path);
+        if (aot_path_readable(full)) {
             return full;
         }
     }
 #endif
+    (void)rel_path;
     return {};
+}
+
+static std::string find_conan_library(const char *rel_dir, std::initializer_list<const char *> names) {
+#ifdef NARI_AOT_CONAN_DIR
+    std::string base = NARI_AOT_CONAN_DIR;
+    if (!base.empty()) {
+        const std::string dir = aot_path_join(base, rel_dir);
+        for (const char *name : names) {
+            const std::string full = aot_path_join(dir, name);
+            if (aot_path_readable(full)) {
+                return full;
+            }
+        }
+    }
+#endif
+    (void)rel_dir;
+    (void)names;
+    return {};
+}
+
+static bool build_aot_link_command(
+    const char *argv0,
+    const std::string &output_path,
+    const SubsystemUsage &usage,
+    bool needs_interpreter,
+    const std::vector<std::string> &inputs_for_link,
+    const std::string &cache_dir,
+    std::vector<std::string> &cmd,
+    std::string &error
+) {
+#if defined(__linux__)
+    LinuxLinkTools linux_tools;
+    if (!resolve_linux_link_tools(argv0, linux_tools)) {
+        error = "AOT linker tools not found (need mold, CRT objects, and a dynamic linker)";
+        return false;
+    }
+    cmd = {
+        linux_tools.mold,
+        "--hash-style=gnu",
+        "--build-id=none",
+        "--no-eh-frame-hdr",
+        "--no-rosegment",
+        "-z",
+        "norelro",
+        "-z",
+        "nosectionheader",
+        "--no-pie",
+        "-m",
+        linux_tools.emulation,
+        "-dynamic-linker",
+        linux_tools.dynamic_linker,
+        "-o",
+        output_path,
+        linux_tools.crt1,
+        linux_tools.crti,
+        linux_tools.crtbegin,
+    };
+    if (!linux_tools.sysroot.empty() && linux_tools.sysroot != "/") {
+        cmd.push_back("--sysroot=" + linux_tools.sysroot);
+    }
+    for (const std::string &dir : linux_tools.lib_dirs) {
+        cmd.push_back("-L" + dir);
+    }
+    if (!linux_tools.llvm_gold.empty()) {
+        cmd.push_back("-plugin");
+        cmd.push_back(linux_tools.llvm_gold);
+        std::string cpu = llvm_dyn_host_cpu();
+        if (!cpu.empty()) {
+            cmd.push_back("-plugin-opt=mcpu=" + cpu);
+        }
+        cmd.push_back("-plugin-opt=O3");
+        cmd.push_back("-plugin-opt=thinlto");
+        cmd.push_back("-plugin-opt=-inline-threshold=120");
+    }
+    if (!cache_dir.empty()) {
+        cmd.push_back("--thinlto-cache-dir=" + cache_dir);
+        cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
+    }
+    cmd.push_back("--gc-sections");
+    cmd.push_back("--icf=all");
+    cmd.push_back("--pack-dyn-relocs=relr");
+    cmd.push_back("--strip-all");
+    for (const auto &inp : inputs_for_link) {
+        cmd.push_back(inp);
+    }
+
+    if (!needs_interpreter) {
+        // The minimal runtime replaces its libc++ symbols, so skip libc++ here.
+        cmd.push_back("--as-needed");
+        std::string rt_min = find_runtime_library(argv0, "nari_runtime_min");
+        std::string cm_min = find_runtime_library(argv0, "nari_common_min");
+        if (rt_min.empty() || cm_min.empty()) {
+            error = "static AOT runtime archives (libnari_runtime_min.a / libnari_common_min.a) not found";
+            return false;
+        }
+        // optional subsystem archives override weak stubs in runtime_min
+        std::vector<std::string> opt_libs;
+        auto add_opt = [&](const char *lib_name) {
+            std::string p = find_runtime_library(argv0, lib_name);
+            if (!p.empty()) {
+                opt_libs.push_back(p);
+            }
+        };
+        if (usage.uses_regex) {
+            add_opt("nari_aot_opt_regex");
+        }
+        if (usage.uses_archive) {
+            add_opt("nari_aot_opt_archive");
+        }
+        if (usage.uses_ffi) {
+            add_opt("nari_aot_opt_ffi");
+        }
+        if (usage.uses_hash) {
+            add_opt("nari_aot_opt_hash");
+        }
+        if (usage.uses_http) {
+            add_opt("nari_aot_opt_http");
+        } else if (usage.uses_io) {
+            add_opt("nari_aot_opt_io");
+        }
+        if (!opt_libs.empty()) {
+            cmd.push_back("--whole-archive");
+            for (const auto &p : opt_libs) {
+                cmd.push_back(p);
+            }
+            cmd.push_back("--no-whole-archive");
+        }
+
+        cmd.push_back(rt_min);
+        cmd.push_back(cm_min);
+
+        auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
+            std::string p = find_conan_lib(conan_rel);
+            if (!p.empty()) {
+                cmd.push_back(p);
+            } else if (sys_flag) {
+                cmd.push_back(sys_flag);
+            }
+        };
+        if (usage.uses_http) {
+            add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
+            add_thirdparty("c-ares/lib/libcares.a", "-lcares");
+            add_thirdparty("mbedtls/lib/libmbedtls.a", "-lmbedtls");
+            add_thirdparty("mbedtls/lib/libmbedx509.a", "-lmbedx509");
+            add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+            add_thirdparty("zlib/lib/libz.a", "-lz");
+        }
+        if (usage.uses_archive) {
+            add_thirdparty("libarchive/lib/libarchive.a", "-larchive");
+            add_thirdparty("zlib/lib/libz.a", "-lz");
+        }
+        if (usage.uses_hash && !usage.uses_http) {
+            add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+        }
+        if (usage.uses_ffi) {
+            add_thirdparty("libffi/lib/libffi.a", "-lffi");
+        }
+    } else {
+        std::string full_entry = find_runtime_library(argv0, "nari_aot_full_entry");
+        std::string rt_full = find_runtime_library(argv0, "nari_runtime");
+        std::string cm_full = find_runtime_library(argv0, "nari_common");
+        std::string asmjit_a = find_file_in_runtime_dirs(argv0, "subprojects/asmjit/libasmjit.a");
+        if (full_entry.empty() || rt_full.empty() || cm_full.empty()) {
+            error = "full static AOT runtime archives not found";
+            return false;
+        }
+        cmd.push_back(full_entry);
+        cmd.push_back(rt_full);
+        cmd.push_back(cm_full);
+        if (!asmjit_a.empty()) {
+            cmd.push_back(asmjit_a);
+        } else {
+            std::string conan_asmjit = find_conan_lib("asmjit/lib/libasmjit.a");
+            if (!conan_asmjit.empty()) {
+                cmd.push_back(conan_asmjit);
+            } else {
+                cmd.push_back("-lasmjit");
+            }
+        }
+
+        auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
+            std::string p = find_conan_lib(conan_rel);
+            if (!p.empty()) {
+                cmd.push_back(p);
+            } else if (sys_flag) {
+                cmd.push_back(sys_flag);
+            }
+        };
+        add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
+        add_thirdparty("c-ares/lib/libcares.a", "-lcares");
+        add_thirdparty("mbedtls/lib/libmbedtls.a", "-lmbedtls");
+        add_thirdparty("mbedtls/lib/libmbedx509.a", "-lmbedx509");
+        add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+        add_thirdparty("zlib/lib/libz.a", "-lz");
+        add_thirdparty("libffi/lib/libffi.a", "-lffi");
+        add_thirdparty("libarchive/lib/libarchive.a", "-larchive");
+        add_thirdparty("replxx/lib/libreplxx.a", nullptr);
+    }
+
+    if (aot_path_readable("/usr/lib/libmimalloc.a")) {
+        cmd.push_back("/usr/lib/libmimalloc.a");
+    }
+#if defined(NARI_AOT_LINK_STDCXX)
+    cmd.push_back("-lstdc++");
+#elif defined(NARI_AOT_LINK_LIBCXX)
+    if (needs_interpreter) {
+        cmd.push_back("-lc++");
+    }
+#endif
+    cmd.push_back("-ldl");
+    cmd.push_back("-lm");
+    cmd.push_back("-lrt");
+    cmd.push_back("-lpthread");
+    cmd.push_back("-lc");
+    cmd.push_back("-lgcc_s");
+    cmd.push_back("-lgcc");
+    cmd.push_back(linux_tools.crtend);
+    cmd.push_back(linux_tools.crtn);
+    return true;
+#elif defined(_WIN32)
+    WindowsLinkTools win_tools;
+    if (!resolve_windows_link_tools(argv0, win_tools)) {
+        error = "Windows AOT linker not found (need lld-link.exe or link.exe, or set NARI_LLD_LINK)";
+        return false;
+    }
+    cmd = {
+        win_tools.linker,
+        "/NOLOGO",
+        "/OUT:" + output_path,
+        "/SUBSYSTEM:CONSOLE",
+        "/MACHINE:" + win_tools.machine,
+        "/OPT:REF",
+        "/OPT:ICF",
+        "/INCREMENTAL:NO",
+    };
+    if (win_tools.is_lld) {
+        cmd.push_back("/BREPRO");
+        if (!cache_dir.empty()) {
+            cmd.push_back("/lldltocache:" + cache_dir);
+        }
+    }
+    for (const std::string &dir : win_tools.lib_dirs) {
+        cmd.push_back("/LIBPATH:" + dir);
+    }
+    for (const auto &inp : inputs_for_link) {
+        cmd.push_back(inp);
+    }
+
+    auto add_thirdparty = [&](const char *rel_dir, std::initializer_list<const char *> names, const char *fallback) {
+        std::string p = find_conan_library(rel_dir, names);
+        if (!p.empty()) {
+            cmd.push_back(p);
+        } else if (fallback && *fallback) {
+            cmd.push_back(fallback);
+        }
+    };
+    auto add_http_thirdparty = [&]() {
+        add_thirdparty("libcurl/lib", {"libcurl.lib", "curl.lib", "libcurl.a"}, "curl.lib");
+        add_thirdparty("c-ares/lib", {"libcares.lib", "cares.lib", "libcares.a"}, "cares.lib");
+        add_thirdparty("mbedtls/lib", {"mbedtls.lib", "libmbedtls.a"}, "mbedtls.lib");
+        add_thirdparty("mbedtls/lib", {"mbedx509.lib", "libmbedx509.a"}, "mbedx509.lib");
+        add_thirdparty("mbedtls/lib", {"mbedcrypto.lib", "libmbedcrypto.a"}, "mbedcrypto.lib");
+        add_thirdparty("zlib/lib", {"zlib.lib", "zlibstatic.lib", "zlib.a", "libz.a"}, "zlib.lib");
+        for (const char *lib : {"ws2_32.lib", "wldap32.lib", "crypt32.lib", "normaliz.lib", "advapi32.lib", "user32.lib", "bcrypt.lib", "iphlpapi.lib"}) {
+            cmd.push_back(lib);
+        }
+    };
+    auto add_archive_thirdparty = [&]() {
+        add_thirdparty("libarchive/lib", {"archive.lib", "libarchive.lib", "libarchive.a"}, "archive.lib");
+        add_thirdparty("zlib/lib", {"zlib.lib", "zlibstatic.lib", "zlib.a", "libz.a"}, "zlib.lib");
+        cmd.push_back("xmllite.lib");
+        cmd.push_back("bcrypt.lib");
+    };
+
+    if (!needs_interpreter) {
+        std::string rt_min = find_runtime_library(argv0, "nari_runtime_min");
+        std::string cm_min = find_runtime_library(argv0, "nari_common_min");
+        if (rt_min.empty() || cm_min.empty()) {
+            error = "static AOT runtime archives (nari_runtime_min.lib / nari_common_min.lib) not found";
+            return false;
+        }
+        std::vector<std::string> opt_libs;
+        auto add_opt = [&](const char *lib_name) {
+            std::string p = find_runtime_library(argv0, lib_name);
+            if (!p.empty()) {
+                opt_libs.push_back(p);
+            }
+        };
+        if (usage.uses_regex) {
+            add_opt("nari_aot_opt_regex");
+        }
+        if (usage.uses_archive) {
+            add_opt("nari_aot_opt_archive");
+        }
+        if (usage.uses_ffi) {
+            add_opt("nari_aot_opt_ffi");
+        }
+        if (usage.uses_hash) {
+            add_opt("nari_aot_opt_hash");
+        }
+        if (usage.uses_http) {
+            add_opt("nari_aot_opt_http");
+        } else if (usage.uses_io) {
+            add_opt("nari_aot_opt_io");
+        }
+        for (const auto &p : opt_libs) {
+            cmd.push_back("/WHOLEARCHIVE:" + p);
+        }
+        cmd.push_back(rt_min);
+        cmd.push_back(cm_min);
+        if (usage.uses_http) {
+            add_http_thirdparty();
+        }
+        if (usage.uses_archive) {
+            add_archive_thirdparty();
+        }
+        if (usage.uses_hash && !usage.uses_http) {
+            add_thirdparty("mbedtls/lib", {"mbedcrypto.lib", "libmbedcrypto.a"}, "mbedcrypto.lib");
+        }
+        if (usage.uses_ffi) {
+            add_thirdparty("libffi/lib", {"ffi.lib", "libffi.lib", "libffi.a"}, "ffi.lib");
+        }
+    } else {
+        std::string full_entry = find_runtime_library(argv0, "nari_aot_full_entry");
+        std::string rt_full = find_runtime_library(argv0, "nari_runtime");
+        std::string cm_full = find_runtime_library(argv0, "nari_common");
+        if (full_entry.empty() || rt_full.empty() || cm_full.empty()) {
+            error = "full static AOT runtime archives not found";
+            return false;
+        }
+        cmd.push_back(full_entry);
+        cmd.push_back(rt_full);
+        cmd.push_back(cm_full);
+        std::string asmjit_lib = find_conan_library("asmjit/lib", {"asmjit.lib", "libasmjit.a"});
+        if (asmjit_lib.empty()) {
+            asmjit_lib = find_runtime_library(argv0, "asmjit");
+        }
+        if (!asmjit_lib.empty()) {
+            cmd.push_back(asmjit_lib);
+        } else {
+            cmd.push_back("asmjit.lib");
+        }
+        add_http_thirdparty();
+        add_archive_thirdparty();
+        add_thirdparty("libffi/lib", {"ffi.lib", "libffi.lib", "libffi.a"}, "ffi.lib");
+        add_thirdparty("replxx/lib", {"replxx.lib", "replxx-static.lib", "libreplxx.lib", "libreplxx.a"}, "replxx.lib");
+    }
+    for (const char *lib :
+         {"kernel32.lib",
+          "user32.lib",
+          "gdi32.lib",
+          "winspool.lib",
+          "shell32.lib",
+          "ole32.lib",
+          "oleaut32.lib",
+          "uuid.lib",
+          "comdlg32.lib",
+          "advapi32.lib",
+          "ws2_32.lib",
+          "bcrypt.lib"}) {
+        cmd.push_back(lib);
+    }
+    return true;
+#else
+    (void)argv0;
+    (void)output_path;
+    (void)usage;
+    (void)needs_interpreter;
+    (void)inputs_for_link;
+    (void)cache_dir;
+    (void)cmd;
+    error = "AOT linking is not implemented on this platform yet";
+    return false;
+#endif
 }
 
 } // namespace
@@ -1709,6 +2546,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
         error = "no output path specified";
         return false;
     }
+    const std::string output_path = normalize_output_path(options.output_path);
 
     const SubsystemUsage orig_usage = analyze_subsystems(orig_chunk);
     nari::bytecode::Chunk pruned_source;
@@ -2481,15 +3319,10 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     // resolve the persistent cache directory
     auto resolve_thinlto_cache_dir = []() -> std::string {
         auto try_dir = [](const std::string &dir) -> bool {
-            std::string cur;
-            for (size_t i = 0; i < dir.size(); ++i) {
-                cur.push_back(dir[i]);
-                if (dir[i] == '/' && cur.size() > 1) {
-                    ::mkdir(cur.c_str(), 0755);
-                }
+            if (dir.empty() || !aot_ensure_dir(dir)) {
+                return false;
             }
-            ::mkdir(dir.c_str(), 0755);
-            return ::access(dir.c_str(), W_OK | X_OK) == 0;
+            return aot_path_writable_dir(dir);
         };
         if (const char *env = std::getenv("NARI_AOT_CACHE_DIR")) {
             if (std::string(env) == "none" || std::string(env) == "0" || env[0] == '\0') {
@@ -2499,19 +3332,31 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
                 return env;
             }
         }
+#if defined(_WIN32)
+        if (const char *local = std::getenv("LOCALAPPDATA"); local && local[0] != '\0') {
+            std::string d = aot_path_join(aot_path_join(local, "nari"), "thinlto");
+            if (try_dir(d)) {
+                return d;
+            }
+        }
+#else
         if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && xdg[0] != '\0') {
-            std::string d = std::string(xdg) + "/nari/thinlto";
+            std::string d = aot_path_join(aot_path_join(xdg, "nari"), "thinlto");
             if (try_dir(d)) {
                 return d;
             }
         }
         if (const char *home = std::getenv("HOME"); home && home[0] != '\0') {
-            std::string d = std::string(home) + "/.cache/nari/thinlto";
+            std::string d = aot_path_join(aot_path_join(aot_path_join(home, ".cache"), "nari"), "thinlto");
             if (try_dir(d)) {
                 return d;
             }
         }
-        std::string tmp_d = "/tmp/nari_thinlto_cache_" + std::to_string(static_cast<unsigned long>(::getuid()));
+#endif
+        std::string tmp_d = aot_path_join(aot_temp_dir(), "nari_thinlto_cache");
+#if !defined(_WIN32)
+        tmp_d += "_" + std::to_string(static_cast<unsigned long>(::getuid()));
+#endif
         if (try_dir(tmp_d)) {
             return tmp_d;
         }
@@ -2519,7 +3364,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     };
 
     const std::string cache_dir = resolve_thinlto_cache_dir();
-    const std::string pid_str = std::to_string(static_cast<long>(::getpid()));
+    const std::string pid_str = aot_process_id();
     std::string dyn_llvm_error;
     if (!llvm_dyn_available(dyn_llvm_error)) {
         error = "dynamic LLVM backend is unavailable: " + dyn_llvm_error;
@@ -2530,7 +3375,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
     }
 
     auto hash_shard_ir = [&](const std::string &ir_text) -> std::string {
-        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ 0x300ULL;
+        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ (static_cast<uint64_t>(NARI_AOT_ABI_VERSION) << 8);
         uint64_t h2 = 0x9e3779b97f4a7c15ULL ^ static_cast<uint64_t>(ir_text.size());
         for (unsigned char c : ir_text) {
             h1 ^= c;
@@ -2538,22 +3383,38 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             h2 = (h2 ^ c) * 0xbf58476d1ce4e5b9ULL;
             h2 ^= (h2 >> 31);
         }
-        char buf[48];
-        std::snprintf(buf, sizeof(buf), "dyn_o%d_%016llx%016llx", opt_level, static_cast<unsigned long long>(h1), static_cast<unsigned long long>(h2));
+        char buf[64];
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "dyn_o%d_%016llx%016llx%s",
+            opt_level,
+            static_cast<unsigned long long>(h1),
+            static_cast<unsigned long long>(h2),
+#if defined(_WIN32)
+            "_win"
+#else
+            "_elf"
+#endif
+        );
         return std::string(buf);
     };
 
     std::vector<std::string> temp_obj_paths;
     auto cleanup_temps = [&](const std::vector<std::string> &objs) {
         for (const auto &p : objs) {
-            if (!p.empty()) {
-                ::unlink(p.c_str());
-            }
+            aot_remove_file(p);
         }
     };
 
     std::vector<std::string> inputs_for_link;
     inputs_for_link.reserve(total_shards);
+    const std::string obj_ext =
+#if defined(_WIN32)
+        ".obj";
+#else
+        ".o";
+#endif
 
     // Compile each shard to a cached object file.
     {
@@ -2564,15 +3425,15 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             const std::string &ir_text = shards[k]->str();
             std::string cached_path;
             if (!cache_dir.empty() && !keep_ll) {
-                cached_path = cache_dir + "/shard_" + hash_shard_ir(ir_text) + ".o";
-                if (::access(cached_path.c_str(), R_OK) == 0) {
+                cached_path = aot_path_join(cache_dir, "shard_" + hash_shard_ir(ir_text) + obj_ext);
+                if (aot_path_readable(cached_path)) {
                     inputs_for_link.push_back(cached_path);
                     continue;
                 }
             }
 
             if (keep_ll) {
-                std::string ll_p = options.output_path + "_s" + std::to_string(k) + ".ll";
+                std::string ll_p = output_path + "_s" + std::to_string(k) + ".ll";
                 FILE *ofs = std::fopen(ll_p.c_str(), "wb");
                 if (!ofs) {
                     error = "failed to write LLVM IR file: " + ll_p;
@@ -2592,7 +3453,7 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
                 pending_renames.emplace_back(out_obj, cached_path);
                 inputs_for_link.push_back(cached_path);
             } else {
-                out_obj = "/tmp/nari_aot_" + pid_str + "_s" + std::to_string(k) + ".o";
+                out_obj = aot_path_join(aot_temp_dir(), "nari_aot_" + pid_str + "_s" + std::to_string(k) + obj_ext);
                 temp_obj_paths.push_back(out_obj);
                 inputs_for_link.push_back(out_obj);
             }
@@ -2602,233 +3463,52 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             }
             if (!llvm_dyn_compile_module(ir_text, out_obj, opt_level, error)) {
                 for (const auto &pr : pending_renames) {
-                    ::unlink(pr.first.c_str());
+                    aot_remove_file(pr.first);
                 }
                 cleanup_temps(temp_obj_paths);
                 return false;
             }
         }
         for (const auto &pr : pending_renames) {
-            if (::rename(pr.first.c_str(), pr.second.c_str()) != 0) {
-                ::unlink(pr.first.c_str());
+            if (!aot_rename_file(pr.first, pr.second)) {
+                aot_remove_file(pr.first);
             }
         }
     }
 
     const char *argv0 = options.argv0.empty() ? nullptr : options.argv0.c_str();
-    std::string crtend_path;
-    std::string crtn_path;
     std::vector<std::string> cmd;
-#ifdef __linux__
-    LinuxLinkTools linux_tools;
-    if (!resolve_linux_link_tools(argv0, linux_tools)) {
-        error = "AOT linker tools not found (need mold, CRT objects, and a dynamic linker)";
+    if (!build_aot_link_command(argv0, output_path, usage, needs_interpreter, inputs_for_link, cache_dir, cmd, error)) {
         cleanup_temps(temp_obj_paths);
         return false;
     }
-    crtend_path = linux_tools.crtend;
-    crtn_path = linux_tools.crtn;
-    cmd = {
-        linux_tools.mold,
-        "--hash-style=gnu",
-        "--build-id=none",
-        "--no-eh-frame-hdr",
-        "--no-rosegment",
-        "-z",
-        "norelro",
-        "-z",
-        "nosectionheader",
-        "-m",
-        "elf_x86_64",
-        "-dynamic-linker",
-        linux_tools.dynamic_linker,
-        "-o",
-        options.output_path,
-        linux_tools.crt1,
-        linux_tools.crti,
-        linux_tools.crtbegin,
-    };
-    for (const std::string &dir : linux_tools.lib_dirs) {
-        cmd.push_back("-L" + dir);
-    }
-    if (!linux_tools.llvm_gold.empty()) {
-        cmd.push_back("-plugin");
-        cmd.push_back(linux_tools.llvm_gold);
-        std::string cpu = llvm_dyn_host_cpu();
-        if (!cpu.empty()) {
-            cmd.push_back("-plugin-opt=mcpu=" + cpu);
-        }
-        cmd.push_back("-plugin-opt=O3");
-        cmd.push_back("-plugin-opt=thinlto");
-        cmd.push_back("-plugin-opt=-inline-threshold=120");
-    }
-    if (!cache_dir.empty()) {
-        cmd.push_back("--thinlto-cache-dir=" + cache_dir);
-        cmd.push_back("--thinlto-cache-policy=cache_size_bytes=512m:prune_after=168h");
-    }
-    cmd.push_back("--gc-sections");
-    cmd.push_back("--icf=all");
-    cmd.push_back("--pack-dyn-relocs=relr");
-    cmd.push_back("--strip-all");
-    for (const auto &inp : inputs_for_link) {
-        cmd.push_back(inp);
-    }
-#else
-    (void)argv0;
-    error = "AOT linking is not implemented on this platform yet";
-    cleanup_temps(temp_obj_paths);
-    return false;
-#endif
-
-    if (!needs_interpreter) {
-        // The minimal runtime replaces its libc++ symbols, so skip libc++ here.
-        cmd.push_back("--as-needed");
-        std::string rt_min = find_file_in_runtime_dirs(argv0, "libnari_runtime_min.a");
-        std::string cm_min = find_file_in_runtime_dirs(argv0, "libnari_common_min.a");
-        if (rt_min.empty() || cm_min.empty()) {
-            error = "static AOT runtime archives (libnari_runtime_min.a / libnari_common_min.a) not found";
-            return false;
-        }
-        // optional subsystem archives override weak stubs in runtime_min
-        std::vector<std::string> opt_libs;
-        auto add_opt = [&](const char *lib_name) {
-            std::string p = find_file_in_runtime_dirs(argv0, lib_name);
-            if (!p.empty()) {
-                opt_libs.push_back(p);
-            }
-        };
-        if (usage.uses_regex) {
-            add_opt("libnari_aot_opt_regex.a");
-        }
-        if (usage.uses_archive) {
-            add_opt("libnari_aot_opt_archive.a");
-        }
-        if (usage.uses_ffi) {
-            add_opt("libnari_aot_opt_ffi.a");
-        }
-        if (usage.uses_hash) {
-            add_opt("libnari_aot_opt_hash.a");
-        }
-        if (usage.uses_http) {
-            add_opt("libnari_aot_opt_http.a");
-        } else if (usage.uses_io) {
-            add_opt("libnari_aot_opt_io.a");
-        }
-        if (!opt_libs.empty()) {
-            cmd.push_back("--whole-archive");
-            for (const auto &p : opt_libs) {
-                cmd.push_back(p);
-            }
-            cmd.push_back("--no-whole-archive");
-        }
-
-        cmd.push_back(rt_min);
-        cmd.push_back(cm_min);
-
-        auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
-            std::string p = find_conan_lib(conan_rel);
-            if (!p.empty()) {
-                cmd.push_back(p);
-            } else if (sys_flag) {
-                cmd.push_back(sys_flag);
-            }
-        };
-        if (usage.uses_http) {
-            add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
-            add_thirdparty("c-ares/lib/libcares.a", "-lcares");
-            add_thirdparty("mbedtls/lib/libmbedtls.a", "-lmbedtls");
-            add_thirdparty("mbedtls/lib/libmbedx509.a", "-lmbedx509");
-            add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
-            add_thirdparty("zlib/lib/libz.a", "-lz");
-        }
-        if (usage.uses_archive) {
-            add_thirdparty("libarchive/lib/libarchive.a", "-larchive");
-            add_thirdparty("zlib/lib/libz.a", "-lz");
-        }
-        if (usage.uses_hash && !usage.uses_http) {
-            add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
-        }
-        if (usage.uses_ffi) {
-            add_thirdparty("libffi/lib/libffi.a", "-lffi");
-        }
-    } else {
-        std::string full_entry = find_file_in_runtime_dirs(argv0, "libnari_aot_full_entry.a");
-        std::string rt_full = find_file_in_runtime_dirs(argv0, "libnari_runtime.a");
-        std::string cm_full = find_file_in_runtime_dirs(argv0, "libnari_common.a");
-        std::string asmjit_a = find_file_in_runtime_dirs(argv0, "subprojects/asmjit/libasmjit.a");
-        if (full_entry.empty() || rt_full.empty() || cm_full.empty()) {
-            error = "full static AOT runtime archives not found";
-            return false;
-        }
-        cmd.push_back(full_entry);
-        cmd.push_back(rt_full);
-        cmd.push_back(cm_full);
-        if (!asmjit_a.empty()) {
-            cmd.push_back(asmjit_a);
-        } else {
-            std::string conan_asmjit = find_conan_lib("asmjit/lib/libasmjit.a");
-            if (!conan_asmjit.empty()) {
-                cmd.push_back(conan_asmjit);
-            } else {
-                cmd.push_back("-lasmjit");
-            }
-        }
-
-        auto add_thirdparty = [&](const char *conan_rel, const char *sys_flag) {
-            std::string p = find_conan_lib(conan_rel);
-            if (!p.empty()) {
-                cmd.push_back(p);
-            } else if (sys_flag) {
-                cmd.push_back(sys_flag);
-            }
-        };
-        add_thirdparty("libcurl/lib/libcurl.a", "-lcurl");
-        add_thirdparty("c-ares/lib/libcares.a", "-lcares");
-        add_thirdparty("mbedtls/lib/libmbedtls.a", "-lmbedtls");
-        add_thirdparty("mbedtls/lib/libmbedx509.a", "-lmbedx509");
-        add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
-        add_thirdparty("zlib/lib/libz.a", "-lz");
-        add_thirdparty("libffi/lib/libffi.a", "-lffi");
-        add_thirdparty("libarchive/lib/libarchive.a", "-larchive");
-        add_thirdparty("replxx/lib/libreplxx.a", nullptr);
-    }
-
-    if (::access("/usr/lib/libmimalloc.a", R_OK) == 0) {
-        cmd.push_back("/usr/lib/libmimalloc.a");
-    }
-    if (needs_interpreter) {
-        cmd.push_back("-lc++");
-    }
-    cmd.push_back("-ldl");
-    cmd.push_back("-lm");
-    cmd.push_back("-lrt");
-    cmd.push_back("-lpthread");
-    cmd.push_back("-lc");
-    cmd.push_back("-lgcc_s");
-    cmd.push_back("-lgcc");
-    cmd.push_back(crtend_path);
-    cmd.push_back(crtn_path);
 
     if (options.verbose) {
+#if defined(_WIN32)
+        const char *linker_name = "lld-link/link";
+#else
+        const char *linker_name = "mold";
+#endif
         fprintf(
             stderr,
-            "[aot-llvm] linking %s (%zu/%zu native, %zu pruned, %s runtime, mold)\n",
-            options.output_path.c_str(),
+            "[aot-llvm] linking %s (%zu/%zu native, %zu pruned, %s runtime, %s)\n",
+            output_path.c_str(),
             stats.compiled_functions,
             stats.total_functions,
             stats.pruned_functions,
-            needs_interpreter ? "full static" : "minimal static"
+            needs_interpreter ? "full static" : "minimal static",
+            linker_name
         );
     }
 
     int rc = run_process(cmd);
     cleanup_temps(temp_obj_paths);
     if (rc != 0) {
-        error = "mold LLVM AOT link failed (exit code " + std::to_string(rc) + ")";
+        error = "AOT link failed (exit code " + std::to_string(rc) + ")";
         return false;
     }
     return true;
-}
+} // namespace aot
 
 } // namespace aot
 } // namespace nari

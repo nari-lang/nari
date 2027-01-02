@@ -43,7 +43,7 @@ static NARI_ALWAYS_INLINE const char *json_scan_clean_simd(const char *p, const 
             const __m256i is_b = _mm256_cmpeq_epi8(v, v_bs);
             const uint32_t mask = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_or_si256(is_ctrl, _mm256_or_si256(is_q, is_b))));
             if (mask != 0) {
-                return p + __builtin_ctz(mask);
+                return p + nari_bits::ctz32(mask);
             }
             p += 32;
         } while (end - p >= 32);
@@ -62,7 +62,7 @@ static NARI_ALWAYS_INLINE const char *json_scan_clean_simd(const char *p, const 
             const __m128i is_b = _mm_cmpeq_epi8(v, v_bs);
             const uint32_t mask = static_cast<uint32_t>(_mm_movemask_epi8(_mm_or_si128(is_ctrl, _mm_or_si128(is_q, is_b))));
             if (mask != 0) {
-                return p + __builtin_ctz(mask);
+                return p + nari_bits::ctz32(mask);
             }
             p += 16;
         } while (end - p >= 16);
@@ -81,7 +81,7 @@ static NARI_ALWAYS_INLINE const char *json_scan_clean_simd(const char *p, const 
             const uint64_t has_b = (xb - 0x0101010101010101ULL) & ~xb & 0x8080808080808080ULL;
             const uint64_t hit = lt20 | has_q | has_b;
             if (hit != 0) {
-                return p + (__builtin_ctzll(hit) >> 3);
+                return p + (nari_bits::ctz64(hit) >> 3);
             }
             p += 8;
             continue;
@@ -157,7 +157,7 @@ struct JsonSeenStack {
         }
         return enter_slow(p);
     }
-    __attribute__((noinline, cold)) bool enter_slow(const void *p) noexcept {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD bool enter_slow(const void *p) noexcept {
         if (!overflow) {
             overflow = static_cast<const void **>(std::malloc(kJsonMaxDepth * sizeof(void *)));
             if (!overflow) {
@@ -328,7 +328,7 @@ struct JsonDirectParser {
         return true;
     }
 
-    __attribute__((noinline, cold)) void fail(const char *msg) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void fail(const char *msg) {
         if (ok) {
             ok = false;
             err = msg;
@@ -358,7 +358,7 @@ struct JsonDirectParser {
         return v;
     }
 
-    __attribute__((noinline, cold)) std::string parse_string() {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD std::string parse_string() {
         // assumes *p == '"'
         p++;
         std::string out;
@@ -474,7 +474,7 @@ struct JsonDirectParser {
         return parse_number_slow();
     }
 
-    __attribute__((noinline, cold)) Value parse_number_slow() {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD Value parse_number_slow() {
         const char *start = p;
         bool negative = false;
         if (p < end && *p == '-') {
@@ -556,7 +556,7 @@ struct JsonDirectParser {
         return Value::make_float(dv);
     }
 
-    __attribute__((noinline, cold)) Value parse_array_slow(const uint64_t *iv_raw, size_t count) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD Value parse_array_slow(const uint64_t *iv_raw, size_t count) {
         std::vector<Value> overflow;
         overflow.reserve(count + 16);
         for (size_t i = 0; i < count; i++) {
@@ -680,7 +680,7 @@ struct JsonDirectParser {
         return Value::from_raw(Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr));
     }
 
-    __attribute__((noinline, cold)) Value parse_object_slow(const ObjectShape *expected_shape, const uint64_t *iv_raw, size_t count, bool already_closed) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD Value parse_object_slow(const ObjectShape *expected_shape, const uint64_t *iv_raw, size_t count, bool already_closed) {
         Value obj = Value::make_object();
         ObjectObj *oobj = obj.get_obj_ptr();
         if (expected_shape) {
@@ -737,7 +737,7 @@ struct JsonDirectParser {
         return obj;
     }
 
-    __attribute__((noinline, cold)) Value parse_object_unsliced(const ObjectShape *expected_shape, size_t matched_si, bool shape_has_slices) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD Value parse_object_unsliced(const ObjectShape *expected_shape, size_t matched_si, bool shape_has_slices) {
         uint64_t iv_raw[ObjectObj::kInlineFieldCap];
         const size_t expected_count = expected_shape->field_ids.size();
         const char *arena = shape_has_slices ? expected_shape->json_key_arena.data() : nullptr;
@@ -1196,7 +1196,7 @@ struct JsonOutBuf {
         }
     }
 
-    __attribute__((noinline, cold)) void grow(size_t need) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void grow(size_t need) {
         const size_t used = static_cast<size_t>(cur - beg);
         size_t new_cap = static_cast<size_t>(end - beg) * 2;
         if (new_cap < used + need) {
@@ -1258,7 +1258,7 @@ struct JsonOutBuf {
         cur += n;
     }
 
-    __attribute__((noinline, cold)) void put_int_slow(int64_t v) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void put_int_slow(int64_t v) {
         ensure(24);
         cur = nari_small_num::format_i64(cur, v);
     }
@@ -1317,7 +1317,7 @@ struct JsonOutBuf {
         put_int_slow(v);
     }
 
-    __attribute__((noinline, cold)) void put_escaped_string_slow(const char *data, size_t sz, size_t clean) {
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void put_escaped_string_slow(const char *data, size_t sz, size_t clean) {
         ensure(clean + 2);
         *cur++ = '"';
         std::memcpy(cur, data, clean);
@@ -1399,13 +1399,13 @@ struct JsonOutBuf {
 // Returns false on cyclic or too-deeply-nested input (out is left partial).
 static bool value_to_json_buf(const Value &v, JsonOutBuf &out, JsonSeenStack &seen);
 
-__attribute__((noinline, cold)) static void json_put_float_slow(double d, JsonOutBuf &out) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD static void json_put_float_slow(double d, JsonOutBuf &out) {
     std::string ftmp;
     append_json_float(ftmp, d);
     out.put_bytes(ftmp.data(), ftmp.size());
 }
 
-__attribute__((noinline, cold)) static void json_init_shape_keys(const ObjectShape *sh) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD static void json_init_shape_keys(const ObjectShape *sh) {
     const size_t n_named = sh->field_ids.size();
     sh->json_key_arena.clear();
     sh->json_key_slices.resize(n_named);
@@ -1421,7 +1421,7 @@ __attribute__((noinline, cold)) static void json_init_shape_keys(const ObjectSha
     }
 }
 
-__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_dict_object(const ObjectObj *o, JsonOutBuf &out, JsonSeenStack &seen) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD NARI_AOT_MINIMIZE static bool json_serialize_dict_object(const ObjectObj *o, JsonOutBuf &out, JsonSeenStack &seen) {
     bool first = true;
     for (const auto &name : o->get_keys()) {
         if (const Value *val = o->get_field(name)) {
@@ -1439,7 +1439,7 @@ __attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_dic
     return true;
 }
 
-__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_class_instance(const ClassInstance *ci, JsonOutBuf &out, JsonSeenStack &seen) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD NARI_AOT_MINIMIZE static bool json_serialize_class_instance(const ClassInstance *ci, JsonOutBuf &out, JsonSeenStack &seen) {
     if (!seen.enter(ci)) {
         return false;
     }
@@ -1461,7 +1461,7 @@ __attribute__((noinline, cold)) NARI_AOT_MINIMIZE static bool json_serialize_cla
     return true;
 }
 
-__attribute__((noinline, cold)) NARI_AOT_MINIMIZE static void json_serialize_bytes(const BytesObj *bo, JsonOutBuf &out) {
+NARI_ATTR_NOINLINE NARI_ATTR_COLD NARI_AOT_MINIMIZE static void json_serialize_bytes(const BytesObj *bo, JsonOutBuf &out) {
     out.put('[');
     const auto &data = bo->v;
     for (size_t i = 0; i < data.size(); i++) {
@@ -1473,8 +1473,7 @@ __attribute__((noinline, cold)) NARI_AOT_MINIMIZE static void json_serialize_byt
     out.put(']');
 }
 
-__attribute__((noinline)) static bool
-json_serialize_array_rest(const ArrayObj *ao, const Value *els, size_t start_i, size_t n, JsonOutBuf &out, JsonSeenStack &seen) {
+NARI_ATTR_NOINLINE static bool json_serialize_array_rest(const ArrayObj *ao, const Value *els, size_t start_i, size_t n, JsonOutBuf &out, JsonSeenStack &seen) {
     if (!seen.enter(ao)) {
         return false;
     }

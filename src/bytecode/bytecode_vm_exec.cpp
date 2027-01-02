@@ -27,11 +27,6 @@
 // returns the number of nested FFI callback frames currently active on this thread.
 extern "C" int ffi_reentry_depth();
 
-#ifdef NARI_AOT_NO_INTERPRETER
-extern "C" uint64_t nari_aot_run_start(void *) __attribute__((weak));
-extern "C" uint64_t nari_aot_run_stdlib_init(void *) __attribute__((weak));
-#endif
-
 namespace nari {
 namespace bytecode {
 
@@ -54,7 +49,7 @@ static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
 #ifdef NARI_AOT_NO_INTERPRETER
 // An Err that propagates out of the program entry point has no caller.
 // The emitter only installs the hook when enum variants can reach the entry.
-extern "C" __attribute__((noinline)) bool nari_aot_report_entry_error_impl(const ScriptRuntime *runtime, const Value *v) {
+extern "C" NARI_ATTR_NOINLINE bool nari_aot_report_entry_error_impl(const ScriptRuntime *runtime, const Value *v) {
     if (!is_err_result(*runtime, *v)) {
         return false;
     }
@@ -2527,8 +2522,9 @@ bool VM::run(Chunk *compiled_chunk) {
     stack.reserve(1024);
     frames.reserve(128);
     // Callbacks route directly through runtime->aot_vm_ctx.
-    if (nari_aot_run_stdlib_init) {
-        nari_aot_run_stdlib_init(this);
+    const AotRuntimeHooks *aot_hooks = runtime->aot_hooks;
+    if (aot_hooks && aot_hooks->run_stdlib_init) {
+        aot_hooks->run_stdlib_init(this);
     }
 #else
     register_chunk_functions(0);
@@ -2641,8 +2637,8 @@ bool VM::run(Chunk *compiled_chunk) {
     // auto-call start() if it exists
     if (!has_error && !Runtime::g_shutdown_requested.load()) {
 #ifdef NARI_AOT_NO_INTERPRETER
-        if (nari_aot_run_start) {
-            StartEntryRunContext start_ctx{this, &nari_aot_run_start, false, 0};
+        if (aot_hooks && aot_hooks->run_start) {
+            StartEntryRunContext start_ctx{this, aot_hooks->run_start, false, 0};
             const int start_jmp_val = run_with_recovery(true, &run_start_entry, &start_ctx);
             if (start_jmp_val == 1) {
                 return false;

@@ -213,7 +213,7 @@ to_chars_result to_chars(char *first, char *last, long double value) {
 
 // hash table helpers
 
-size_t __hash_memory(const void *__attribute__((noescape)) ptr, size_t n) noexcept {
+size_t __hash_memory(const void *NARI_NOESCAPE ptr, size_t n) noexcept {
     const unsigned char *p = static_cast<const unsigned char *>(ptr);
     // FNV-1a 64 -> size_t; consistent within the process.
     uint64_t h = 1469598103934665603ULL;

@@ -14,6 +14,10 @@
 
 GarbageCollector GarbageCollector::singleton;
 
+extern "C" void nari_aot_gc_grow_tracked(void *gc) {
+    static_cast<GarbageCollector *>(gc)->grow_tracked_for_aot();
+}
+
 // if the tracking map can't grow due to OOM, drop the entry rather than throw
 void GarbageCollector::grow_tracked() {
     const size_t new_cap = (tracked_cap == 0) ? 16384 : (tracked_cap * 2);

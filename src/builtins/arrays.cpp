@@ -1,6 +1,8 @@
 // Array builtins
 #include "common.h"
 
+#include "int_overflow.h"
+
 Value ScriptRuntime::builtin_push(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc >= 2 && argvals[0].is_bytes()) {
         if (!argvals[1].is_int() || argvals[1].get_int() < 0 || argvals[1].get_int() > 255) {

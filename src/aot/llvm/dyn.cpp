@@ -17,6 +17,9 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <glob.h>
+#endif
 #endif
 
 namespace nari {
@@ -135,26 +138,80 @@ std::vector<std::string> library_candidates() {
             std::string dir = exe.substr(0, slash + 1);
             paths.push_back(dir + "LLVM-C.dll");
             paths.push_back(dir + "llvm-c.dll");
+            std::string root = exe.substr(0, slash);
+            size_t parent_slash = root.find_last_of("\\/");
+            if (parent_slash != std::string::npos) {
+                std::string prefix = root.substr(0, parent_slash + 1);
+                paths.push_back(prefix + "lib\\llvm\\LLVM-C.dll");
+                paths.push_back(prefix + "lib/llvm/LLVM-C.dll");
+                paths.push_back(prefix + "lib\\LLVM-C.dll");
+                paths.push_back(prefix + "lib/LLVM-C.dll");
+            }
         }
     }
     paths.push_back("LLVM-C.dll");
 #else
     char exe_path[4096];
     ssize_t n = ::readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    std::string exe_dir;
+    std::string prefix_dir;
     if (n > 0) {
         exe_path[n] = '\0';
         std::string exe(exe_path);
         size_t slash = exe.find_last_of('/');
         if (slash != std::string::npos) {
-            std::string dir = exe.substr(0, slash + 1);
-            paths.push_back(dir + "libLLVM.so");
-            paths.push_back(dir + "libLLVM-C.so");
+            exe_dir = exe.substr(0, slash + 1);
+            std::string root = exe.substr(0, slash);
+            size_t parent_slash = root.find_last_of('/');
+            if (parent_slash != std::string::npos) {
+                prefix_dir = root.substr(0, parent_slash + 1);
+            }
+            paths.push_back(exe_dir + "libLLVM.so");
+            paths.push_back(exe_dir + "libLLVM-C.so");
         }
     }
+    if (!prefix_dir.empty()) {
+        paths.push_back(prefix_dir + "lib/llvm/libLLVM.so");
+        paths.push_back(prefix_dir + "lib/llvm/libLLVM.so.1");
+        paths.push_back(prefix_dir + "lib/libLLVM.so");
+        paths.push_back(prefix_dir + "lib/libLLVM.so.1");
+    }
+#ifdef __linux__
+    auto add_glob = [&](const std::string &pattern) {
+        glob_t g{};
+        if (::glob(pattern.c_str(), 0, nullptr, &g) == 0) {
+            for (size_t i = 0; i < g.gl_pathc; ++i) {
+                if (g.gl_pathv[i]) {
+                    paths.emplace_back(g.gl_pathv[i]);
+                }
+            }
+        }
+        ::globfree(&g);
+    };
+    if (!prefix_dir.empty()) {
+        add_glob(prefix_dir + "lib/llvm/libLLVM*.so*");
+        add_glob(prefix_dir + "lib/libLLVM*.so*");
+    }
+    if (!exe_dir.empty()) {
+        add_glob(exe_dir + "libLLVM*.so*");
+    }
+    for (const char *pattern : {
+             "/usr/lib/llvm-*/lib/libLLVM*.so*",
+             "/usr/lib/*-linux-gnu/libLLVM*.so*",
+             "/usr/lib64/libLLVM*.so*",
+             "/usr/lib/libLLVM*.so*",
+             "/lib/*-linux-gnu/libLLVM*.so*",
+             "/usr/local/lib/libLLVM*.so*",
+         }) {
+        add_glob(pattern);
+    }
+#endif
     paths.push_back("libLLVM.so");
     for (int version = 23; version >= 18; --version) {
         paths.push_back("libLLVM.so." + std::to_string(version));
+        paths.push_back("libLLVM.so." + std::to_string(version) + ".1");
         paths.push_back("libLLVM-" + std::to_string(version) + ".so");
+        paths.push_back("libLLVM-" + std::to_string(version) + ".so.1");
     }
 #ifdef __APPLE__
     paths.push_back("libLLVM.dylib");
@@ -376,7 +433,12 @@ bool llvm_dyn_compile_module(const std::string &ir_text, const std::string &obje
     char *cpu = api.GetHostCPUName();
     char *features = api.GetHostCPUFeatures ? api.GetHostCPUFeatures() : nullptr;
     const int codegen_level = std::clamp(opt_level, 0, 3);
-    LLVMTargetMachineRef target_machine = api.CreateTargetMachine(target, triple, cpu ? cpu : "", features ? features : "", codegen_level, 1, 0);
+#if defined(_WIN32)
+    const int reloc_model = 2; // LLVMRelocPIC
+#else
+    const int reloc_model = 1; // LLVMRelocStatic
+#endif
+    LLVMTargetMachineRef target_machine = api.CreateTargetMachine(target, triple, cpu ? cpu : "", features ? features : "", codegen_level, reloc_model, 0);
     api.DisposeMessage(triple);
     if (cpu) {
         api.DisposeMessage(cpu);

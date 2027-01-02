@@ -985,10 +985,10 @@ int64_t jit_check_none(VM *vm) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, cold))
+NARI_ATTR_NOINLINE NARI_ATTR_COLD
 #endif
-static void
-jit_call_depth_overflow(VM *vm) {
+    static void
+    jit_call_depth_overflow(VM *vm) {
     Value err = Value::make_string("Stack Overflow: maximum call-depth exceeded!");
     bool caught = vm->dispatch_throw(err);
     vm->has_error = !caught;
@@ -1087,10 +1087,10 @@ void jit_call(VM *vm, uint32_t argc);
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx);
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, cold))
+NARI_ATTR_NOINLINE NARI_ATTR_COLD
 #endif
-static void
-jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
+    static void
+    jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
     Value &func_val = vm->stack[slot_base];
     if (func_val.is_delegate()) {
         jit_call(vm, argc);
@@ -1416,7 +1416,7 @@ void jit_call_typeof(VM *vm) {
     vm->jit_safepoint();
 }
 
-static __attribute__((noinline, cold)) bool
+static NARI_ATTR_NOINLINE NARI_ATTR_COLD bool
 jit_invoke_delegate_trap_slow(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
     const ObjectObj *h = d->handler.get_obj_ptr();
     const int32_t slot = d->trap_slots[trap_id];
@@ -2114,7 +2114,7 @@ void jit_call_to_number(VM *vm) {
 }
 
 // AOT object and delegate helpers.
-__attribute__((always_inline)) int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+NARI_ATTR_ALWAYS_INLINE int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     Value recv = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(recv.is_object() && key.is_string())) {
@@ -2156,7 +2156,7 @@ __attribute__((always_inline)) int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_
     return -1;
 }
 
-__attribute__((always_inline)) uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+NARI_ATTR_ALWAYS_INLINE uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
     Value obj = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(obj.is_object() && key.is_string())) {
@@ -2200,7 +2200,7 @@ __attribute__((always_inline)) uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bit
     return UINT64_MAX;
 }
 
-__attribute__((always_inline)) int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits) {
+NARI_ATTR_ALWAYS_INLINE int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits) {
     Value obj = Value::from_raw(obj_bits);
     Value key = Value::from_raw(key_bits);
     if (NARI_LIKELY(obj.is_object() && key.is_string())) {
@@ -2696,7 +2696,7 @@ void jit_make_object_site(VM *vm, uint32_t size, void *site) {
 }
 
 // Fast register-ABI object literal allocation for compile-time-known shapes (1..4 fields).
-static __attribute__((noinline, cold)) ObjectObj *jit_make_object_shaped_alloc_slow(const ObjectShape *shape, uint32_t size, ObjectObj *oobj) {
+static NARI_ATTR_NOINLINE NARI_ATTR_COLD ObjectObj *jit_make_object_shaped_alloc_slow(const ObjectShape *shape, uint32_t size, ObjectObj *oobj) {
     if (oobj != nullptr) {
         new (oobj) ObjectObj(shape, size);
     } else {
@@ -2705,7 +2705,7 @@ static __attribute__((noinline, cold)) ObjectObj *jit_make_object_shaped_alloc_s
     return oobj;
 }
 
-__attribute__((always_inline)) uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+NARI_ATTR_ALWAYS_INLINE uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
     const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
     ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());
     Value *dst;
@@ -2743,7 +2743,7 @@ __attribute__((always_inline)) uint64_t jit_make_object_shaped_raw(const void *s
     return Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj);
 }
 
-__attribute__((always_inline)) uint64_t
+NARI_ATTR_ALWAYS_INLINE uint64_t
 jit_make_object_shaped_raw6(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3, uint64_t v4, uint64_t v5) {
     const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
     ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());

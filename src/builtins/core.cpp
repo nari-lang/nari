@@ -92,14 +92,14 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
 #endif
 
 #ifdef NARI_AOT_NO_INTERPRETER
-extern "C" __attribute__((noinline)) void nari_aot_print_value_impl(const Value *v) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_print_value_impl(const Value *v) {
     std::string text = v->to_string();
     if (!text.empty()) {
         fwrite(text.data(), 1, text.size(), stdout);
     }
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_print_format_impl(Value *argvals, size_t argc) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_print_format_impl(Value *argvals, size_t argc) {
     NariStringBuilder line;
     size_t next_arg = 1;
     const std::string &format = argvals[0].get_string();

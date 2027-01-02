@@ -79,7 +79,7 @@ jobs:
         if: matrix.os_label == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y clang lld libc++-dev libc++abi-dev python3-pip ninja-build patchelf
+          sudo apt-get install -y clang lld libc++-dev libc++abi-dev libllvm18 python3-pip ninja-build patchelf
           pip install --break-system-packages meson conan
           # clang so conan profile detect + meson build with libc++ (static_libcxx).
           echo "CC=clang"   >> "$GITHUB_ENV"
@@ -131,6 +131,49 @@ jobs:
       - name: Compile
         run: meson compile -C build/release
 
+      # The AOT backend dynamically loads LLVM
+      - name: Cache LLVM backend (Windows)
+        if: matrix.os_label == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: build/llvm-backend/LLVM-C.dll
+          key: llvm-backend-20.1.8-windows-${{ matrix.arch }}
+
+      - name: Setup LLVM backend (Windows)
+        if: matrix.os_label == 'windows'
+        shell: pwsh
+        run: |
+          $destDir = "build/llvm-backend"
+          $dest = Join-Path $destDir "LLVM-C.dll"
+          if (-not (Test-Path $dest)) {
+            New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+            $preinstalled = "C:\Program Files\LLVM\bin\LLVM-C.dll"
+            if (Test-Path $preinstalled) {
+              Copy-Item $preinstalled $dest
+            } elseif ("${{ matrix.arch }}" -eq "x86_64") {
+              $installer = "build/LLVM-20.1.8-win64.exe"
+              $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-win64.exe"
+              Write-Host "Downloading LLVM-C.dll from $url"
+              Invoke-WebRequest -Uri $url -OutFile $installer
+              $seven = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+              if (-not $seven) { $seven = "C:\Program Files\7-Zip\7z.exe" }
+              & $seven x -y "-obuild/llvm-extract" $installer "bin/LLVM-C.dll"
+              Copy-Item "build/llvm-extract/bin/LLVM-C.dll" $dest
+              Remove-Item $installer, "build/llvm-extract" -Recurse -Force -ErrorAction SilentlyContinue
+            } else {
+              throw "LLVM-C.dll is required for Windows AOT tests"
+            }
+          }
+          Copy-Item $dest "build/release/LLVM-C.dll"
+
+      - name: Verify LLVM backend (Linux)
+        if: matrix.os_label == 'linux'
+        shell: bash
+        run: |
+          found=$(ls /usr/lib/llvm-*/lib/libLLVM*.so* /usr/lib/*-linux-gnu/libLLVM*.so* 2>/dev/null | head -1 || true)
+          echo "LLVM backend: ${found:-not found}"
+          test -n "$found"
+
       # Ubuntu leaves a dangling NEEDED entry for libunwind.so.1 even though --unwindlib=libgcc routes the real symbols to libgcc_s.
       - name: Strip dangling libunwind dep (Linux)
         if: matrix.os_label == 'linux'
@@ -173,6 +216,7 @@ jobs:
           python tests/error_propagation.py --interpreter build/release/nari.exe
           python tests/ffi_bindgen_union.py --interpreter build/release/nari.exe
           python tests/interrupt_shutdown.py --interpreter build/release/nari.exe
+          python tests/aot_execution.py --interpreter build/release/nari.exe
 
       - name: Run file shutdown regressions (Windows)
         if: matrix.os_label == 'windows'
@@ -193,10 +237,19 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           NAME="nari-${VERSION}-${{ matrix.os_label }}-${{ matrix.arch }}"
           STAGE="dist/${NAME}"
-          mkdir -p "${STAGE}/bin"
+          mkdir -p "${STAGE}/bin" "${STAGE}/lib"
           cp build/release/nari  "${STAGE}/bin/nari"
           cp build/release/nari-lsp  "${STAGE}/bin/nari-lsp"
           cp build/release/naric "${STAGE}/bin/naric"
+          for name in nari_runtime_min nari_common_min nari_runtime nari_common \
+                      nari_aot_opt_regex nari_aot_opt_archive nari_aot_opt_ffi \
+                      nari_aot_opt_hash nari_aot_opt_http nari_aot_opt_io nari_aot_full_entry; do
+            for f in "build/release/lib${name}.a" "build/release/${name}.lib"; do
+              if [ -f "$f" ]; then
+                cp "$f" "${STAGE}/lib/"
+              fi
+            done
+          done
           if command -v strip >/dev/null 2>&1; then
             strip "${STAGE}/bin/nari" || true
             strip "${STAGE}/bin/naric" || true
@@ -218,10 +271,23 @@ jobs:
           $VERSION = "${{ steps.version.outputs.version }}"
           $NAME = "nari-$VERSION-windows-${{ matrix.arch }}"
           $STAGE = "dist/$NAME"
-          New-Item -ItemType Directory -Force -Path "$STAGE/bin" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$STAGE/bin", "$STAGE/lib" | Out-Null
           Copy-Item build/release/nari.exe  "$STAGE/bin/nari.exe"
           Copy-Item build/release/nari-lsp.exe "$STAGE/bin/nari-lsp.exe"
           Copy-Item build/release/naric.exe "$STAGE/bin/naric.exe"
+          $libNames = @(
+            "nari_runtime_min", "nari_common_min", "nari_runtime", "nari_common",
+            "nari_aot_opt_regex", "nari_aot_opt_archive", "nari_aot_opt_ffi",
+            "nari_aot_opt_hash", "nari_aot_opt_http", "nari_aot_opt_io",
+            "nari_aot_full_entry"
+          )
+          foreach ($name in $libNames) {
+            foreach ($file in @("lib${name}.a", "${name}.lib")) {
+              if (Test-Path "build/release/$file") {
+                Copy-Item "build/release/$file" "$STAGE/lib/$file"
+              }
+            }
+          }
           Copy-Item LICENSE   "$STAGE/LICENSE"   -ErrorAction SilentlyContinue
           Copy-Item README.md "$STAGE/README.md" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$STAGE" -DestinationPath "dist/$NAME.zip" -Force

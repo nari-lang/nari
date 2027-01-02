@@ -26,7 +26,9 @@ ALL_HOSTS    = "x64 x86 arm64".split()
 DEFAULT_TARGET = "x64"
 ALL_TARGETS    = "x64 x86 arm arm64".split()
 
-DEFAULT_VERSION = "latest"
+DEFAULT_VERSION = "2022"
+DEFAULT_MSVC_VERSION = "14.44"
+DEFAULT_SDK_VERSION = "22621"
 ALL_VERSIONS    = "2019 2022 2026 latest".split()
 ALL_TOOLSETS    = "latest v142 v143".split()
 
@@ -229,6 +231,8 @@ if args.show_versions:
 
 if args.msvc_version:
   msvc_ver = args.msvc_version
+elif args.toolset == "latest" and DEFAULT_MSVC_VERSION in msvc:
+  msvc_ver = DEFAULT_MSVC_VERSION
 else:
   msvc_candidates = sorted(msvc.keys(), key=parse_msvc_key)
   if args.toolset != "latest":
@@ -236,18 +240,22 @@ else:
     if not msvc_candidates:
       sys.exit(f"Could not find an MSVC version for toolset {args.toolset} in the selected Visual Studio manifest")
   msvc_ver = msvc_candidates[-1]
-sdk_ver = args.sdk_version or max(sorted(sdk.keys()))
+if args.sdk_version:
+  sdk_ver = args.sdk_version
+  if sdk_ver not in sdk:
+    sys.exit(f"Unknown Windows SDK version: {sdk_ver}")
+elif DEFAULT_SDK_VERSION in sdk:
+  sdk_ver = DEFAULT_SDK_VERSION
+else:
+  sdk_ver = max(sorted(sdk.keys()))
 
 if msvc_ver in msvc:
   msvc_pid = msvc[msvc_ver]
   msvc_ver = msvc_pid.removeprefix("microsoft.vc.").removesuffix(".tools.hostx64.targetx64.base")
 else:
-  sys.exit(f"Unknown MSVC version: f{args.msvc_version}")
+  sys.exit(f"Unknown MSVC version: {msvc_ver}")
 
-if sdk_ver in sdk:
-  sdk_pid = sdk[sdk_ver]
-else:
-  sys.exit(f"Unknown Windows SDK version: f{args.sdk_version}")
+sdk_pid = sdk[sdk_ver]
 
 print(f"Downloading MSVC v{msvc_ver} and Windows SDK v{sdk_ver}")
 
@@ -365,8 +373,12 @@ with tempfile.TemporaryDirectory(dir=DOWNLOADS) as d:
 
 ### versions
 
-msvcv = first((OUTPUT / "VC/Tools/MSVC").glob("*")).name
-sdkv = first((OUTPUT / "Windows Kits/10/bin").glob("*")).name
+msvcv_path = first(sorted((OUTPUT / "VC/Tools/MSVC").glob("*")))
+sdkv_path = first(sorted((OUTPUT / "Windows Kits/10/bin").glob("*")))
+if msvcv_path is None or sdkv_path is None:
+  sys.exit("ERROR: MSVC or Windows SDK extraction produced no files; check the selected versions")
+msvcv = msvcv_path.name
+sdkv = sdkv_path.name
 
 
 # place debug CRT runtime files into MSVC bin folder (not what real Visual Studio installer does... but is reasonable)

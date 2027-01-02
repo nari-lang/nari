@@ -668,9 +668,9 @@ class NariStringBuilder {
   public:
     NariStringBuilder() = default;
     ~NariStringBuilder();
-    __attribute__((noinline)) void append(const char *p, size_t n);
-    __attribute__((noinline)) void append(const std::string &s);
-    __attribute__((noinline)) void push(char c);
+    NARI_ATTR_NOINLINE void append(const char *p, size_t n);
+    NARI_ATTR_NOINLINE void append(const std::string &s);
+    NARI_ATTR_NOINLINE void push(char c);
     bool empty() const {
         return size_ == 0;
     }
@@ -680,10 +680,10 @@ class NariStringBuilder {
     size_t size() const {
         return size_;
     }
-    __attribute__((noinline)) std::string str() const;
+    NARI_ATTR_NOINLINE std::string str() const;
 
   private:
-    __attribute__((noinline)) void grow(size_t need);
+    NARI_ATTR_NOINLINE void grow(size_t need);
 };
 
 struct AotRuntimeHooks;

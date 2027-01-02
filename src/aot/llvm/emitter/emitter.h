@@ -1,5 +1,5 @@
 #pragma once
-// Emits LLVM IR for AOT compilation with clang.
+// Emits LLVM IR for AOT compilation.
 #ifndef DISABLE_JIT
 
 #include "bytecode/bytecode.h"

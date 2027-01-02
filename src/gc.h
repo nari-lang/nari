@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "compiler_support.h"
 struct Value;
 struct HandleData;
 struct HeapHeader;
@@ -43,7 +44,7 @@ class GarbageCollector {
     // Inline fast-path tracking when the caller already knows the object's byte estimate.
     // Defined in core_types_inline.h once HeapHeader is complete.
     inline void track_sized(HeapHeader *p, uint32_t est) noexcept;
-    __attribute__((always_inline)) inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
+    NARI_ATTR_ALWAYS_INLINE inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
     inline void clear_fast_obj_flag(HeapHeader *p) noexcept;
 
     // mark phase
@@ -53,6 +54,9 @@ class GarbageCollector {
     size_t sweep();
     size_t collect(const NariVec<const Value *> &roots);
     size_t force_collect(const NariVec<const Value *> &roots);
+    void grow_tracked_for_aot() {
+        grow_tracked();
+    }
 
     // statistics
     size_t get_tracked_count() const {
@@ -137,7 +141,7 @@ class GarbageCollector {
 
     // compact registry of tracked heap objects
     // tracked_fls mirrors tracked_objs with mark, fast_obj and inline field flags
-    __attribute__((noinline, cold)) void grow_tracked();
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void grow_tracked();
     HeapHeader **tracked_objs = nullptr;
     uint8_t *tracked_fls = nullptr;
     size_t tracked_count = 0;

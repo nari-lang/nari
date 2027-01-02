@@ -4,6 +4,7 @@
 // be dropped by the linker.
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 struct Value;
@@ -14,4 +15,6 @@ struct AotRuntimeHooks {
     void (*print_value)(const Value &v);
     void (*print_format)(Value *argvals, size_t argc);
     bool (*report_entry_error)(const ScriptRuntime &runtime, const Value &v);
+    uint64_t (*run_start)(void *vm);
+    uint64_t (*run_stdlib_init)(void *vm);
 };

@@ -724,6 +724,11 @@ if not target_mcu and not bytecode_only
     ]
 endif
 
+aot_msvc_libs = is_windows and cc.get_argument_syntax() == 'msvc'
+# AOT runtime archives are linked directly by naric, not by Meson's LTCG
+# link step. Keeping MSVC /GL objects would make the shipped archives huge.
+aot_lto_override = aot_msvc_libs ? ['b_lto=false'] : []
+
 nari_common = static_library(
     'nari_common',
     nari_common_sources,
@@ -732,7 +737,8 @@ nari_common = static_library(
         include_directories('src', 'src/bytecode', 'src/jit'),
     ],
     dependencies: all_deps,
-    cpp_pch: 'src/nari_common_pch.h',
+    cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
+    override_options: aot_lto_override,
 )
 
 nari_runtime = static_library(
@@ -743,15 +749,21 @@ nari_runtime = static_library(
         include_directories('src', 'src/dap', 'src/bytecode', 'src/jit'),
     ],
     link_with: nari_common,
-    cpp_pch: 'src/nari_pch.h',
+    cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
     dependencies: all_deps,
+    override_options: aot_lto_override,
 )
 
-aot_supported = is_linux and host_machine.cpu_family() == 'x86_64' and not disable_jit and not is_wasm
+aot_supported_arch = host_machine.cpu_family() == 'x86_64' or host_machine.cpu_family() == 'aarch64'
+aot_supported = (
+    is_linux or aot_msvc_libs
+) and aot_supported_arch and not disable_jit and not is_wasm
 if aot_supported
     # self-contained static AOT runtime libraries
+    aot_uses_msvc_flags = aot_msvc_libs
+    aot_uses_libcxx_shim = is_linux and cc.has_header_symbol('version', '_LIBCPP_VERSION')
     aot_no_libcxx_args = []
-    if is_linux
+    if aot_uses_libcxx_shim
         aot_no_libcxx_args = [
             '-DNARI_AOT_NO_LIBCXX',
             '-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE',
@@ -764,30 +776,49 @@ if aot_supported
             meson.current_source_dir() / 'src/aot/aot_no_libcxx_extern.h',
         ]
     endif
-    nari_aot_min_cpp_args = [
-        '-DNARI_AOT_NO_INTERPRETER',
-        '-DDISABLE_HTTP',
-        '-ffunction-sections',
-        '-fdata-sections',
-        '-fno-asynchronous-unwind-tables',
-        '-fno-unwind-tables',
-        '-Oz',
-        '-fno-pic',
-        '-fno-pie',
-    ] + aot_no_libcxx_args
-    nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args + ['-Oz']
-    nari_aot_opt_cpp_args = [
-        '-DNARI_AOT_NO_INTERPRETER',
-        '-ffunction-sections',
-        '-fdata-sections',
-        '-fno-asynchronous-unwind-tables',
-        '-fno-unwind-tables',
-        '-Os',
-        '-fno-pic',
-        '-fno-pie',
-    ] + aot_no_libcxx_args
-    nari_aot_opt_cold_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
-    nari_aot_opt_tiny_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
+    if aot_uses_msvc_flags
+        aot_section_args = ['/Gy', '/Gw', '/GS-']
+        nari_aot_min_cpp_args = [
+            '/DNARI_AOT_NO_INTERPRETER',
+            '/DDISABLE_HTTP',
+            '/O1',
+        ] + aot_section_args
+        nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args
+        nari_aot_opt_cpp_args = [
+            '/DNARI_AOT_NO_INTERPRETER',
+            '/O2',
+        ] + aot_section_args
+        nari_aot_opt_cold_cpp_args = [
+            '/DNARI_AOT_NO_INTERPRETER',
+            '/O1',
+        ] + aot_section_args
+        nari_aot_opt_tiny_cpp_args = nari_aot_opt_cold_cpp_args
+    else
+        nari_aot_min_cpp_args = [
+            '-DNARI_AOT_NO_INTERPRETER',
+            '-DDISABLE_HTTP',
+            '-ffunction-sections',
+            '-fdata-sections',
+            '-fno-asynchronous-unwind-tables',
+            '-fno-unwind-tables',
+            '-Oz',
+            '-fno-pic',
+            '-fno-pie',
+        ] + aot_no_libcxx_args
+        nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args + ['-Oz']
+        nari_aot_opt_cpp_args = [
+            '-DNARI_AOT_NO_INTERPRETER',
+            '-ffunction-sections',
+            '-fdata-sections',
+            '-fno-asynchronous-unwind-tables',
+            '-fno-unwind-tables',
+            '-Os',
+            '-fno-pic',
+            '-fno-pie',
+        ] + aot_no_libcxx_args
+        nari_aot_opt_cold_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
+        nari_aot_opt_tiny_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
+    endif
     # Pure AOT runtime never parses source, so only the type/module registries
     # and JSON DOM helpers are needed from the frontend/common layer.
     nari_common_min_cold_sources = [
@@ -811,7 +842,6 @@ if aot_supported
     ]
     nari_runtime_min_tiny_sources = [
         'src/aot/aot_runtime.cpp',
-        'src/aot/aot_weak_stubs.cpp',
         'src/aot/aot_builtin_thunks.cpp',
         'src/builtins/net.cpp',
         'src/builtins/bytes.cpp',
@@ -821,7 +851,10 @@ if aot_supported
         'src/jit/jit_tls.cpp',
     ]
     if is_linux
-        nari_runtime_min_tiny_sources += ['src/aot/aot_cxx_shim.cpp']
+        nari_runtime_min_tiny_sources += ['src/aot/aot_weak_stubs.cpp']
+        if aot_uses_libcxx_shim
+            nari_runtime_min_tiny_sources += ['src/aot/aot_cxx_shim.cpp']
+        endif
     endif
     nari_runtime_min_hot_sources = [
         'src/aot/aot_runtime_helpers.cpp',
@@ -840,7 +873,8 @@ if aot_supported
         nari_common_min_cold_sources,
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_pch: 'src/nari_common_pch.h',
+        cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
+        override_options: aot_lto_override,
         cpp_args: nari_aot_min_cold_cpp_args,
     )
     nari_common_min = static_library(
@@ -849,7 +883,8 @@ if aot_supported
         objects: nari_common_min_cold.extract_all_objects(recursive: false),
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_pch: 'src/nari_common_pch.h',
+        cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
+        override_options: aot_lto_override,
         cpp_args: nari_aot_min_cpp_args,
     )
     nari_runtime_min_cold = static_library(
@@ -857,7 +892,8 @@ if aot_supported
         nari_runtime_min_cold_sources,
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_pch: 'src/nari_pch.h',
+        cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cold_cpp_args,
     )
     nari_runtime_min_tiny = static_library(
@@ -865,19 +901,43 @@ if aot_supported
         nari_runtime_min_tiny_sources,
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_pch: 'src/nari_pch.h',
+        cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_tiny_cpp_args,
     )
+    aot_weak_stub_objects = []
+    if is_windows
+        aot_weak_stub_specs = [
+            ['nari_aot_stub_io', 'src/aot/aot_weak_stubs_io.cpp'],
+            ['nari_aot_stub_ffi', 'src/aot/aot_weak_stubs_ffi.cpp'],
+            ['nari_aot_stub_http', 'src/aot/aot_weak_stubs_http.cpp'],
+            ['nari_aot_stub_regex', 'src/aot/aot_weak_stubs_regex.cpp'],
+            ['nari_aot_stub_archive', 'src/aot/aot_weak_stubs_archive.cpp'],
+            ['nari_aot_stub_hash', 'src/aot/aot_weak_stubs_hash.cpp'],
+        ]
+        foreach stub_spec : aot_weak_stub_specs
+            aot_stub_lib = static_library(
+                stub_spec[0],
+                [stub_spec[1]],
+                include_directories: nari_aot_inc,
+                dependencies: all_deps,
+                override_options: aot_lto_override,
+                cpp_args: nari_aot_opt_tiny_cpp_args,
+            )
+            aot_weak_stub_objects += aot_stub_lib.extract_all_objects(recursive: false)
+        endforeach
+    endif
     nari_runtime_min = static_library(
         'nari_runtime_min',
         nari_runtime_min_hot_sources,
         objects: [
             nari_runtime_min_cold.extract_all_objects(recursive: false),
             nari_runtime_min_tiny.extract_all_objects(recursive: false),
-        ],
+        ] + aot_weak_stub_objects,
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_pch: 'src/nari_pch.h',
+        cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
     )
     nari_aot_opt_regex = static_library(
@@ -885,20 +945,31 @@ if aot_supported
         ['src/builtins/regex.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
     )
+    aot_opt_http_args = nari_aot_opt_cold_cpp_args
+    if is_windows
+        aot_opt_http_args += ['-DCURL_STATICLIB', '-DCARES_STATICLIB']
+    endif
+    aot_opt_archive_args = nari_aot_opt_cpp_args
+    if is_windows
+        aot_opt_archive_args += ['-DLIBARCHIVE_STATIC']
+    endif
     nari_aot_opt_archive = static_library(
         'nari_aot_opt_archive',
         ['src/builtins/archive.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_args: nari_aot_opt_cpp_args,
+        override_options: aot_lto_override,
+        cpp_args: aot_opt_archive_args,
     )
     nari_aot_opt_ffi = static_library(
         'nari_aot_opt_ffi',
         ['src/builtins/ffi.cpp', 'src/ffi.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
     )
     nari_aot_opt_hash = static_library(
@@ -906,6 +977,7 @@ if aot_supported
         ['src/builtins/hash.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
     )
     nari_aot_opt_http = static_library(
@@ -913,21 +985,25 @@ if aot_supported
         ['src/builtins/http.cpp', 'src/aot/aot_io_bridge.cpp', 'src/io_pool.cpp', 'src/io_event_loop.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_args: nari_aot_opt_cold_cpp_args,
+        override_options: aot_lto_override,
+        cpp_args: aot_opt_http_args,
     )
     nari_aot_opt_io = static_library(
         'nari_aot_opt_io',
         ['src/aot/aot_io_bridge.cpp', 'src/io_pool.cpp', 'src/io_event_loop.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
+        override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cold_cpp_args + ['-DDISABLE_HTTP'],
     )
+    aot_full_entry_cpp_args = aot_uses_msvc_flags ? ['/Gy', '/Gw'] : ['-ffunction-sections', '-fdata-sections']
     nari_aot_full_entry = static_library(
         'nari_aot_full_entry',
         ['src/aot/aot_runtime.cpp'],
         include_directories: nari_aot_inc,
         dependencies: all_deps,
-        cpp_args: ['-ffunction-sections', '-fdata-sections'],
+        override_options: aot_lto_override,
+        cpp_args: aot_full_entry_cpp_args,
     )
 endif
 
@@ -1008,11 +1084,24 @@ if not meson.is_subproject() and not is_emscripten and not target_mcu
     if aot_supported
         naric_link_with += [nari_runtime]
         naric_deps_all += all_deps
+        naric_aot_build_dir = meson.current_build_dir().replace('\\', '/')
+        naric_aot_conan_dir = ''
+        if not is_wasm and not system_deps
+            naric_aot_conan_dir = conan_deploy_abs
+        endif
+        naric_aot_conan_dir = naric_aot_conan_dir.replace('\\', '/')
         naric_cpp_args += [
             '-DNARI_HAVE_AOT',
-            '-DNARI_AOT_BUILD_DIR="' + meson.current_build_dir() + '"',
-            '-DNARI_AOT_CONAN_DIR="' + (is_wasm or system_deps ? '' : conan_deploy) + '"',
+            '-DNARI_AOT_BUILD_DIR="' + naric_aot_build_dir + '"',
+            '-DNARI_AOT_CONAN_DIR="' + naric_aot_conan_dir + '"',
         ]
+        if is_linux
+            if aot_uses_libcxx_shim
+                naric_cpp_args += ['-DNARI_AOT_LINK_LIBCXX=1']
+            else
+                naric_cpp_args += ['-DNARI_AOT_LINK_STDCXX=1']
+            endif
+        endif
     endif
 
     executable(

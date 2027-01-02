@@ -78,7 +78,7 @@ if [ ! -f "$ASMJIT_PREFIX/lib/libasmjit.a" ]; then
   -DCMAKE_C_COMPILER=clang \
   -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_C_FLAGS="--target=aarch64-linux-gnu --sysroot=$SYSROOT" \
-  -DCMAKE_CXX_FLAGS="--target=aarch64-linux-gnu --sysroot=$SYSROOT -I/usr/aarch64-linux-gnu/include/c++/15.1.0 -I/usr/aarch64-linux-gnu/include/c++/15.1.0/aarch64-linux-gnu" \
+  -DCMAKE_CXX_FLAGS="--target=aarch64-linux-gnu --sysroot=$SYSROOT" \
   -DCMAKE_AR=$(which llvm-ar) \
   -DCMAKE_RANLIB=$(which llvm-ranlib) \
   -DCMAKE_INSTALL_PREFIX="$ASMJIT_PREFIX" \
@@ -116,7 +116,7 @@ needs_exe_wrapper = true
 
 [built-in options]
 c_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fdiagnostics-absolute-paths', '-Wno-unused-command-line-argument', '-I$LIBFFI_ABS/include', '-I$ASMJIT_ABS/include']
-cpp_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fdiagnostics-absolute-paths', '-Wno-unused-variable', '-Wno-unused-lambda-capture', '-Wno-unused-command-line-argument', '-Wno-unused-function', '-I/usr/aarch64-linux-gnu/include/c++/15.1.0', '-I/usr/aarch64-linux-gnu/include/c++/15.1.0/aarch64-linux-gnu', '-I$LIBFFI_ABS/include', '-I$ASMJIT_ABS/include']
+cpp_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fdiagnostics-absolute-paths', '-Wno-unused-variable', '-Wno-unused-lambda-capture', '-Wno-unused-command-line-argument', '-Wno-unused-function', '-I$LIBFFI_ABS/include', '-I$ASMJIT_ABS/include']
 c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$LIBFFI_ABS/lib', '-L$ASMJIT_ABS/lib']
 cpp_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$SYSROOT/lib', '-lstdc++', '-L$LIBFFI_ABS/lib', '-L$ASMJIT_ABS/lib']
 EOF

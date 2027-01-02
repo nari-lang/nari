@@ -54,22 +54,23 @@ naric script.nari -o script.naric
 nari script.naric
 ```
 
-On Linux x86-64, compile a script directly to a native executable with
-`naric --aot`:
+On Linux (x86-64 and aarch64) and Windows (x86-64 and arm64), compile a
+script directly to a native executable with `naric --aot`:
 
 ```bash
 naric --aot script.nari -o script
 ./script
 ```
 
-The executable statically links the AOT runtime archives installed next to
-`naric`. Fully native programs that do not reference runtime `eval()` link the
-smaller interpreter-free runtime, while programs with interpreter fallbacks or
-`eval()` link the full runtime. Use `--strict-aot` to reject interpreter
-fallbacks and `--verbose` to list them.
+The executable statically links the AOT runtime archives installed with `naric`.
+On nariup installations, select the optional LLVM AOT backend during
+install or run `nariup install --with-llvm` to enable `naric --aot`.
+Fully native programs that do not reference runtime `eval()` link the smaller
+interpreter-free runtime, while programs with interpreter fallbacks or `eval()`
+link the full runtime. Use `--strict-aot` to reject interpreter fallbacks and `--verbose` to list them.
 Pure-native AOT binaries embed compact static metadata, delete unreachable stdlib
 and prelude code, and link only the builtins the program uses. 
-On Linux they also link without libc++ or libc++abi, depending only on libc and libm if used.
+Linux builds against libc++ also link without libc++ or libc++abi, depending only on libc and libm if used.
 
 ## Editor Support
 

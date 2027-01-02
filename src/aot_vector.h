@@ -8,8 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "compiler_support.h"
 #ifdef NARI_AOT_NO_INTERPRETER
-__attribute__((noinline)) inline void *aot_vector_alloc_copy(void *old_begin, size_t count, size_t new_cap, size_t elem_size) {
+NARI_ATTR_NOINLINE inline void *aot_vector_alloc_copy(void *old_begin, size_t count, size_t new_cap, size_t elem_size) {
     void *mem = ::operator new(new_cap * elem_size);
     if (count) {
         std::memcpy(mem, old_begin, count * elem_size);
@@ -20,7 +21,7 @@ __attribute__((noinline)) inline void *aot_vector_alloc_copy(void *old_begin, si
     return mem;
 }
 
-__attribute__((noinline)) inline void aot_vector_free(void *begin) {
+NARI_ATTR_NOINLINE inline void aot_vector_free(void *begin) {
     if (begin) {
         ::operator delete(begin);
     }

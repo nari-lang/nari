@@ -25,7 +25,11 @@ struct AotCompileStats {
     size_t interpreted_functions = 0;
 };
 
-// compile bytecode to a native ELF executable with LLVM IR and clang
+// Resolve platform-specific output paths, appending .exe on Windows when the
+// output has no file extension.
+std::string normalize_output_path(const std::string &path);
+
+// compile bytecode to a native executable with LLVM IR
 // functions that cannot compile stay in the embedded chunk and use the interpreter
 bool compile_chunk_to_elf(const nari::bytecode::Chunk &chunk, const AotCompileOptions &options, AotCompileStats &stats, std::string &error);
 

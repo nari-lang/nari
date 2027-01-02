@@ -921,7 +921,7 @@ bool VM::invoke_jit_method(JitMethodEntry compiled, const CapturesList &cell_cap
 #endif
 
 #ifdef NARI_AOT_NO_INTERPRETER
-__attribute__((noinline))
+NARI_ATTR_NOINLINE
 #endif
 void VM::handle_call_stack_overflow() {
     fprintf(stderr, "Stack Overflow: maximum call-depth exceeded!\n");
@@ -934,7 +934,7 @@ void VM::handle_call_stack_overflow() {
 }
 
 #ifdef NARI_AOT_NO_INTERPRETER
-__attribute__((noinline))
+NARI_ATTR_NOINLINE
 #endif
 void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t locals_needed) {
     const Value missing_arg = Value::none();
@@ -951,7 +951,7 @@ void VM::pack_rest_args(const Value *args, size_t argc, size_t rest_idx, size_t 
 }
 
 #ifdef NARI_AOT_NO_INTERPRETER
-__attribute__((noinline))
+NARI_ATTR_NOINLINE
 #endif
 void VM::finish_call_frame(
     FunctionMeta *func,

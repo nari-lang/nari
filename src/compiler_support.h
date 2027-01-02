@@ -27,11 +27,24 @@
 #endif
 
 #if COMPILER_IS_REAL_MSVC
+#include <intrin.h>
 #define NARI_ALWAYS_INLINE __forceinline
+#define NARI_ATTR_ALWAYS_INLINE
+#define NARI_ATTR_NOINLINE __declspec(noinline)
+#define NARI_ATTR_COLD
+#define NARI_NOESCAPE
 #elif defined(CLANG_OR_GCC_COMPAT)
 #define NARI_ALWAYS_INLINE inline __attribute__((always_inline))
+#define NARI_ATTR_ALWAYS_INLINE __attribute__((always_inline))
+#define NARI_ATTR_NOINLINE __attribute__((noinline))
+#define NARI_ATTR_COLD __attribute__((cold))
+#define NARI_NOESCAPE __attribute__((noescape))
 #else
 #define NARI_ALWAYS_INLINE inline
+#define NARI_ATTR_ALWAYS_INLINE
+#define NARI_ATTR_NOINLINE
+#define NARI_ATTR_COLD
+#define NARI_NOESCAPE
 #endif
 
 #ifndef __has_builtin
@@ -52,6 +65,28 @@
 
 #define NARI_LIKELY(x) NARI_EXPECT(!!(x), 1)
 #define NARI_UNLIKELY(x) NARI_EXPECT(!!(x), 0)
+
+namespace nari_bits {
+#if COMPILER_IS_REAL_MSVC
+inline int ctz32(uint32_t x) {
+    unsigned long index = 0;
+    _BitScanForward(&index, x);
+    return static_cast<int>(index);
+}
+inline int ctz64(uint64_t x) {
+    unsigned long index = 0;
+    _BitScanForward64(&index, x);
+    return static_cast<int>(index);
+}
+#else
+inline int ctz32(uint32_t x) {
+    return __builtin_ctz(x);
+}
+inline int ctz64(uint64_t x) {
+    return __builtin_ctzll(x);
+}
+#endif
+} // namespace nari_bits
 
 // Small integer formatting/parsing helpers shared by the runtime. Keeps libc++
 // charconv integer template instantiations out of AOT binaries.

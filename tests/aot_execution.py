@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile Nari programs to native ELF with `naric --aot` and compare to the interpreter."""
+"""Compile Nari programs to native executables with `naric --aot` and compare to the interpreter."""
 
 import argparse
 import os
@@ -153,9 +153,10 @@ def resolve_naric(interpreter: Path) -> Path:
 
 
 def runtime_library_candidates(naric: Path):
-    yield naric.parent / "libnari_runtime_min.a"
-    yield naric.parent.parent / "lib" / "libnari_runtime_min.a"
-    yield naric.parent.parent / "lib64" / "libnari_runtime_min.a"
+    names = ("nari_runtime_min.lib", "libnari_runtime_min.a")
+    for directory in (naric.parent, naric.parent.parent / "lib", naric.parent.parent / "lib64"):
+        for name in names:
+            yield directory / name
 
 
 def main() -> int:
@@ -177,6 +178,7 @@ def main() -> int:
         print("AOT test skipped: AOT runtime archives are not built for this platform")
         return 0
 
+    exe_suffix = ".exe" if os.name == "nt" else ""
     failures = []
     with tempfile.TemporaryDirectory(prefix="nari-aot-test-") as tmp:
         work = Path(tmp)
@@ -193,9 +195,10 @@ def main() -> int:
             if ref.returncode != 0:
                 failures.append(f"{name}: interpreter failed (rc={ref.returncode}): {ref.stderr[-300:]}")
                 return
-            exe = work / name
+            output = work / name
+            exe = work / f"{name}{exe_suffix}"
             comp = subprocess.run(
-                [str(naric), "--aot", *extra_args, str(source), "-o", str(exe)],
+                [str(naric), "--aot", *extra_args, str(source), "-o", str(output)],
                 cwd=root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -260,9 +263,10 @@ def main() -> int:
 
         strict_eval = work / "aot_strict_eval.nari"
         strict_eval.write_text('print(eval("1 + 2"))\n')
-        strict_eval_exe = work / "aot_strict_eval"
+        strict_eval_output = work / "aot_strict_eval"
+        strict_eval_exe = work / f"aot_strict_eval{exe_suffix}"
         comp = subprocess.run(
-            [str(naric), "--aot", "--strict-aot", str(strict_eval), "-o", str(strict_eval_exe)],
+            [str(naric), "--aot", "--strict-aot", str(strict_eval), "-o", str(strict_eval_output)],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -283,9 +287,10 @@ def main() -> int:
             'let bad: any = "nope";\n'
             'print(inc(bad));\n'
         )
-        bad_exe = work / "aot_strict_bad"
+        bad_output = work / "aot_strict_bad"
+        bad_exe = work / f"aot_strict_bad{exe_suffix}"
         comp = subprocess.run(
-            [str(naric), "--aot", str(strict_bad), "-o", str(bad_exe)],
+            [str(naric), "--aot", str(strict_bad), "-o", str(bad_output)],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -320,13 +325,14 @@ def main() -> int:
             '}\n'
             'print(run())\n'
         )
-        lint_exe = work / "aot_ir_lint"
+        lint_output = work / "aot_ir_lint"
+        lint_exe = work / f"aot_ir_lint{exe_suffix}"
         lint_env = dict(os.environ)
         lint_env["NARI_AOT_KEEP_LL"] = "1"
         lint_env["NARI_AOT_NO_SHARD"] = "1"
         lint_env["NARI_AOT_CACHE_DIR"] = "none"
         proc = subprocess.Popen(
-            [str(naric), "--aot", str(lint_src), "-o", str(lint_exe)],
+            [str(naric), "--aot", str(lint_src), "-o", str(lint_output)],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -3053,9 +3053,8 @@ void mark_bounded_mod_arith(
                         const bool a_int = (a.type == Ty::Int48 || a.type == Ty::Number);
                         const bool b_int = (b.type == Ty::Int48 || b.type == Ty::Number);
                         if (a_int && b_int && ba != kUnknownBound && bb != kUnknownBound) {
-                            __int128 prod = static_cast<__int128>(ba) * static_cast<__int128>(bb);
-                            if (prod <= kInt48Max) {
-                                nb = static_cast<int64_t>(prod);
+                            if (ba == 0 || bb <= kInt48Max / ba) {
+                                nb = ba * bb;
                                 if (!in.proven_int48) {
                                     in.proven_int48 = true;
                                     in.type = Ty::Int48;
@@ -3077,9 +3076,8 @@ void mark_bounded_mod_arith(
                         const bool a_int = (a.type == Ty::Int48 || a.type == Ty::Number);
                         const bool b_int = (b.type == Ty::Int48 || b.type == Ty::Number);
                         if (a_int && b_int && ba != kUnknownBound && bb != kUnknownBound) {
-                            __int128 sum = static_cast<__int128>(ba) + static_cast<__int128>(bb);
-                            if (sum <= kInt48Max) {
-                                nb = static_cast<int64_t>(sum);
+                            if (bb <= kInt48Max - ba) {
+                                nb = ba + bb;
                                 if (!in.proven_int48) {
                                     in.proven_int48 = true;
                                     in.type = Ty::Int48;

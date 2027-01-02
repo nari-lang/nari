@@ -32,7 +32,7 @@ std::string aot_meta_string(const NariAotString &s) {
     return std::string(g_aot_string_blob + s.offset, static_cast<size_t>(s.len));
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_load_types(const NariAotMetadata *md, void *chunk_ptr) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_load_types(const NariAotMetadata *md, void *chunk_ptr) {
     g_aot_string_blob = md->string_blob;
     nari::bytecode::Chunk *chunk = static_cast<nari::bytecode::Chunk *>(chunk_ptr);
     if (!md->types || md->type_count == 0) {
@@ -62,7 +62,7 @@ extern "C" __attribute__((noinline)) void nari_aot_load_types(const NariAotMetad
     }
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_load_classes(const NariAotMetadata *md, void *chunk_ptr) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_load_classes(const NariAotMetadata *md, void *chunk_ptr) {
     g_aot_string_blob = md->string_blob;
     nari::bytecode::Chunk *chunk = static_cast<nari::bytecode::Chunk *>(chunk_ptr);
     if (!md->classes || md->class_count == 0) {
@@ -120,7 +120,7 @@ extern "C" __attribute__((noinline)) void nari_aot_load_classes(const NariAotMet
     }
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_load_enums(const NariAotMetadata *md, void *) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_load_enums(const NariAotMetadata *md, void *) {
     g_aot_string_blob = md->string_blob;
     if (!md->enums || md->enum_count == 0) {
         return;
@@ -154,7 +154,7 @@ extern "C" __attribute__((noinline)) void nari_aot_load_enums(const NariAotMetad
     }
 }
 
-__attribute__((noinline)) void populate_aot_metadata_chunk(const NariAotMetadata *md, nari::bytecode::Chunk *chunk) {
+NARI_ATTR_NOINLINE void populate_aot_metadata_chunk(const NariAotMetadata *md, nari::bytecode::Chunk *chunk) {
     g_aot_string_blob = md->string_blob;
     chunk->main_func_idx = static_cast<uint32_t>(md->main_func_idx);
 
@@ -210,13 +210,13 @@ __attribute__((noinline)) void populate_aot_metadata_chunk(const NariAotMetadata
 }
 
 #ifdef NARI_AOT_NO_INTERPRETER
-__attribute__((noinline)) nari::bytecode::Chunk *build_aot_metadata_chunk(const NariAotMetadata *md) {
+NARI_ATTR_NOINLINE nari::bytecode::Chunk *build_aot_metadata_chunk(const NariAotMetadata *md) {
     auto *chunk = new nari::bytecode::Chunk();
     populate_aot_metadata_chunk(md, chunk);
     return chunk;
 }
 #else
-__attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metadata_chunk(const NariAotMetadata *md) {
+NARI_ATTR_NOINLINE std::unique_ptr<nari::bytecode::Chunk> build_aot_metadata_chunk(const NariAotMetadata *md) {
     auto chunk = std::make_unique<nari::bytecode::Chunk>();
     populate_aot_metadata_chunk(md, chunk.get());
     return chunk;
@@ -224,26 +224,26 @@ __attribute__((noinline)) std::unique_ptr<nari::bytecode::Chunk> build_aot_metad
 #endif
 
 #ifdef NARI_AOT_NO_INTERPRETER
-extern "C" __attribute__((noinline)) void nari_aot_register_enums(void *vm_ptr) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_register_enums(void *vm_ptr) {
     static_cast<nari::bytecode::VM *>(vm_ptr)->register_aot_enum_constructors();
 }
 
-extern "C" __attribute__((noinline)) const void *nari_aot_static_fields() {
+extern "C" NARI_ATTR_NOINLINE const void *nari_aot_static_fields() {
     return &Parser::get_static_fields();
 }
 
-extern "C" __attribute__((noinline)) void nari_aot_run_event_loop(void *vm_ptr) {
+extern "C" NARI_ATTR_NOINLINE void nari_aot_run_event_loop(void *vm_ptr) {
     static_cast<nari::bytecode::VM *>(vm_ptr)->run_event_loop();
 }
 
-extern "C" __attribute__((noinline)) uint64_t nari_aot_make_variant(void *vm_ptr, uint64_t desc_id, const void *args, uint64_t argc) {
+extern "C" NARI_ATTR_NOINLINE uint64_t nari_aot_make_variant(void *vm_ptr, uint64_t desc_id, const void *args, uint64_t argc) {
     auto *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
     vm->ensure_registered();
     Value result = vm->runtime->make_variant_value(static_cast<uint16_t>(desc_id), static_cast<const Value *>(args), static_cast<size_t>(argc));
     return result.raw_bits();
 }
 
-extern "C" __attribute__((noinline)) uint64_t nari_aot_delegate_call(void *vm_ptr, uint64_t func_bits, const void *args, uint64_t argc) {
+extern "C" NARI_ATTR_NOINLINE uint64_t nari_aot_delegate_call(void *vm_ptr, uint64_t func_bits, const void *args, uint64_t argc) {
     auto *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
     Value func = Value::from_raw(func_bits);
     Value result = vm->runtime->delegate_call(func, static_cast<const Value *>(args), static_cast<size_t>(argc));
@@ -251,7 +251,7 @@ extern "C" __attribute__((noinline)) uint64_t nari_aot_delegate_call(void *vm_pt
 }
 #endif
 
-extern "C" __attribute__((noinline)) int
+extern "C" NARI_ATTR_NOINLINE int
 nari_aot_instantiate_class(void *vm_ptr, const char *name, uint64_t name_len, const void *args_data, uint64_t argc, uint64_t *out_bits) {
     nari::bytecode::VM *vm = static_cast<nari::bytecode::VM *>(vm_ptr);
     std::string class_name(name ? name : "", static_cast<size_t>(name_len));
@@ -390,7 +390,7 @@ extern "C" int nari_aot_run(const NariAotModule *module, int argc, char **argv) 
 }
 
 #ifdef NARI_AOT_NO_INTERPRETER
-extern "C" __attribute__((noinline)) int nari_aot_run_minimal(const NariAotModule *module, int argc, char **argv) {
+extern "C" NARI_ATTR_NOINLINE int nari_aot_run_minimal(const NariAotModule *module, int argc, char **argv) {
     const auto *minimal = reinterpret_cast<const NariAotMinimalModule *>(module);
     if (!minimal || minimal->abi_version != NARI_AOT_ABI_VERSION || !minimal->entry) {
         return 1;

@@ -1,5 +1,7 @@
 #include "json_dom.h"
 
+#include "compiler_support.h"
+
 #include <charconv>
 #include <cmath>
 #include <cstdlib>

@@ -26,7 +26,7 @@ static void print_usage(const char *prog) {
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  -o <file>  Output file (default: <input>.naric)\n");
     fprintf(stderr, "  --dump  Print bytecode disassembly instead of writing file\n");
-    fprintf(stderr, "  --aot  Compile to a native ELF executable instead of .naric\n");
+    fprintf(stderr, "  --aot  Compile to a native executable instead of .naric\n");
     fprintf(stderr, "  -O0/-O1/-O2/-O3  AOT optimization level (default: -O2)\n");
     fprintf(stderr, "  --verbose  Verbose AOT diagnostics\n");
     fprintf(stderr, "  --strict-aot  Fail if any function needs interpreter fallback or eval is used\n");
@@ -198,6 +198,7 @@ int main(int argc, char **argv) {
 
     if (aot_mode) {
 #ifdef NARI_HAVE_AOT
+        output_path = nari::aot::normalize_output_path(output_path);
         nari::aot::AotCompileOptions opts;
         opts.output_path = output_path;
         opts.argv0 = argv[0];
