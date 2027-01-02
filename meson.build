@@ -755,9 +755,11 @@ nari_runtime = static_library(
 )
 
 aot_supported_arch = host_machine.cpu_family() == 'x86_64' or host_machine.cpu_family() == 'aarch64'
+# AOT runtime archives are linked directly by naric without sanitizer runtimes so i can't use asan
+aot_sanitized = get_option('b_sanitize') != 'none'
 aot_supported = (
     is_linux or aot_msvc_libs
-) and aot_supported_arch and not disable_jit and not is_wasm
+) and aot_supported_arch and not disable_jit and not is_wasm and not aot_sanitized
 if aot_supported
     # self-contained static AOT runtime libraries
     aot_uses_msvc_flags = aot_msvc_libs

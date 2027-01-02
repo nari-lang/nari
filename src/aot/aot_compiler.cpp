@@ -1941,9 +1941,9 @@ static bool build_aot_link_command(
         add_thirdparty("mbedtls/lib/libmbedtls.a", "-lmbedtls");
         add_thirdparty("mbedtls/lib/libmbedx509.a", "-lmbedx509");
         add_thirdparty("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
-        add_thirdparty("zlib/lib/libz.a", "-lz");
         add_thirdparty("libffi/lib/libffi.a", "-lffi");
         add_thirdparty("libarchive/lib/libarchive.a", "-larchive");
+        add_thirdparty("zlib/lib/libz.a", "-lz");
         add_thirdparty("replxx/lib/libreplxx.a", nullptr);
     }
 
