@@ -2172,6 +2172,9 @@ static bool build_aot_link_command(
     cmd.push_back("-dead_strip");
     cmd.push_back("-o");
     cmd.push_back(output_path);
+    for (const auto &inp : inputs_for_link) {
+        cmd.push_back(inp);
+    }
 
     auto add_conan_or_flag = [&](const char *conan_rel, const char *fallback) {
         std::string p = find_conan_lib(conan_rel);
