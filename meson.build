@@ -13,6 +13,7 @@ is_windows = host_machine.system() == 'windows'
 is_emscripten = host_machine.system() == 'emscripten'
 is_wasm = is_emscripten or host_machine.cpu_family() == 'wasm32'
 is_darwin = host_machine.system() == 'darwin'
+macos_min_version = '11.0'
 
 disable_ffi = get_option('disable_ffi')
 disable_http = get_option('disable_http')
@@ -137,6 +138,12 @@ if is_wasm and not is_emscripten
     # below are smaller and need no pthreads runtime.
     cpp_args += ['-DNO_THREADS']
 endif
+if is_darwin
+    cpp_args += ['-mmacosx-version-min=' + macos_min_version]
+    link_args += ['-mmacosx-version-min=' + macos_min_version]
+    add_project_arguments(['-mmacosx-version-min=' + macos_min_version], language: 'c')
+endif
+
 if target_mcu
     # microcontroller target
     cpp_args += [

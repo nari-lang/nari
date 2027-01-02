@@ -16,6 +16,9 @@ on:
 permissions:
   contents: write   # required for softprops/action-gh-release
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+
 jobs:
   build:
     name: ${{ matrix.os_label }}-${{ matrix.arch }}
