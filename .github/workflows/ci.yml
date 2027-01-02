@@ -280,8 +280,8 @@ jobs:
             "nari_aot_opt_hash", "nari_aot_opt_http", "nari_aot_opt_io",
             "nari_aot_full_entry"
           )
-          foreach ($name in $libNames) {
-            foreach ($file in @("lib${name}.a", "${name}.lib")) {
+          foreach ($libName in $libNames) {
+            foreach ($file in @("lib${libName}.a", "${libName}.lib")) {
               if (Test-Path "build/release/$file") {
                 Copy-Item "build/release/$file" "$STAGE/lib/$file"
               }
@@ -289,9 +289,9 @@ jobs:
           }
           Copy-Item LICENSE   "$STAGE/LICENSE"   -ErrorAction SilentlyContinue
           Copy-Item README.md "$STAGE/README.md" -ErrorAction SilentlyContinue
-          Compress-Archive -Path "$STAGE" -DestinationPath "dist/$NAME.zip" -Force
-          $hash = (Get-FileHash "dist/$NAME.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $NAME.zip" | Out-File -Encoding ascii -NoNewline "dist/$NAME.zip.sha256"
+          Compress-Archive -Path "$STAGE" -DestinationPath "dist/${NAME}.zip" -Force
+          $hash = (Get-FileHash "dist/${NAME}.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${NAME}.zip" | Out-File -Encoding ascii -NoNewline "dist/${NAME}.zip.sha256"
           Remove-Item -Recurse -Force "$STAGE"
           Get-ChildItem dist
 

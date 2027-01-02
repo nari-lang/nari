@@ -739,6 +739,7 @@ nari_common = static_library(
     dependencies: all_deps,
     cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
     override_options: aot_lto_override,
+    install: is_linux,
 )
 
 nari_runtime = static_library(
@@ -752,6 +753,7 @@ nari_runtime = static_library(
     cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
     dependencies: all_deps,
     override_options: aot_lto_override,
+    install: is_linux,
 )
 
 aot_supported_arch = host_machine.cpu_family() == 'x86_64' or host_machine.cpu_family() == 'aarch64'
@@ -888,6 +890,7 @@ if aot_supported
         cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
         override_options: aot_lto_override,
         cpp_args: nari_aot_min_cpp_args,
+        install: is_linux,
     )
     nari_runtime_min_cold = static_library(
         'nari_runtime_min_cold',
@@ -941,6 +944,7 @@ if aot_supported
         cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
+        install: is_linux,
     )
     nari_aot_opt_regex = static_library(
         'nari_aot_opt_regex',
@@ -949,6 +953,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
+        install: is_linux,
     )
     aot_opt_http_args = nari_aot_opt_cold_cpp_args
     if is_windows
@@ -965,6 +970,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_opt_archive_args,
+        install: is_linux,
     )
     nari_aot_opt_ffi = static_library(
         'nari_aot_opt_ffi',
@@ -973,6 +979,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
+        install: is_linux,
     )
     nari_aot_opt_hash = static_library(
         'nari_aot_opt_hash',
@@ -981,6 +988,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
+        install: is_linux,
     )
     nari_aot_opt_http = static_library(
         'nari_aot_opt_http',
@@ -989,6 +997,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_opt_http_args,
+        install: is_linux,
     )
     nari_aot_opt_io = static_library(
         'nari_aot_opt_io',
@@ -997,6 +1006,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cold_cpp_args + ['-DDISABLE_HTTP'],
+        install: is_linux,
     )
     aot_full_entry_cpp_args = aot_uses_msvc_flags ? ['/Gy', '/Gw'] : ['-ffunction-sections', '-fdata-sections']
     nari_aot_full_entry = static_library(
@@ -1006,6 +1016,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_full_entry_cpp_args,
+        install: is_linux,
     )
 endif
 
