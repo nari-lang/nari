@@ -3568,8 +3568,10 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
         fprintf(stderr, "[aot-llvm] using dynamic LLVM backend: %s\n", llvm_dyn_library_path().c_str());
     }
 
+    // bump when the LLVM optimization pipeline changes
+    const uint64_t codegen_cache_version = 2;
     auto hash_shard_ir = [&](const std::string &ir_text) -> std::string {
-        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ (static_cast<uint64_t>(NARI_AOT_ABI_VERSION) << 8);
+        uint64_t h1 = 14695981039346656037ULL ^ static_cast<uint64_t>(opt_level) ^ (static_cast<uint64_t>(NARI_AOT_ABI_VERSION) << 8) ^ codegen_cache_version;
         uint64_t h2 = 0x9e3779b97f4a7c15ULL ^ static_cast<uint64_t>(ir_text.size());
         for (unsigned char c : ir_text) {
             h1 ^= c;
