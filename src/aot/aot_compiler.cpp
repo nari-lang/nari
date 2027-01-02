@@ -43,7 +43,7 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <glob.h>
 #endif
 #endif
@@ -666,6 +666,7 @@ struct DarwinLinkTools {
     std::string sdk_version;
     std::string min_version;
     std::string arch;
+    std::string compiler_rt;
 };
 
 static std::string darwin_find_on_path(const char *name) {
@@ -827,6 +828,36 @@ static bool resolve_darwin_link_tools(DarwinLinkTools &tools, std::string &error
     }
     if (tools.sdk_version.empty()) {
         tools.sdk_version = tools.min_version;
+    }
+
+    if (const char *env = std::getenv("NARI_AOT_COMPILER_RT")) {
+        if (*env && aot_path_readable(env)) {
+            tools.compiler_rt = env;
+        }
+    }
+    if (tools.compiler_rt.empty()) {
+        std::vector<std::string> patterns;
+        std::string clang_path = darwin_capture_command("/usr/bin/xcrun --sdk macosx --find clang 2>/dev/null");
+        if (!clang_path.empty()) {
+            const std::string usr_dir = aot_path_dirname(aot_path_dirname(clang_path));
+            patterns.push_back(aot_path_join(aot_path_join(aot_path_join(usr_dir, "lib"), "clang"), "*/lib/darwin/libclang_rt.osx.a"));
+        }
+        patterns.push_back("/Library/Developer/CommandLineTools/usr/lib/clang/*/lib/darwin/libclang_rt.osx.a");
+        patterns.push_back("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/*/lib/darwin/libclang_rt.osx.a");
+        for (const std::string &pattern : patterns) {
+            glob_t matches{};
+            if (::glob(pattern.c_str(), 0, nullptr, &matches) == 0) {
+                for (size_t i = 0; i < matches.gl_pathc; ++i) {
+                    if (matches.gl_pathv[i] && aot_path_readable(matches.gl_pathv[i])) {
+                        tools.compiler_rt = matches.gl_pathv[i];
+                    }
+                }
+                ::globfree(&matches);
+            }
+            if (!tools.compiler_rt.empty()) {
+                break;
+            }
+        }
     }
     return true;
 }
@@ -2282,6 +2313,9 @@ static bool build_aot_link_command(
         add_apple_http_system();
     }
 
+    if (!mac_tools.compiler_rt.empty()) {
+        cmd.push_back(mac_tools.compiler_rt);
+    }
     cmd.push_back("-lSystem");
     cmd.push_back("-lc++");
     return true;
