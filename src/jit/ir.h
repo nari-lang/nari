@@ -6,8 +6,11 @@
 // Handles are integer ids (indices into the Func's vectors), not pointers.
 #ifndef DISABLE_JIT
 
+#include "type_names.h"
+
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nari {
@@ -40,6 +43,28 @@ enum class Ty : uint8_t {
     Heap, // heap pointer (string/array/object/function) - boxed Value
     None,
 };
+
+inline Ty ir_ty_for_scalar_type_name(std::string_view name) noexcept {
+    switch (type_names::classify_runtime_type_name(name).kind) {
+        case type_names::Kind::Int:
+            return Ty::Int48;
+        case type_names::Kind::Float:
+            return Ty::Float;
+        case type_names::Kind::Bool:
+            return Ty::Bool;
+        case type_names::Kind::Null:
+            return Ty::None;
+        default:
+            return Ty::Unknown;
+    }
+}
+
+inline Ty ir_ty_for_check_type_name(std::string_view name) noexcept {
+    if (type_names::classify_runtime_type_name(name).kind == type_names::Kind::Number) {
+        return Ty::Number;
+    }
+    return ir_ty_for_scalar_type_name(name);
+}
 
 enum class Op : uint16_t {
     // constants
@@ -111,9 +136,17 @@ enum class Op : uint16_t {
     LoadGlobal,   // imm_int = string/name index -> Value
     StoreGlobal,  // operand[0] -> global name imm_int (no result)
     LoadCapture,  // imm_u32 = capture cell index -> Value (closure upvalue read)
-    StoreCapture, // operand[0] -> capture cell imm_u32 (peek; no result)
-    Pop,          // discard operand[0] (stack-machine bookkeeping; DCE'd in SSA)
-    Dup,          // copy of operand[0] (lowers OP_DUP; a copy in SSA, copy-prop'd)
+    StoreCapture, // operand[0] -> capture cell imm_u32 (peek, no result)
+    LoadBuiltin,  // imm_u32 = module-scoped internal builtin id -> Value
+    VariantTag,   // operand[0] = variant receiver -> variant name Value (none if not a variant)
+    VariantEnum,  // operand[0] = variant receiver -> enum name Value (none if not a variant)
+    VariantData,  // operand[0] = variant receiver -> payload Value (none if not a variant)
+    MakeRegex,    // imm_u32 = pattern string index, imm_int = flags string index -> Value
+    Spawn,        // operand[0] = closure -> Handle Value (synchronously completed)
+    MakeKvPairs,  // operand[0] = iterable -> pairs array Value (for-each key/value iterator init)
+    CheckType,    // operand[0] = value peek, imm_u32 = type name index, imm_int = context (0/1/2) -> Value
+    Pop,          // discard operand[0] (stack-machine bookkeeping, DCE'd in SSA)
+    Dup,          // copy of operand[0] (lowers OP_DUP, a copy in SSA, copy-prop'd)
 
     // fused slot-store forms (no result, no operand stack traffic).
     StoreImmSlot,  // imm_int = int48 constant, imm_u32 = dst slot
@@ -123,37 +156,41 @@ enum class Op : uint16_t {
     CopySlot,      // imm_int = src slot, imm_u32 = dst slot
 
     // aggregate / string helpers
-    MakeArray,      // imm_u32 elements -> Value
-    ArrayPush,      // target/value -> mutated target Value
-    ArraySpread,    // target/iterable -> mutated target Value
-    MakeObject,     // imm_u32 pairs -> Value
-    MakeClosure,    // imm_u32 function index; capture descriptors remain at bytecode_pc
-    StrConcat,      // lhs/rhs -> string-ish Value
-    StrConcatN,     // imm_u32 = N (3..16) operands -> concatenated string Value
-    SubstrToNumber, // str/start -> number Value (fused to_number(s.substr(start)))
-    LoadThis,       // -> current_frame().receiver / current_instance Value
-    NewInstance,    // imm_u32 = class_name_idx, imm_int = argc, operands[0..argc-1] -> ClassInstance Value
-    StrAppendSlot,  // operand[0] appended to local imm_u32; updated slot -> Value
-    FormatValue,    // operand[0], imm_u32 format spec -> string Value
-    IterArray,      // operand[0] iterable -> normalized array Value (for-in helper)
+    MakeArray,       // imm_u32 elements -> Value
+    ArrayPush,       // target/value -> mutated target Value
+    ArraySpread,     // target/iterable -> mutated target Value
+    MakeObject,      // imm_u32 pairs -> Value
+    ObjectSpread,    // target/source -> mutated target Value
+    ObjectSet,       // obj/value, imm_u32 = key string index -> mutated obj Value
+    MakeClosure,     // imm_u32 function index, capture descriptors remain at bytecode_pc
+    StrConcat,       // lhs/rhs -> string-ish Value
+    StrConcatN,      // imm_u32 = N (3..16) operands -> concatenated string Value
+    SubstrToNumber,  // str/start -> number Value (fused to_number(s.substr(start)))
+    LoadThis,        // -> current_frame().receiver / current_instance Value
+    NewInstance,     // imm_u32 = class_name_idx, imm_int = argc, operands[0..argc-1] -> ClassInstance Value
+    StrAppendSlot,   // operand[0] appended to local imm_u32, updated slot -> Value
+    StrAppendGlobal, // operand[0] appended to global imm_u32, updated global -> Value
+    FormatValue,     // operand[0], imm_u32 format spec -> string Value
+    IterArray,       // operand[0] iterable -> normalized array Value (for-in helper)
 
     // memory
     LoadIndex,     // arr=operand[0], idx=operand[1] -> Value
     StoreIndex,    // arr=operand[0], idx=operand[1], val=operand[2]
     LoadProperty,  // obj=operand[0], imm_u32=name index -> Value
     StoreProperty, // obj=operand[0], val=operand[1], imm_u32=name index
-    CloseUpvalues, // imm_u32 = first local slot to close; no operands, no result
+    CloseUpvalues, // imm_u32 = first local slot to close, no operands, no result
 
     // calls
     Call,       // callee/args via operands + imm
-    CallSpread, // callee/args-array -> Value; imm_u32 = callee label index
+    CallSpread, // callee/args-array -> Value, imm_u32 = callee label index
     CallMethod,
 
     // SSA / control flow
     Phi,          // merges predecessor values (operands parallel block preds)
     Jump,         // -> target block (Block::succ[0])
-    Branch,       // operand[0] cond; succ[0]=true, succ[1]=false
-    SelfTailCall, // operands = new arguments; loops to the function entry
+    Branch,       // operand[0] cond, succ[0]=true, succ[1]=false
+    SelfTailCall, // operands = new arguments, loops to the function entry
+    Throw,        // operand[0] = error value, unwinds / bails out of native frame
     Return,       // operand[0] = return value (or none)
 };
 
@@ -200,9 +237,9 @@ struct Func {
 
     ValueId add_inst(Inst in) {
         ValueId id = static_cast<ValueId>(insts.size());
-        in.result = (in.op == Op::StoreSlot || in.op == Op::Jump || in.op == Op::Branch || in.op == Op::SelfTailCall || in.op == Op::Return ||
-                     in.op == Op::StoreGlobal || in.op == Op::StoreCapture || in.op == Op::Pop || in.op == Op::StoreImmSlot || in.op == Op::CloseUpvalues ||
-                     in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot)
+        in.result = (in.op == Op::StoreSlot || in.op == Op::Jump || in.op == Op::Branch || in.op == Op::SelfTailCall || in.op == Op::Throw ||
+                     in.op == Op::Return || in.op == Op::StoreGlobal || in.op == Op::StoreCapture || in.op == Op::Pop || in.op == Op::StoreImmSlot ||
+                     in.op == Op::CloseUpvalues || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot)
                         ? InvalidValue
                         : id;
         insts.push_back(std::move(in));

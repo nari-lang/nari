@@ -9,6 +9,8 @@
 #ifndef DISABLE_JIT
 #include "jit_helpers.h"
 #include "jit_tls.h"
+#endif
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
 #include "runtime/session.h"
 #include "trace_jit.h"
 #endif
@@ -26,12 +28,34 @@ extern "C" int ffi_reentry_depth();
 namespace nari {
 namespace bytecode {
 
+#ifdef NARI_AOT_NO_INTERPRETER
+Value aot_call_function_value(void *ctx, const Value &func_val, const std::vector<Value> &args, const Value *receiver) {
+    return static_cast<VM *>(ctx)->call_function_value_sync(func_val, args, receiver);
+}
+
+Value aot_call_function_value_span(void *ctx, const Value &func_val, const Value *args, size_t argc, const Value *receiver) {
+    return static_cast<VM *>(ctx)->call_function_value_span(func_val, args, argc, receiver);
+}
+
+Value aot_get_global(void *ctx, const std::string &name) {
+    return static_cast<VM *>(ctx)->get_global(name);
+}
+#endif
+
 #ifndef DISABLE_JIT
 static NARI_ALWAYS_INLINE Value run_jit_fast_sync(
-    VM &vm, FunctionMeta *fast_func, void (*fast_compiled)(VM *), const Value *args, size_t argc, const Value *receiver, CallFrame *saved_frame_end,
-    Value *saved_stack_end, size_t saved_frame_depth, size_t saved_stack_size
+    VM &vm,
+    FunctionMeta *fast_func,
+    void (*fast_compiled)(VM *),
+    const Value *args,
+    size_t argc,
+    const Value *receiver,
+    CallFrame *saved_frame_end,
+    Value *saved_stack_end,
+    size_t saved_frame_depth,
+    size_t saved_stack_size
 ) {
-    const size_t locals_needed = fast_func->var_names.size();
+    const size_t locals_needed = fast_func->num_locals();
     Value *dst = saved_stack_end;
     const size_t arg_fill = argc < locals_needed ? argc : locals_needed;
     for (size_t i = 0; i < arg_fill; i++) {
@@ -74,7 +98,17 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     const auto &fn = func_val.get_function();
 
     if (fn.variant_id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (aot_make_variant) {
+            return Value::from_raw(aot_make_variant(this, fn.variant_id, args, argc));
+        }
+        return Value::none();
+#else
         return runtime->make_variant_value(fn.variant_id, args, argc);
+#endif
+    }
+    if (fn.variant_method_fn) {
+        return fn.variant_method_fn(this, fn.variant_method_id, receiver ? *receiver : Value::none(), args, argc);
     }
 
     // Resolve the bytecode function index
@@ -83,12 +117,10 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     if (fn.jit_func_idx >= 0) {
         func_idx = static_cast<uint32_t>(fn.jit_func_idx);
     } else {
-        auto it = func_indices.find(fn.name);
-        if (it == func_indices.end()) {
+        if (!lookup_function_index(fn.name, func_idx)) {
             return Value::none();
         }
-        fn.jit_func_idx = static_cast<int32_t>(it->second);
-        func_idx = it->second;
+        fn.jit_func_idx = static_cast<int32_t>(func_idx);
     }
 
     CallFrame *saved_frame_end = frames.storage_end;
@@ -99,20 +131,30 @@ Value VM::call_function_value_span(const Value &func_val, const Value *args, siz
     // skips TempRootScope, std::vector arg staging, frames.size() division, and resolve_jit_method lookup.
     FunctionMeta *fast_func = &chunk->functions[func_idx];
     auto fast_compiled = fast_func->jit_entry;
+#if !defined(NARI_AOT_NO_INTERPRETER)
     if (NARI_UNLIKELY(fast_compiled == nullptr) && jit_session) {
         fast_compiled = jit_session->method_entry(func_idx);
         if (fast_compiled != nullptr) {
             fast_func->jit_entry = fast_compiled;
         }
     }
+#endif
     if (NARI_LIKELY(
             fast_compiled != nullptr && (!fn.captures || fn.captures->empty()) && fast_func->rest_param_index < 0 && !receiver && !gdb_nari_active &&
             ::ffi_reentry_depth() == 0 && saved_frame_end < frames.storage_begin + MAX_CALL_DEPTH &&
-            saved_stack_end + fast_func->var_names.size() <= stack.storage_capacity
+            saved_stack_end + fast_func->num_locals() <= stack.storage_capacity
         )) {
         return run_jit_fast_sync(
-            *this, fast_func, fast_compiled, args, argc, nullptr, saved_frame_end, saved_stack_end,
-            static_cast<size_t>(saved_frame_end - frames.storage_begin), static_cast<size_t>(saved_stack_end - stack.storage_begin)
+            *this,
+            fast_func,
+            fast_compiled,
+            args,
+            argc,
+            nullptr,
+            saved_frame_end,
+            saved_stack_end,
+            static_cast<size_t>(saved_frame_end - frames.storage_begin),
+            static_cast<size_t>(saved_stack_end - stack.storage_begin)
         );
     }
 #endif
@@ -150,11 +192,9 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
     auto fast_compiled = fast_func->jit_entry;
     if (NARI_LIKELY(
             fast_compiled != nullptr && fast_func->rest_param_index < 0 && !gdb_nari_active && ::ffi_reentry_depth() == 0 &&
-            saved_frame_depth < MAX_CALL_DEPTH && saved_stack_size + fast_func->var_names.size() <= stack.capacity()
+            saved_frame_depth < MAX_CALL_DEPTH && saved_stack_size + fast_func->num_locals() <= stack.capacity()
         )) {
-        return run_jit_fast_sync(
-            *this, fast_func, fast_compiled, args, argc, receiver, saved_frame_end, saved_stack_end, saved_frame_depth, saved_stack_size
-        );
+        return run_jit_fast_sync(*this, fast_func, fast_compiled, args, argc, receiver, saved_frame_end, saved_stack_end, saved_frame_depth, saved_stack_size);
     }
 #endif
 
@@ -175,7 +215,7 @@ Value VM::call_class_function_sync(uint32_t func_idx, const Value *args, size_t 
 bool VM::dispatch_throw(Value error) {
     // capture the call stack now, before any frame unwinding, so it can be printed if the exception turns out to be
     // uncaught.
-    std::vector<std::string> trace;
+    NariVec<std::string> trace;
     trace.reserve(frames.size());
     for (int fi = static_cast<int>(frames.size()) - 1; fi >= 0; fi--) {
         const CallFrame &frame = frames[fi];
@@ -184,11 +224,16 @@ bool VM::dispatch_throw(Value error) {
         }
         const std::string displayed_name = frame.function->display_name();
         const std::string &fn_name = (displayed_name.empty() || displayed_name == "<main>") ? "<top level>" : displayed_name;
-        size_t pc_offset = static_cast<size_t>((frame.ip - frame.function->code.data()));
-        // if ip points one byte past the last consumed byte, back off by 1.
-        if (pc_offset > 0) {
-            pc_offset--;
+        size_t pc_offset = 0;
+#ifndef NARI_AOT_NO_INTERPRETER
+        if (!frame.function->code.empty() && frame.ip) {
+            pc_offset = static_cast<size_t>(frame.ip - frame.function->code.data());
+            // if ip points one byte past the last consumed byte, back off by 1.
+            if (pc_offset > 0) {
+                pc_offset--;
+            }
         }
+#endif
         int src_line = frame.function->resolve_line(pc_offset);
         const std::string src_file = frame.function->source_file_for_pc(chunk->strings, pc_offset);
         std::string entry = "  at " + fn_name;
@@ -201,6 +246,7 @@ bool VM::dispatch_throw(Value error) {
         }
         trace.push_back(std::move(entry));
     }
+#ifndef NARI_AOT_NO_INTERPRETER
     while (!try_stack.empty()) {
         TryHandler handler = try_stack.back();
         try_stack.pop_back();
@@ -235,7 +281,7 @@ bool VM::dispatch_throw(Value error) {
 
         // catch_ip must be a valid offset inside the current function
         FunctionMeta *fn = current_function();
-        if (!fn || handler.catch_ip >= fn->code.size()) {
+        if (!fn || fn->code.empty() || handler.catch_ip >= fn->code.size()) {
             fprintf(stderr, "warning: try handler catch_ip=%zu out of range (code.size()=%zu)\n", handler.catch_ip, fn ? fn->code.size() : 0);
             break;
         }
@@ -248,9 +294,15 @@ bool VM::dispatch_throw(Value error) {
 
     // flush any remaining stale handlers so they cannot cause issues for a top level panic
     try_stack.clear();
+#endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    std::string panic_text = error.to_string();
+    fprintf(stderr, "panic: %s\n", panic_text.c_str());
+#else
     last_runtime_error = error.to_string();
     fprintf(stderr, "panic: %s\n", last_runtime_error.c_str());
+#endif
     for (const auto &entry : trace) {
         fprintf(stderr, "%s\n", entry.c_str());
     }
@@ -260,21 +312,62 @@ bool VM::dispatch_throw(Value error) {
 
 void VM::runtime_panic(Value error) {
     // Runtime panics are fatal even inside script try/catch blocks.
+#ifndef NARI_AOT_NO_INTERPRETER
     try_stack.clear();
+#endif
     dispatch_throw(std::move(error));
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+void VM::register_aot_enum_constructors() {
+    runtime->build_variant_descriptors();
+    for (const auto &[enum_name, decl] : Parser::get_all_registered_enums()) {
+        if (!decl) {
+            continue;
+        }
+        for (const auto &variant : decl->variants) {
+            uint8_t kind = 0;
+            NariVec<std::string> fields;
+            if (variant.is_struct()) {
+                kind = 3;
+                for (const auto &tf : variant.named_fields) {
+                    fields.push_back(tf.name);
+                }
+            } else if (variant.is_tuple()) {
+                kind = variant.tuple_fields.size() == 1 ? 1 : 2;
+            }
+            uint16_t desc_id = runtime->find_or_create_variant_descriptor(enum_name, variant.name, kind, fields);
+            Value ctor = Value::make_function(variant.name);
+            ctor.get_function().variant_id = desc_id;
+            globals[enum_name + "::" + variant.name] = ctor;
+            globals[variant.name] = ctor;
+        }
+    }
+}
+#endif
+
 void VM::register_chunk_functions(size_t from) {
     if (from == 0) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (aot_register_enums) {
+            aot_register_enums(this);
+        }
+#else
         runtime->build_variant_descriptors();
+#endif
     }
     for (size_t i = from; i < chunk->functions.size(); i++) {
         FunctionMeta &fmeta = chunk->functions[i];
         fmeta.self_idx = static_cast<uint32_t>(i);
-        auto cls = jit_classify_inline(fmeta);
-        fmeta.jit_inline_kind = cls.kind;
-        fmeta.jit_inline_imm = cls.imm;
+#ifndef NARI_AOT_NO_INTERPRETER
+        if (!fmeta.code.empty()) {
+            auto cls = jit_classify_inline(fmeta);
+            fmeta.jit_inline_kind = cls.kind;
+            fmeta.jit_inline_imm = cls.imm;
+        }
+#endif
         const std::string &name = fmeta.name;
+#ifndef NARI_AOT_NO_INTERPRETER
         if (name != "<main>" && !name.empty() && !fmeta.variant_name.empty()) {
             // Enum ctor: register a native variant constructor instead of
             // the generated AST function (which stays in the chunk, unused).
@@ -288,19 +381,23 @@ void VM::register_chunk_functions(size_t from) {
             // If two enums share a variant name the unscoped alias is
             // inherently ambiguous; scoped references remain distinct.
             globals[fmeta.variant_name] = ctor;
-            if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
-                globals[alias] = ctor;
+            if (std::string_view alias = strip_module_export_prefix(name); !alias.empty()) {
+                globals[std::string(alias)] = ctor;
             }
             continue;
         }
+#endif
         if (name != "<main>" && !name.empty()) {
+#ifndef NARI_AOT_NO_INTERPRETER
             func_indices[name] = i;
+#endif
             // also register as global so OP_LOAD_GLOBAL can find them
-            globals[name] = Value::make_function(name);
+            Value &slot = globals[name];
+            slot = Value::make_function(name);
             // Populate JIT metadata now so the trace JIT can inline calls to these functions without aborting the trace
-            FunctionData &fd = globals[name].get_function();
+            FunctionData &fd = slot.get_function();
             fd.jit_func_idx = i;
-            fd.jit_locals_count = fmeta.var_names.size();
+            fd.jit_locals_count = fmeta.num_locals();
             fd.jit_meta = &fmeta;
             fd.jit_param_count = static_cast<uint8_t>(fmeta.param_count);
             fd.jit_rest_param_index = static_cast<int8_t>(fmeta.rest_param_index);
@@ -308,8 +405,9 @@ void VM::register_chunk_functions(size_t from) {
             fd.jit_inline_kind = fmeta.jit_inline_kind;
             fd.jit_inline_imm = fmeta.jit_inline_imm;
 
-            if (std::string alias = strip_module_export_prefix(name); !alias.empty()) {
-                globals[alias] = globals[name]; // copy with all metadata intact
+            if (std::string_view alias = strip_module_export_prefix(name); !alias.empty()) {
+                const Value alias_value = slot;
+                globals[std::string(alias)] = alias_value; // copy with all metadata intact
             }
         }
     }
@@ -317,7 +415,8 @@ void VM::register_chunk_functions(size_t from) {
 
 // Backs the eval() builtin: compile into the live chunk, register the new names so
 // calls (and later evals) resolve them, run any eval'd module top-levels, then the entry.
-#ifdef NARI_BYTECODE_ONLY
+#ifndef NARI_AOT_NO_INTERPRETER
+#if defined(NARI_BYTECODE_ONLY)
 Value VM::eval_compile_run(const FuncList &, const std::string &) {
     return Value::none();
 }
@@ -385,6 +484,7 @@ bool VM::run_repl_line(const FuncList &funcs) {
     }
     return ok;
 }
+#endif
 
 } // namespace bytecode
 } // namespace nari

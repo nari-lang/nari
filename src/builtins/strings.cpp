@@ -607,9 +607,7 @@ static Value pad_string_impl(ScriptRuntime *rt, Value *argvals, size_t argc, con
     }
     const size_t target_sz = static_cast<size_t>(target_len);
     if (target_sz > (1ULL << 26)) {
-        return runtime_fatal(
-            std::string("RangeError: ") + (pad_start ? "pad_start" : "pad_end") + " target length exceeds maximum allowed string size", call
-        );
+        return runtime_fatal(std::string("RangeError: ") + (pad_start ? "pad_start" : "pad_end") + " target length exceeds maximum allowed string size", call);
     }
     const size_t needed = target_sz - str.size();
     if (pad_start) {

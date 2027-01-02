@@ -1,0 +1,7 @@
+{
+  global:
+    nari_aot_run;
+    jit_*;
+  local:
+    *;
+};

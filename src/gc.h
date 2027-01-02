@@ -1,10 +1,13 @@
 #pragma once
 
+#include "aot_vector.h"
 #include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "compiler_support.h"
 struct Value;
 struct HandleData;
 struct HeapHeader;
@@ -41,7 +44,7 @@ class GarbageCollector {
     // Inline fast-path tracking when the caller already knows the object's byte estimate.
     // Defined in core_types_inline.h once HeapHeader is complete.
     inline void track_sized(HeapHeader *p, uint32_t est) noexcept;
-    inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
+    NARI_ATTR_ALWAYS_INLINE inline void track_new_fast(HeapHeader *p, uint32_t est) noexcept;
     inline void clear_fast_obj_flag(HeapHeader *p) noexcept;
 
     // mark phase
@@ -49,8 +52,11 @@ class GarbageCollector {
 
     // collection
     size_t sweep();
-    size_t collect(const std::vector<const Value *> &roots);
-    size_t force_collect(const std::vector<const Value *> &roots);
+    size_t collect(const NariVec<const Value *> &roots);
+    size_t force_collect(const NariVec<const Value *> &roots);
+    void grow_tracked_for_aot() {
+        grow_tracked();
+    }
 
     // statistics
     size_t get_tracked_count() const {
@@ -101,13 +107,19 @@ class GarbageCollector {
     Stats get_stats() const;
 
     StringObj *pop_recycled_string() noexcept {
-        if (recycled_strings.empty()) {
-            return nullptr;
+        if (!recycled_strings.empty()) {
+            StringObj *s = recycled_strings.back();
+            recycled_strings.pop_back();
+            return s;
         }
-        StringObj *s = recycled_strings.back();
-        recycled_strings.pop_back();
-        return s;
+        if (!recycled_strings_heap.empty()) {
+            StringObj *s = recycled_strings_heap.back();
+            recycled_strings_heap.pop_back();
+            return s;
+        }
+        return nullptr;
     }
+    inline StringObj *pop_recycled_string_for(size_t len) noexcept;
     ArrayObj *pop_recycled_array() noexcept {
         if (recycled_arrays.empty()) {
             return nullptr;
@@ -120,24 +132,27 @@ class GarbageCollector {
   private:
     static GarbageCollector singleton;
     GarbageCollector() = default;
-    ~GarbageCollector() = default;
+    ~GarbageCollector() {
+        std::free(tracked_objs);
+        std::free(tracked_fls);
+    }
     GarbageCollector(const GarbageCollector &) = delete;
     GarbageCollector &operator=(const GarbageCollector &) = delete;
 
-    // Compact registry of all tracked heap objects. Sequential full-heap scans
-    // are substantially cheaper than chasing intrusive-list pointers.
-    // `tracked_flags` mirrors `tracked_objects` (bit 0 = marked, bit 1 = fast_obj,
-    // bits 2..4 = inline field count) so sweep() reclaims dead inline ObjectObjs
-    // without touching their 128-byte heap cache lines.
-    std::vector<HeapHeader *> tracked_objects;
-    std::vector<StringObj *> recycled_strings;
-    std::vector<ArrayObj *> recycled_arrays;
-    std::vector<uint8_t> tracked_flags;
+    // compact registry of tracked heap objects
+    // tracked_fls mirrors tracked_objs with mark, fast_obj and inline field flags
+    NARI_ATTR_NOINLINE NARI_ATTR_COLD void grow_tracked();
+    HeapHeader **tracked_objs = nullptr;
+    uint8_t *tracked_fls = nullptr;
     size_t tracked_count = 0;
+    size_t tracked_cap = 0;
+    NariVec<StringObj *> recycled_strings;
+    NariVec<StringObj *> recycled_strings_heap;
+    NariVec<ArrayObj *> recycled_arrays;
 
     size_t allocation_count = 0;
-    size_t collection_threshold = 131072;
-    size_t collection_target = 131072;
+    size_t collection_threshold = 32768;
+    size_t collection_target = 32768;
     bool trigger_collection = false;
     bool enabled = true;
 
@@ -152,5 +167,5 @@ class GarbageCollector {
     size_t estimated_memory_usage = 0;
 
     // mark-phase worklist
-    std::vector<uint64_t> mark_stack;
+    NariVec<uint64_t> mark_stack;
 };

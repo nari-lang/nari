@@ -495,7 +495,8 @@ class Compiler {
         }
         emit_runtime_check_str(runtime_type_string(type), ctx_byte, skip_never);
     }
-    void finish_loop(size_t loop_start, uint16_t loop_slot_watermark, bool has_cond, size_t exit_jump, const Stmt *post_stmt = nullptr, bool pop_iterator = false) {
+    void
+    finish_loop(size_t loop_start, uint16_t loop_slot_watermark, bool has_cond, size_t exit_jump, const Stmt *post_stmt = nullptr, bool pop_iterator = false) {
         for (size_t cp : loop_stack.back().continue_patches) {
             ctx->patch_jump(cp);
         }
@@ -518,8 +519,15 @@ class Compiler {
         loop_stack.pop_back();
     }
     void compile_closure(
-        const char *base_name, const char *name_prefix, const std::string &trace_name, ModuleOrigin origin_module, const std::string &source_file,
-        const std::vector<Param> *params, const Stmt *body, const std::string &return_type, const char *too_many_caps_msg
+        const char *base_name,
+        const char *name_prefix,
+        const std::string &trace_name,
+        ModuleOrigin origin_module,
+        const std::string &source_file,
+        const std::vector<Param> *params,
+        const Stmt *body,
+        const std::string &return_type,
+        const char *too_many_caps_msg
     );
     // Ends a loop iteration by dropping the upvalue cells for locals the loop declared
     void emit_close_upvalues_for_loop(uint16_t first_slot) {
@@ -1016,11 +1024,10 @@ void Compiler::compile_expr(const Expr *expr) {
             compile_expr(bin->left.get());
             compile_expr(bin->right.get());
             static constexpr std::pair<const char *, OpCode> kBinOps[] = {
-                {"+", OpCode::OP_ADD},          {"-", OpCode::OP_SUB},       {"*", OpCode::OP_MUL},         {"/", OpCode::OP_DIV},
-                {"%", OpCode::OP_MOD},          {"**", OpCode::OP_POW},      {"&", OpCode::OP_BIT_AND},     {"|", OpCode::OP_BIT_OR},
-                {"^", OpCode::OP_BIT_XOR},      {"<<", OpCode::OP_LSHIFT},   {">>", OpCode::OP_RSHIFT},     {"==", OpCode::OP_EQ},
-                {"!=", OpCode::OP_NE},          {"===", OpCode::OP_STRICT_EQ}, {"!==", OpCode::OP_STRICT_NE}, {"<", OpCode::OP_LT},
-                {"<=", OpCode::OP_LE},          {">", OpCode::OP_GT},        {">=", OpCode::OP_GE},
+                {"+", OpCode::OP_ADD},     {"-", OpCode::OP_SUB},     {"*", OpCode::OP_MUL},    {"/", OpCode::OP_DIV},         {"%", OpCode::OP_MOD},
+                {"**", OpCode::OP_POW},    {"&", OpCode::OP_BIT_AND}, {"|", OpCode::OP_BIT_OR}, {"^", OpCode::OP_BIT_XOR},     {"<<", OpCode::OP_LSHIFT},
+                {">>", OpCode::OP_RSHIFT}, {"==", OpCode::OP_EQ},     {"!=", OpCode::OP_NE},    {"===", OpCode::OP_STRICT_EQ}, {"!==", OpCode::OP_STRICT_NE},
+                {"<", OpCode::OP_LT},      {"<=", OpCode::OP_LE},     {">", OpCode::OP_GT},     {">=", OpCode::OP_GE},
             };
             for (const auto &[sym, op] : kBinOps) {
                 if (bin->op == sym) {
@@ -1213,7 +1220,14 @@ void Compiler::compile_expr(const Expr *expr) {
             lambda_name_hint.clear();
             std::string ret_type = func_expr->return_type ? runtime_type_string(func_expr->return_type.get()) : "";
             compile_closure(
-                "<lambda>", "<lambda_", name_hint, func_expr->origin_module, func_expr->filename, &func_expr->params, func_expr->body.get(), ret_type,
+                "<lambda>",
+                "<lambda_",
+                name_hint,
+                func_expr->origin_module,
+                func_expr->filename,
+                &func_expr->params,
+                func_expr->body.get(),
+                ret_type,
                 "Error: closure captures too many variables (max 65535)\n"
             );
             return;
@@ -1256,7 +1270,8 @@ void Compiler::compile_expr(const Expr *expr) {
                     }
                     if (frag_expr) {
                         compile_expr(frag_expr);
-                        uint32_t spec_idx = (i < interp->format_specs.size() && !interp->format_specs[i].empty()) ? chunk->add_string(interp->format_specs[i]) : 0xFFFF;
+                        uint32_t spec_idx =
+                            (i < interp->format_specs.size() && !interp->format_specs[i].empty()) ? chunk->add_string(interp->format_specs[i]) : 0xFFFF;
                         ctx->emit_op_short(OpCode::OP_FORMAT_VALUE, static_cast<uint16_t>(spec_idx));
                         if (has_value) {
                             ctx->emit_op(OpCode::OP_STR_CONCAT);
@@ -1317,8 +1332,7 @@ void Compiler::compile_expr(const Expr *expr) {
             }
             ModuleOrigin origin = ctx ? ctx->origin_module : ModuleOrigin::None;
             compile_closure(
-                "<spawn>", "<spawn_", "", origin, spawn_expr->filename, nullptr, spawn_expr->body.get(), "",
-                "spawn captures too many variables! (max 65535)\n"
+                "<spawn>", "<spawn_", "", origin, spawn_expr->filename, nullptr, spawn_expr->body.get(), "", "spawn captures too many variables! (max 65535)\n"
             );
             ctx->emit_op(OpCode::OP_SPAWN);
             return;
@@ -1330,8 +1344,15 @@ void Compiler::compile_expr(const Expr *expr) {
 }
 
 void Compiler::compile_closure(
-    const char *base_name, const char *name_prefix, const std::string &trace_name, ModuleOrigin origin_module, const std::string &source_file,
-    const std::vector<Param> *params, const Stmt *body, const std::string &return_type, const char *too_many_caps_msg
+    const char *base_name,
+    const char *name_prefix,
+    const std::string &trace_name,
+    ModuleOrigin origin_module,
+    const std::string &source_file,
+    const std::vector<Param> *params,
+    const Stmt *body,
+    const std::string &return_type,
+    const char *too_many_caps_msg
 ) {
     FunctionMeta meta;
     meta.name = base_name;
@@ -2020,9 +2041,8 @@ bool Compiler::compile_classes() {
         });
 
         // <Class>.__static_init__: `<Class>.field = <default>` per static field with a default.
-        bool any_static_default = std::any_of(cd->fields.begin(), cd->fields.end(), [](const nari::ClassField &f) {
-            return f.is_static && f.default_value != nullptr;
-        });
+        bool any_static_default =
+            std::any_of(cd->fields.begin(), cd->fields.end(), [](const nari::ClassField &f) { return f.is_static && f.default_value != nullptr; });
         if (any_static_default) {
             chunk->class_static_init_idx[cd] = emit_synthetic_fn(".__static_init__", 0, [&]() {
                 for (const auto &field : cd->fields) {

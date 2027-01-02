@@ -12,6 +12,10 @@ namespace chrono = std::chrono;
 Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
     return runtime_fatal("eval is unavailable in bytecode-only builds", call);
 }
+#elif defined(NARI_AOT_NO_INTERPRETER)
+Value ScriptRuntime::builtin_eval(Value *, size_t, const nari::CallExpr *call) {
+    return runtime_fatal("eval is unavailable in interpreter-free AOT builds", call);
+}
 #else
 Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallExpr *call) {
     if (argc != 1 || !argvals[0].is_string()) {
@@ -87,26 +91,134 @@ Value ScriptRuntime::builtin_eval(Value *argvals, size_t argc, const nari::CallE
 }
 #endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+extern "C" NARI_ATTR_NOINLINE void nari_aot_print_value_impl(const Value *v) {
+    std::string text = v->to_string();
+    if (!text.empty()) {
+        fwrite(text.data(), 1, text.size(), stdout);
+    }
+}
+
+extern "C" NARI_ATTR_NOINLINE void nari_aot_print_format_impl(Value *argvals, size_t argc) {
+    NariStringBuilder line;
+    size_t next_arg = 1;
+    const std::string &format = argvals[0].get_string();
+    for (size_t i = 0; i < format.size(); ++i) {
+        if (format[i] != '%' || i + 1 >= format.size()) {
+            line.push(format[i]);
+            continue;
+        }
+
+        const char token = format[i + 1];
+        if (token == '%') {
+            line.push('%');
+            ++i;
+            continue;
+        }
+        if (next_arg >= argc || std::string_view("sdifjoOc").find(token) == std::string_view::npos) {
+            line.push(format[i]);
+            continue;
+        }
+
+        const Value &value = argvals[next_arg++];
+        if (token == 'c') {
+            ++i;
+            continue;
+        }
+        if (token == 'd' || token == 'f') {
+            line.append(Value::make_float(value.as_number()).to_string());
+        } else if (token == 'i') {
+            const double number = value.as_number();
+            if (std::isfinite(number) && number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
+                number < -static_cast<double>(std::numeric_limits<int64_t>::min())) {
+                line.append(std::to_string(static_cast<int64_t>(std::trunc(number))));
+            } else {
+                line.append(Value::make_float(number).to_string());
+            }
+        } else {
+            line.append(value.to_string());
+        }
+        ++i;
+    }
+    for (size_t i = next_arg; i < argc; ++i) {
+        if (!line.empty() || i > next_arg) {
+            line.push(' ');
+        }
+        line.append(argvals[i].to_string());
+    }
+    line.push('\n');
+    fwrite(line.data(), 1, line.size(), stdout);
+    fflush(stdout);
+}
+
 Value ScriptRuntime::builtin_print(Value *argvals, size_t argc, const nari::CallExpr *) {
+    if (argc > 1 && argvals[0].is_string() && aot_hooks && aot_hooks->print_format) {
+        aot_hooks->print_format(argvals, argc);
+        return Value::none();
+    }
+    for (size_t i = 0; i < argc; ++i) {
+        if (i) {
+            fwrite(" ", 1, 1, stdout);
+        }
+        const Value &value = argvals[i];
+        if (value.is_string()) {
+            const std::string &text = static_cast<const StringObj *>(value.heap_ptr())->s;
+            if (!text.empty()) {
+                fwrite(text.data(), 1, text.size(), stdout);
+            }
+        } else if (value.is_bool()) {
+            if (value.get_bool()) {
+                fwrite("true", 1, 4, stdout);
+            } else {
+                fwrite("false", 1, 5, stdout);
+            }
+        } else if (value.is_none()) {
+            fwrite("<null>", 1, 6, stdout);
+        } else if (aot_hooks && aot_hooks->print_value) {
+            aot_hooks->print_value(value);
+        }
+    }
+    fwrite("\n", 1, 1, stdout);
+    fflush(stdout);
+    return Value::none();
+}
+#else
+Value ScriptRuntime::builtin_print(Value *argvals, size_t argc, const nari::CallExpr *) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    NariStringBuilder line;
+#else
     std::string line;
+#endif
     size_t next_arg = 0;
     if (argc > 1 && argvals[0].is_string()) {
         const std::string &format = argvals[0].get_string();
         next_arg = 1;
         for (size_t i = 0; i < format.size(); ++i) {
             if (format[i] != '%' || i + 1 >= format.size()) {
+#ifdef NARI_AOT_NO_INTERPRETER
+                line.push(format[i]);
+#else
                 line += format[i];
+#endif
                 continue;
             }
 
             const char token = format[i + 1];
             if (token == '%') {
+#ifdef NARI_AOT_NO_INTERPRETER
+                line.push('%');
+#else
                 line += '%';
+#endif
                 ++i;
                 continue;
             }
             if (next_arg >= argc || std::string_view("sdifjoOc").find(token) == std::string_view::npos) {
+#ifdef NARI_AOT_NO_INTERPRETER
+                line.push(format[i]);
+#else
                 line += format[i];
+#endif
                 continue;
             }
 
@@ -116,37 +228,69 @@ Value ScriptRuntime::builtin_print(Value *argvals, size_t argc, const nari::Call
                 continue;
             }
             if (token == 'd' || token == 'f') {
+#ifdef NARI_AOT_NO_INTERPRETER
+                line.append(Value::make_float(value.as_number()).to_string());
+#else
                 line += Value::make_float(value.as_number()).to_string();
+#endif
             } else if (token == 'i') {
                 const double number = value.as_number();
                 if (std::isfinite(number) && number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
                     number < -static_cast<double>(std::numeric_limits<int64_t>::min())) {
+#ifdef NARI_AOT_NO_INTERPRETER
+                    line.append(std::to_string(static_cast<int64_t>(std::trunc(number))));
+#else
                     line += std::to_string(static_cast<int64_t>(std::trunc(number)));
+#endif
                 } else {
+#ifdef NARI_AOT_NO_INTERPRETER
+                    line.append(Value::make_float(number).to_string());
+#else
                     line += Value::make_float(number).to_string();
+#endif
                 }
             } else {
+#ifdef NARI_AOT_NO_INTERPRETER
+                line.append(value.to_string());
+#else
                 line += value.to_string();
+#endif
             }
             ++i;
         }
     }
     for (size_t i = next_arg; i < argc; ++i) {
         if (!line.empty() || i > next_arg) {
+#ifdef NARI_AOT_NO_INTERPRETER
+            line.push(' ');
+#else
             line += ' ';
+#endif
         }
+#ifdef NARI_AOT_NO_INTERPRETER
+        line.append(argvals[i].to_string());
+#else
         line += argvals[i].to_string();
+#endif
     }
+#ifdef NARI_AOT_NO_INTERPRETER
+    line.push('\n');
+#else
     line += '\n';
+#endif
 
+#ifndef NARI_AOT_NO_INTERPRETER
     if (stdout_writer) {
         stdout_writer(line);
-    } else {
-        fwrite(line.data(), 1, line.size(), stdout);
-        fflush(stdout);
+        return Value::none();
     }
+#endif
+    fwrite(line.data(), 1, line.size(), stdout);
+    fflush(stdout);
     return Value::none();
 }
+
+#endif
 
 Value ScriptRuntime::builtin_write_stdout(Value *argvals, size_t argc, const nari::CallExpr *) {
     if (argc == 0) {
@@ -154,12 +298,14 @@ Value ScriptRuntime::builtin_write_stdout(Value *argvals, size_t argc, const nar
     }
 
     const std::string text = argvals[0].to_string();
+#ifndef NARI_AOT_NO_INTERPRETER
     if (stdout_writer) {
         stdout_writer(text);
-    } else {
-        fwrite(text.data(), 1, text.size(), stdout);
-        fflush(stdout);
+        return Value::none();
     }
+#endif
+    fwrite(text.data(), 1, text.size(), stdout);
+    fflush(stdout);
     return Value::none();
 }
 
@@ -232,23 +378,23 @@ void ScriptRuntime::fire_due_intervals() {
         }
     }
     for (int64_t id : due) {
-        auto it = active_intervals.find(id);
-        if (it == active_intervals.end()) {
+        IntervalData *interval = find_interval(id);
+        if (!interval) {
             continue; // cleared by an earlier callback in this same batch
         }
-        Value callback = it->second.callback;
-        int64_t period = it->second.interval_ms;
+        Value callback = interval->callback;
+        int64_t period = interval->interval_ms;
         if (callback.is_function()) {
             call_function_value(callback, {});
         }
         if (pending_throw_flag || Runtime::g_shutdown_requested.load() || Runtime::g_runtime_error_occurred.load()) {
             return;
         }
-        it = active_intervals.find(id);
-        if (it != active_intervals.end()) {
+        interval = find_interval(id);
+        if (interval) {
             // reschedule from completion, so a callback slower than its period cannot
             // build a backlog of instantly-due firings
-            it->second.next_fire = chrono::steady_clock::now() + chrono::milliseconds(period);
+            interval->next_fire = chrono::steady_clock::now() + chrono::milliseconds(period);
         }
     }
 }
@@ -270,7 +416,7 @@ Value ScriptRuntime::builtin_setInterval(Value *argvals, size_t argc, const nari
         interval.interval_ms = delay_ms;
         interval.next_fire = chrono::steady_clock::now() + chrono::milliseconds(delay_ms);
 
-        active_intervals[interval.id] = interval;
+        set_interval(interval.id, interval);
 
         return Value::make_int(interval.id);
     }
@@ -280,7 +426,7 @@ Value ScriptRuntime::builtin_setInterval(Value *argvals, size_t argc, const nari
 Value ScriptRuntime::builtin_clearInterval(Value *argvals, size_t argc, const nari::CallExpr *) {
     if ((argc > 0) && argvals[0].is_int()) {
         int64_t id = argvals[0].get_int();
-        active_intervals.erase(id);
+        clear_interval(id);
     }
     return Value::none();
 }
@@ -396,7 +542,8 @@ Value ScriptRuntime::builtin_fs_readFileBytes(Value *argvals, size_t argc, const
     auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::FileRead);
     io_op->file_path = argvals[0].to_string();
     return submit_async_result(
-        this, io_op,
+        this,
+        io_op,
         [](NariFileOperation *op) {
             const std::string &raw = op->result_string;
             return Value::make_bytes(reinterpret_cast<const uint8_t *>(raw.data()), raw.size());
@@ -498,7 +645,8 @@ Value ScriptRuntime::builtin_fs_listDir(Value *argvals, size_t argc, const nari:
     auto io_op = std::make_shared<NariFileOperation>(IOOperation::Type::ListDir);
     io_op->file_path = argvals[0].to_string();
     return submit_async_result(
-        this, io_op,
+        this,
+        io_op,
         [](NariFileOperation *op) {
             std::vector<Value> arr;
             arr.reserve(op->result_entries.size());

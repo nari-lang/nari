@@ -199,8 +199,10 @@ struct IOEventLoop::Impl {
         const char *kind = "NetworkError";
         if (message.find("timeout") != std::string::npos || message.find("Timeout") != std::string::npos) {
             kind = "TimeoutError";
+#ifndef DISABLE_HTTP
         } else if (state.op->type == IOOperation::Type::HttpRequest && message.find("max_bytes") != std::string::npos) {
             kind = "InvalidInputError";
+#endif
         }
         state.op->error_kind = kind;
         state.op->error_msg = std::move(message);

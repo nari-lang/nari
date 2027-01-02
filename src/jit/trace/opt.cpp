@@ -2,6 +2,7 @@
 
 #ifndef DISABLE_JIT
 
+#include "asmjit_jit.h"
 #include "trace/compiler.h"
 
 using namespace asmjit;

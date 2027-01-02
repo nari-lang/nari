@@ -50,8 +50,17 @@ std::string sha256_to_hex(const unsigned char (&digest)[SHA256_DIGEST_SIZE]) {
 
 template <size_t DigestSize, typename Ctx, typename StartFn, typename UpdateFn, typename FinishFn, typename InitFn, typename FreeFn>
 Value hash_string_impl(
-    ScriptRuntime *rt, Value *argvals, size_t argc, const nari::CallExpr *call, const char *builtin_name, const char *algo_name, InitFn init_fn,
-    StartFn start_fn, UpdateFn update_fn, FinishFn finish_fn, FreeFn free_fn
+    ScriptRuntime *rt,
+    Value *argvals,
+    size_t argc,
+    const nari::CallExpr *call,
+    const char *builtin_name,
+    const char *algo_name,
+    InitFn init_fn,
+    StartFn start_fn,
+    UpdateFn update_fn,
+    FinishFn finish_fn,
+    FreeFn free_fn
 ) {
     if (argc != 1 || !argvals[0].is_string()) {
         return runtime_fatal(std::string(builtin_name) + " expects a single string argument", call);
@@ -91,9 +100,18 @@ Value ScriptRuntime::builtin_hash_sha1(Value *argvals, size_t argc, const nari::
 
 Value ScriptRuntime::builtin_hash_sha256(Value *argvals, size_t argc, const nari::CallExpr *call) {
     return hash_string_impl<SHA256_DIGEST_SIZE, mbedtls_sha256_context>(
-        this, argvals, argc, call, "Hash.sha256", "sha256", mbedtls_sha256_init,
+        this,
+        argvals,
+        argc,
+        call,
+        "Hash.sha256",
+        "sha256",
+        mbedtls_sha256_init,
         // Second arg = 0 selects SHA-256 (1 would select the legacy SHA-224).
-        [](mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); }, mbedtls_sha256_update, mbedtls_sha256_finish, mbedtls_sha256_free
+        [](mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); },
+        mbedtls_sha256_update,
+        mbedtls_sha256_finish,
+        mbedtls_sha256_free
     );
 }
 

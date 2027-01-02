@@ -60,6 +60,11 @@ static int p1_width(OpCode op) {
         case OpCode::OP_STR_CONCAT:
         case OpCode::OP_STR_APPEND_VAR:
         case OpCode::OP_ITER_ARRAY:
+        case OpCode::OP_MAKE_REGEX:
+        case OpCode::OP_SPAWN:
+        case OpCode::OP_MAKE_ITERATOR:
+        case OpCode::OP_MAKE_ITERATOR_KV:
+        case OpCode::OP_THROW:
         case OpCode::OP_LOAD_CONST:
         case OpCode::OP_LOAD_VAR:
         case OpCode::OP_STORE_VAR:
@@ -78,10 +83,20 @@ static int p1_width(OpCode op) {
         case OpCode::OP_FORMAT_VALUE:
         case OpCode::OP_MAKE_ARRAY:
         case OpCode::OP_MAKE_OBJECT:
+        case OpCode::OP_OBJECT_SPREAD:
+        case OpCode::OP_OBJECT_SET:
+        case OpCode::OP_STR_APPEND_GLOBAL:
+        case OpCode::OP_CHECK_TYPE:
         case OpCode::OP_MAKE_CLOSURE:
         case OpCode::OP_CALL_METHOD:
         case OpCode::OP_LOAD_THIS:
         case OpCode::OP_NEW_INSTANCE:
+        case OpCode::OP_MODULE_ENTRY:
+            break;
+        case OpCode::OP_LOAD_BUILTIN:
+        case OpCode::OP_VARIANT_TAG:
+        case OpCode::OP_VARIANT_ENUM:
+        case OpCode::OP_VARIANT_DATA:
             break;
         default:
             return 0; // outside the P1 subset
@@ -124,7 +139,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
             }
             leaders.insert(target);
             leaders.insert(pc + 3); // fall-through / post-jump
-        } else if (op == OpCode::OP_RETURN || op == OpCode::OP_SELF_TAIL_CALL) {
+        } else if (op == OpCode::OP_RETURN || op == OpCode::OP_THROW || op == OpCode::OP_SELF_TAIL_CALL) {
             leaders.insert(pc + w); // unreachable-but-consistent boundary
         }
         pc += w;
@@ -201,7 +216,7 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                 found_term = true;
                 break;
             }
-            if (op == OpCode::OP_RETURN) {
+            if (op == OpCode::OP_RETURN || op == OpCode::OP_THROW) {
                 found_term = true;
                 break;
             }
@@ -220,6 +235,27 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
         }
     }
 
+    // Check reachability from entry.
+    // Bytecode after an unconditional jump can contain dead instructions with a stack shape that doesn't correspond to an entry state
+    std::vector<bool> reachable(out.blocks.size(), false);
+    {
+        std::vector<BlockId> work;
+        if (out.entry >= 0 && static_cast<size_t>(out.entry) < reachable.size()) {
+            reachable[out.entry] = true;
+            work.push_back(out.entry);
+        }
+        while (!work.empty()) {
+            BlockId b = work.back();
+            work.pop_back();
+            for (BlockId s : cfg_succs[b]) {
+                if (s >= 0 && static_cast<size_t>(s) < reachable.size() && !reachable[s]) {
+                    reachable[s] = true;
+                    work.push_back(s);
+                }
+            }
+        }
+    }
+
     // per-block state for stack threading across edges.
     std::vector<std::vector<ValueId>> exit_vstk(out.blocks.size());
     std::vector<int> exit_depth(out.blocks.size(), -1);
@@ -227,9 +263,9 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
     entry_depth[out.entry] = 0;
 
     // emit each block
-    auto emit_push = [&](Block &b, std::vector<ValueId> &vstk, Inst instruction) {
+    auto emit_push = [&](Block &block, std::vector<ValueId> &vstk, Inst instruction) {
         ValueId val_id = out.add_inst(std::move(instruction));
-        b.insts.push_back(val_id);
+        block.insts.push_back(val_id);
         vstk.push_back(val_id);
     };
     for (size_t li = 0; li < leader_vec.size(); li++) {
@@ -239,6 +275,9 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
         }
         size_t end = (li + 1 < leader_vec.size()) ? leader_vec[li + 1] : code.size();
         BlockId bid = at[start];
+        if (!reachable[bid]) {
+            continue;
+        }
         Block &block = out.blocks[bid];
         std::vector<ValueId> vstk;
 
@@ -391,6 +430,18 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     emit_push(block, vstk, std::move(instruction));
                     break;
                 }
+                case OpCode::OP_MAKE_REGEX: {
+                    uint16_t pattern_idx = u16(pc);
+                    uint16_t flags_idx = u16(pc + 2);
+                    pc += 4;
+                    Inst instruction;
+                    instruction.op = Op::MakeRegex;
+                    instruction.imm_u32 = pattern_idx;
+                    instruction.imm_int = flags_idx;
+                    instruction.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
                 case OpCode::OP_LOAD_TRUE:
                 case OpCode::OP_LOAD_FALSE: {
                     Inst instruction;
@@ -399,6 +450,11 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     instruction.imm_int = (op == OpCode::OP_LOAD_TRUE) ? 1 : 0;
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_MODULE_ENTRY: {
+                    // Debugger/module-origin marker only; no runtime effect.
+                    pc += 2;
                     break;
                 }
                 case OpCode::OP_LOAD_NONE: {
@@ -467,6 +523,34 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     instruction.imm_u32 = idx;
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_LOAD_BUILTIN: {
+                    uint16_t id = u16(pc);
+                    pc += 2;
+                    Inst instruction;
+                    instruction.op = Op::LoadBuiltin;
+                    instruction.imm_u32 = id;
+                    instruction.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_VARIANT_TAG: {
+                    if (!unary_in_place(Op::VariantTag, op_pc)) {
+                        return false;
+                    }
+                    break;
+                }
+                case OpCode::OP_VARIANT_ENUM: {
+                    if (!unary_in_place(Op::VariantEnum, op_pc)) {
+                        return false;
+                    }
+                    break;
+                }
+                case OpCode::OP_VARIANT_DATA: {
+                    if (!unary_in_place(Op::VariantData, op_pc)) {
+                        return false;
+                    }
                     break;
                 }
                 case OpCode::OP_STORE_CAPTURE: {
@@ -561,6 +645,22 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     Inst instruction;
                     instruction.op = Op::StrAppendSlot;
                     instruction.imm_u32 = slot;
+                    instruction.operands = {rhs};
+                    instruction.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(instruction));
+                    break;
+                }
+                case OpCode::OP_STR_APPEND_GLOBAL: {
+                    uint16_t name = u16(pc);
+                    pc += 2;
+                    if (vstk.empty()) {
+                        return false;
+                    }
+                    ValueId rhs = vstk.back();
+                    vstk.pop_back();
+                    Inst instruction;
+                    instruction.op = Op::StrAppendGlobal;
+                    instruction.imm_u32 = name;
                     instruction.operands = {rhs};
                     instruction.bytecode_pc = op_pc;
                     emit_push(block, vstk, std::move(instruction));
@@ -859,6 +959,27 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     emit_push(block, vstk, std::move(instruction));
                     break;
                 }
+                case OpCode::OP_OBJECT_SPREAD: {
+                    if (!bin(Op::ObjectSpread, op_pc)) {
+                        return false;
+                    }
+                    break;
+                }
+                case OpCode::OP_OBJECT_SET: {
+                    uint16_t name = u16(pc);
+                    pc += 2;
+                    if (!bin(Op::ObjectSet, op_pc)) {
+                        return false;
+                    }
+                    out.inst(block.insts.back()).imm_u32 = name;
+                    break;
+                }
+                case OpCode::OP_SPAWN: {
+                    if (!unary_in_place(Op::Spawn, op_pc)) {
+                        return false;
+                    }
+                    break;
+                }
                 case OpCode::OP_MAKE_CLOSURE: {
                     uint16_t func_idx = u16(pc);
                     uint16_t capture_count = u16(pc + 2);
@@ -891,6 +1012,38 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                     if (!unary_in_place(Op::IterArray, op_pc)) {
                         return false;
                     }
+                    break;
+                }
+                case OpCode::OP_MAKE_ITERATOR:
+                case OpCode::OP_MAKE_ITERATOR_KV: {
+                    if (vstk.empty()) {
+                        return false;
+                    }
+                    ValueId iterable = vstk.back();
+                    vstk.pop_back();
+                    Inst init;
+                    init.op = (op == OpCode::OP_MAKE_ITERATOR) ? Op::IterArray : Op::MakeKvPairs;
+                    init.operands = {iterable};
+                    init.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(init));
+                    Inst index;
+                    index.op = Op::IConst;
+                    index.type = Ty::Int48;
+                    index.imm_int = 0;
+                    index.bytecode_pc = op_pc;
+                    emit_push(block, vstk, std::move(index));
+                    break;
+                }
+                case OpCode::OP_CHECK_TYPE: {
+                    uint16_t type_idx = u16(pc);
+                    uint8_t ctx_byte = code[pc + 2];
+                    pc += 3;
+                    if (!unary_in_place(Op::CheckType, op_pc)) {
+                        return false;
+                    }
+                    Inst &chk = out.inst(vstk.back());
+                    chk.imm_u32 = type_idx;
+                    chk.imm_int = ctx_byte;
                     break;
                 }
                 case OpCode::OP_CALL: {
@@ -989,6 +1142,19 @@ bool build(const Chunk &chunk, uint32_t func_idx, Func &out) {
                         instruction.target0 = jump; // truthy -> jump target
                         instruction.target1 = fall; // falsy  -> fall through
                     }
+                    block.terminator = out.add_inst(std::move(instruction));
+                    terminated = true;
+                    break;
+                }
+                case OpCode::OP_THROW: {
+                    if (vstk.empty()) {
+                        return false;
+                    }
+                    Inst instruction;
+                    instruction.op = Op::Throw;
+                    instruction.operands = {vstk.back()};
+                    vstk.pop_back();
+                    instruction.bytecode_pc = op_pc;
                     block.terminator = out.add_inst(std::move(instruction));
                     terminated = true;
                     break;

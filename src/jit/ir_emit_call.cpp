@@ -55,14 +55,16 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     arch::cmp_mem32_imm(cc, arch::ptr32(dc_fd, FDFuncIdxOff), Imm(static_cast<int>(d.fidx)));
     arch::jcc(cc, arch::CC::kNE, slow);
 
+    arch::Gp meta = cc.new_gp64("dc_meta");
+    arch::Gp callee = cc.new_gp64("dc_callee");
     // compiled entry, from a fixed slot in the stable fn table
     assert_tables_stable();
     arch::Gp cslot = cc.new_gp64("dc_cslot");
     cc.mov(cslot, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(compiled_fn_vec.get() + d.fidx))));
-    arch::Gp callee = cc.new_gp64("dc_callee");
     arch::load_acquire(cc, callee, arch::ptr(cslot));
     arch::test_zero(cc, callee);
     arch::jcc(cc, arch::CC::kEQ, slow);
+    cc.mov(meta, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(d.meta))));
 
     // frame headroom and call depth
     arch::Gp ff = cc.new_gp64("dc_ff");
@@ -118,8 +120,6 @@ void AsmJITMethodCompiler::emit_direct_call_guarded(IrEmitContext &ctx, uint32_t
     arch::lea(cc, sbi, endp, static_cast<int64_t>((-static_cast<int64_t>((argc + 1)) * ValSize)));
     arch::sub_mem(cc, sbi, arch::ptr(vm_reg, static_cast<int>(VMStackStartOff)));
     arch::shr(cc, sbi, 3);
-    arch::Gp meta = cc.new_gp64("dc_meta");
-    cc.mov(meta, Imm(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(d.meta))));
     arch::Gp ip = cc.new_gp64("dc_ip");
     arch::load(cc, ip, arch::ptr(meta, static_cast<int>(NARI_JIT_OFF(bytecode::FunctionMeta, code.storage_begin))));
     // we already verified the 7 owned-pointer words on `ff` are zero, so skip redundant zero-stores

@@ -37,15 +37,12 @@ using json = JsonValue;
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <functional>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -53,30 +50,31 @@ using json = JsonValue;
 #include <unordered_set>
 #include <vector>
 
-static std::ofstream g_log_file;
+static FILE *g_log_file = nullptr;
 
 void lsp_log(const std::string &msg) {
-    if (!g_log_file.is_open()) {
+    if (!g_log_file) {
         return;
     }
     auto now = chrono::system_clock::now();
     auto ms = chrono::duration_cast<chrono::milliseconds>(now.time_since_epoch()).count();
-    g_log_file << '[' << ms << "] " << msg << '\n';
-    g_log_file.flush();
+    std::fprintf(g_log_file, "[%lld] %s\n", static_cast<long long>(ms), msg.c_str());
+    std::fflush(g_log_file);
 }
 
 void init_logger() {
     std::error_code err;
     const auto temp_dir = std::filesystem::temp_directory_path(err);
     if (!err) {
-        g_log_file.open(temp_dir / "nari-lsp.log", std::ios::app);
+        const std::string log_path = (temp_dir / "nari-lsp.log").string();
+        g_log_file = std::fopen(log_path.c_str(), "a");
     }
-    if (!g_log_file.is_open()) {
+    if (!g_log_file) {
         err.clear();
         const auto current_dir = std::filesystem::current_path(err);
         if (!err) {
-            g_log_file.clear();
-            g_log_file.open(current_dir / "nari-lsp.log", std::ios::app);
+            const std::string log_path = (current_dir / "nari-lsp.log").string();
+            g_log_file = std::fopen(log_path.c_str(), "a");
         }
     }
     lsp_log("=== nari-lsp started ===");
@@ -119,7 +117,7 @@ void NariLspServer::run() {
     lsp_log("run: entering main loop");
     while (!this->exit) {
         std::string body;
-        if (!nari::protocol::read_message(std::cin, body)) {
+        if (!nari::protocol::read_message(stdin, body)) {
             break;
         }
         json msg = json::parse(body);
@@ -206,9 +204,6 @@ int main(int argc, char **argv) {
         }
     }
     nari::protocol::use_binary_stdio();
-    // Disable stdio sync for maximum throughput on the LSP pipe
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
     init_logger();
 
     NariLspServer server;

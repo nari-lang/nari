@@ -121,6 +121,6 @@ inline Value submit_async_result(ScriptRuntime *rt, const OpPtr &op, OnOk &&on_o
     return Value::make_handle(handle);
 }
 
-#define STDLIB_VERSION "0.4.0"
+#define STDLIB_VERSION "0.6.0"
 
 // Builtin implementations are split across src/builtins/*.cpp and share this common prelude header.

@@ -11,6 +11,12 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(NARI_AOT_NO_LIBCXX)
+#include <cerrno>
+#include <dirent.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #else
 #include <filesystem>
 #endif
@@ -563,6 +569,395 @@ std::vector<Path> list_directory(const Path &path, std::error_code &ec) {
         return entries;
     }
 
+    ec.clear();
+    return entries;
+}
+
+#elif defined(NARI_AOT_NO_LIBCXX)
+
+namespace {
+
+std::error_code posix_error(int err) {
+    if (err == 0) {
+        return {};
+    }
+    return std::error_code(err, std::generic_category());
+}
+
+bool is_missing_error(int err) {
+    return err == ENOENT || err == ENOTDIR;
+}
+
+std::string normalize_lexical(const std::string &raw) {
+    if (raw.empty()) {
+        return {};
+    }
+    bool absolute = raw[0] == '/';
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while (i < raw.size()) {
+        while (i < raw.size() && raw[i] == '/') {
+            ++i;
+        }
+        if (i >= raw.size()) {
+            break;
+        }
+        size_t begin = i;
+        while (i < raw.size() && raw[i] != '/') {
+            ++i;
+        }
+        std::string part = raw.substr(begin, i - begin);
+        if (part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            if (!parts.empty() && parts.back() != "..") {
+                parts.pop_back();
+            } else if (!absolute) {
+                parts.push_back(part);
+            }
+            continue;
+        }
+        parts.push_back(std::move(part));
+    }
+    std::string out = absolute ? "/" : "";
+    for (size_t k = 0; k < parts.size(); ++k) {
+        if (k) {
+            out += '/';
+        }
+        out += parts[k];
+    }
+    if (out.empty()) {
+        out = ".";
+    }
+    return out;
+}
+
+std::string join_paths(const std::string &base, const std::string &child) {
+    if (child.empty()) {
+        return base;
+    }
+    if (child[0] == '/') {
+        return normalize_lexical(child);
+    }
+    if (base.empty() || base == ".") {
+        return normalize_lexical(child);
+    }
+    if (base.back() == '/') {
+        return normalize_lexical(base + child);
+    }
+    return normalize_lexical(base + "/" + child);
+}
+
+std::string get_cwd_string() {
+    char buf[PATH_MAX];
+    if (!::getcwd(buf, sizeof(buf))) {
+        return {};
+    }
+    return std::string(buf);
+}
+
+} // namespace
+
+bool Path::is_absolute() const {
+    return !value_.empty() && value_[0] == '/';
+}
+
+bool Path::has_parent_path() const {
+    size_t pos = value_.find('/');
+    if (pos == std::string::npos) {
+        return false;
+    }
+    // "/" and "///" have no parent path in std::filesystem.
+    for (char c : value_) {
+        if (c != '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+Path Path::filename() const {
+    if (value_.empty()) {
+        return Path();
+    }
+    if (value_ == "/") {
+        return Path();
+    }
+    size_t end = value_.size();
+    while (end > 0 && value_[end - 1] == '/') {
+        --end;
+    }
+    if (end == 0) {
+        return Path();
+    }
+    size_t slash = value_.rfind('/', end - 1);
+    size_t begin = (slash == std::string::npos) ? 0 : slash + 1;
+    return Path(value_.substr(begin, end - begin));
+}
+
+Path Path::extension() const {
+    std::string name = filename().string();
+    size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0) {
+        return Path();
+    }
+    return Path(name.substr(dot));
+}
+
+Path Path::parent_path() const {
+    if (value_.empty()) {
+        return Path();
+    }
+    size_t end = value_.size();
+    while (end > 1 && value_[end - 1] == '/') {
+        --end;
+    }
+    size_t slash = value_.rfind('/', end - 1);
+    if (slash == std::string::npos) {
+        return Path();
+    }
+    if (slash == 0) {
+        return Path("/");
+    }
+    return Path(value_.substr(0, slash));
+}
+
+Path Path::lexically_normal() const {
+    return Path(normalize_lexical(value_));
+}
+
+Path operator/(const Path &lhs, const Path &rhs) {
+    return Path(join_paths(lhs.native(), rhs.native()));
+}
+
+bool operator==(const Path &lhs, const Path &rhs) {
+    return lhs.native() == rhs.native();
+}
+
+bool operator!=(const Path &lhs, const Path &rhs) {
+    return !(lhs == rhs);
+}
+
+Path current_path() {
+    return Path(get_cwd_string());
+}
+
+Path absolute(const Path &path) {
+    if (path.native().empty()) {
+        return {};
+    }
+    if (path.is_absolute()) {
+        return path.lexically_normal();
+    }
+    std::string cwd = get_cwd_string();
+    if (cwd.empty()) {
+        return {};
+    }
+    return Path(join_paths(cwd, path.native()));
+}
+
+Path weakly_canonical(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return {};
+    }
+    char resolved[PATH_MAX];
+    if (::realpath(path.native().c_str(), resolved)) {
+        ec.clear();
+        return Path(resolved);
+    }
+    if (int err = errno; !is_missing_error(err)) {
+        ec = posix_error(err);
+        return {};
+    }
+    ec.clear();
+    return absolute(path);
+}
+
+bool exists(const Path &path) {
+    std::error_code ec;
+    return exists(path, ec);
+}
+
+bool exists(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    struct stat st {};
+    if (::stat(path.native().c_str(), &st) == 0) {
+        ec.clear();
+        return true;
+    }
+    int err = errno;
+    if (is_missing_error(err)) {
+        ec.clear();
+        return false;
+    }
+    ec = posix_error(err);
+    return false;
+}
+
+bool is_directory(const Path &path) {
+    std::error_code ec;
+    return is_directory(path, ec);
+}
+
+bool is_directory(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    struct stat st {};
+    if (::stat(path.native().c_str(), &st) == 0) {
+        ec.clear();
+        return S_ISDIR(st.st_mode);
+    }
+    int err = errno;
+    if (is_missing_error(err)) {
+        ec.clear();
+        return false;
+    }
+    ec = posix_error(err);
+    return false;
+}
+
+bool is_regular_file(const Path &path) {
+    std::error_code ec;
+    return is_regular_file(path, ec);
+}
+
+bool is_regular_file(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    struct stat st {};
+    if (::stat(path.native().c_str(), &st) == 0) {
+        ec.clear();
+        return S_ISREG(st.st_mode);
+    }
+    int err = errno;
+    if (is_missing_error(err)) {
+        ec.clear();
+        return false;
+    }
+    ec = posix_error(err);
+    return false;
+}
+
+bool is_symlink(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(path.native().c_str(), &st) == 0) {
+        ec.clear();
+        return S_ISLNK(st.st_mode);
+    }
+    int err = errno;
+    if (is_missing_error(err)) {
+        ec.clear();
+        return false;
+    }
+    ec = posix_error(err);
+    return false;
+}
+
+bool rename(const Path &from, const Path &to, std::error_code &ec) {
+    if (!validate_path(from.native(), ec) || !validate_path(to.native(), ec)) {
+        return false;
+    }
+    if (::rename(from.native().c_str(), to.native().c_str()) == 0) {
+        ec.clear();
+        return true;
+    }
+    ec = posix_error(errno);
+    return false;
+}
+
+bool remove(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    if (::remove(path.native().c_str()) == 0) {
+        ec.clear();
+        return true;
+    }
+    int err = errno;
+    if (is_missing_error(err)) {
+        ec.clear();
+        return false;
+    }
+    ec = posix_error(err);
+    return false;
+}
+
+bool create_directories(const Path &path, std::error_code &ec) {
+    if (!validate_path(path.native(), ec)) {
+        return false;
+    }
+    if (path.native().empty()) {
+        ec = posix_error(ENOENT);
+        return false;
+    }
+    std::string normalized = normalize_lexical(path.native());
+    if (normalized.empty() || normalized == ".") {
+        ec.clear();
+        return false;
+    }
+    bool created = false;
+    size_t pos = (normalized[0] == '/') ? 1 : 0;
+    while (pos <= normalized.size()) {
+        size_t next = normalized.find('/', pos);
+        if (next == std::string::npos) {
+            next = normalized.size();
+        }
+        if (next > pos) {
+            std::string partial = normalized.substr(0, next);
+            if (::mkdir(partial.c_str(), 0777) != 0) {
+                int err = errno;
+                if (err != EEXIST || !is_directory(Path(partial))) {
+                    ec = posix_error(err);
+                    return false;
+                }
+            } else {
+                created = true;
+            }
+        }
+        if (next == normalized.size()) {
+            break;
+        }
+        pos = next + 1;
+    }
+    ec.clear();
+    return created;
+}
+
+std::vector<Path> list_directory(const Path &path, std::error_code &ec) {
+    std::vector<Path> entries;
+    if (!validate_path(path.native(), ec)) {
+        return entries;
+    }
+    DIR *dir = ::opendir(path.native().c_str());
+    if (!dir) {
+        ec = posix_error(errno);
+        return entries;
+    }
+    errno = 0;
+    while (struct dirent *ent = ::readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name == "." || name == "..") {
+            errno = 0;
+            continue;
+        }
+        entries.emplace_back(join_paths(path.native(), name));
+        errno = 0;
+    }
+    int err = errno;
+    ::closedir(dir);
+    if (err != 0) {
+        ec = posix_error(err);
+        entries.clear();
+        return entries;
+    }
     ec.clear();
     return entries;
 }

@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "ast.h"
+#include "bytecode/bytecode.h"
 #include "int_overflow.h"
 #include "nari_ffi.h"
 #include "parser_api.h"
@@ -159,7 +160,10 @@ static NARI_ALWAYS_INLINE Value delegate_trap_ptr(DelegateData *d, TrapId which)
             for (int i = 0; i < 4; i++) {
                 const uint32_t slot = h->shape->slot_of(trap_field_id(static_cast<TrapId>(i)));
                 d->trap_slots[i] = slot != ObjectShape::NoSlot ? static_cast<int32_t>(slot) : -1;
+                d->trap_fn_raw[i] = 0;
+                d->trap_fast_entry[i] = nullptr;
             }
+            d->trap_call_no_escape = false;
             d->trap_shape = h->shape;
         }
         int32_t slot = d->trap_slots[static_cast<size_t>(which)];
@@ -274,7 +278,7 @@ Value ScriptRuntime::delegate_call_method(const Value &del, const std::string &m
 }
 
 uint16_t ScriptRuntime::find_or_create_variant_descriptor(
-    const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const std::vector<std::string> &struct_fields
+    const std::string &enum_name, const std::string &variant_name, uint8_t payload_kind, const NariVec<std::string> &struct_fields
 ) {
     for (size_t i = 0; i < variant_descriptors_.size(); i++) {
         const auto &d = variant_descriptors_[i];
@@ -289,6 +293,36 @@ uint16_t ScriptRuntime::find_or_create_variant_descriptor(
     desc.struct_fields = struct_fields;
     desc.variant_value = Value::make_string(variant_name);
     desc.enum_value = Value::make_string(enum_name);
+    auto add_method = [&](const char *name, BuiltinVariantMethod code) {
+        Value fn = Value::make_function(name);
+        fn.get_function().variant_method_id = static_cast<uint16_t>(code);
+        fn.get_function().variant_method_fn = &nari::bytecode::invoke_builtin_variant_method;
+        desc.methods.emplace_back(name, std::move(fn));
+    };
+    if (enum_name == "Result") {
+        add_method("is_ok", BuiltinVariantMethod::ResultIsOk);
+        add_method("is_err", BuiltinVariantMethod::ResultIsErr);
+        add_method("expect", BuiltinVariantMethod::ResultExpect);
+        add_method("unwrap", BuiltinVariantMethod::ResultUnwrap);
+        add_method("unwrap_or", BuiltinVariantMethod::ResultUnwrapOr);
+        add_method("unwrap_err", BuiltinVariantMethod::ResultUnwrapErr);
+        add_method("map", BuiltinVariantMethod::ResultMap);
+        add_method("map_err", BuiltinVariantMethod::ResultMapErr);
+        add_method("and_then", BuiltinVariantMethod::ResultAndThen);
+        add_method("or_else", BuiltinVariantMethod::ResultOrElse);
+    } else if (enum_name == "Option") {
+        add_method("is_some", BuiltinVariantMethod::OptionIsSome);
+        add_method("is_none", BuiltinVariantMethod::OptionIsNone);
+        add_method("expect", BuiltinVariantMethod::OptionExpect);
+        add_method("unwrap", BuiltinVariantMethod::OptionUnwrap);
+        add_method("unwrap_or", BuiltinVariantMethod::OptionUnwrapOr);
+        add_method("map", BuiltinVariantMethod::OptionMap);
+        add_method("and_then", BuiltinVariantMethod::OptionAndThen);
+        add_method("or_else", BuiltinVariantMethod::OptionOrElse);
+        add_method("filter", BuiltinVariantMethod::OptionFilter);
+    } else if (enum_name == "Error") {
+        add_method("message", BuiltinVariantMethod::ErrorMessage);
+    }
     variant_descriptors_.push_back(std::move(desc));
     return static_cast<uint16_t>(variant_descriptors_.size());
 }
@@ -300,7 +334,7 @@ void ScriptRuntime::build_variant_descriptors() {
         }
         for (const auto &variant : decl->variants) {
             uint8_t kind = 0;
-            std::vector<std::string> fields;
+            NariVec<std::string> fields;
             if (variant.is_struct()) {
                 kind = 3;
                 for (const auto &tf : variant.named_fields) {
@@ -356,8 +390,33 @@ Value ScriptRuntime::make_variant_value(uint16_t desc_id, const Value *args, siz
     ex.variant_kind = desc->payload_kind;
     ex.lazy_payload = payload;
     // Tag fields stay out of the field table, access goes through the variant helpers.
-    for (const auto &[mname, mfn] : desc->methods) {
-        o->set_field(mname, mfn);
+    if (!desc->methods.empty()) {
+        if (NARI_UNLIKELY(desc->cached_shape == nullptr)) {
+            const ObjectShape *sh = object_shape_registry().empty_shape();
+            desc->cached_method_vals.clear();
+            desc->cached_method_vals.reserve(desc->methods.size());
+            for (const auto &[mname, mfn] : desc->methods) {
+                uint32_t fid = intern_field(mname);
+                uint32_t existing = sh->slot_of(fid);
+                if (existing != ObjectShape::NoSlot) {
+                    desc->cached_method_vals[existing] = mfn;
+                } else {
+                    sh = object_shape_registry().extend(sh, fid);
+                    desc->cached_method_vals.push_back(mfn);
+                }
+            }
+            desc->cached_shape = sh;
+        }
+        const size_t n = desc->cached_method_vals.size();
+        o->shape = desc->cached_shape;
+        o->shape_version++;
+        if (o->inline_fields_active && n > ObjectObj::kInlineFieldCap) {
+            o->detach_inline_fields_for_grow(n);
+        } else if (!o->inline_fields_active && o->fields.capacity() < n) {
+            o->fields.reserve(n);
+        }
+        std::memcpy(o->fields.storage_begin, desc->cached_method_vals.data(), n * sizeof(Value));
+        o->fields.storage_end = o->fields.storage_begin + n;
     }
     return obj;
 }
@@ -365,8 +424,8 @@ Value ScriptRuntime::make_variant_value(uint16_t desc_id, const Value *args, siz
 // collects from
 //  globals call stack, block scopes, module-local vars, closure scope, task queue,
 //  flags, external roots, async roots, builtin roots, and static class fields.
-std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
-    std::vector<const Value *> roots;
+NariVec<const Value *> ScriptRuntime::collect_gc_roots() const {
+    NariVec<const Value *> roots;
 
     for (const auto &desc : variant_descriptors_) {
         roots.push_back(&desc.variant_value);
@@ -385,9 +444,15 @@ std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
         roots.push_back(&pending_throw_value);
     }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_vm_ctx) {
+        nari::bytecode::aot_collect_vm_roots(aot_vm_ctx, roots);
+    }
+#else
     if (external_gc_roots_provider) {
         external_gc_roots_provider(roots);
     }
+#endif
 
     for (const Value *v : gc_extra_value_roots) {
         if (v) {
@@ -417,9 +482,18 @@ std::vector<const Value *> ScriptRuntime::collect_gc_roots() const {
 
     // static class fields persist for the program's lifetime
     // and live in a global map outside the call stack / globals.
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_static_fields) {
+        const auto *fields = static_cast<const ValuesList *>(aot_static_fields());
+        for (const auto &[key, val] : *fields) {
+            roots.push_back(&val);
+        }
+    }
+#else
     for (const auto &[key, val] : Parser::get_static_fields()) {
         roots.push_back(&val);
     }
+#endif
 
     return roots;
 }

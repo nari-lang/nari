@@ -69,7 +69,7 @@ struct NariFileOperation : IOOperation {
 // descriptor underneath an operation that was already polling it.
 struct NariSocket {
     nari_socket_t fd;
-    std::atomic<bool> closed{ false };
+    std::atomic<bool> closed{false};
 
     explicit NariSocket(nari_socket_t socket) : fd(socket) {
     }

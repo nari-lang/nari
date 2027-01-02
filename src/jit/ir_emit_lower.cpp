@@ -123,6 +123,41 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
         case ir::Op::LoadGlobal:
             emit_ir_load_global(ctx, in.imm_u32);
             break;
+        case ir::Op::LoadBuiltin:
+            call_u32(ctx, reinterpret_cast<const void *>(jit_load_builtin), in.imm_u32);
+            break;
+        case ir::Op::VariantTag:
+            call0(ctx, reinterpret_cast<const void *>(jit_variant_tag));
+            break;
+        case ir::Op::VariantEnum:
+            call0(ctx, reinterpret_cast<const void *>(jit_variant_enum));
+            break;
+        case ir::Op::VariantData:
+            call0(ctx, reinterpret_cast<const void *>(jit_variant_data));
+            break;
+        case ir::Op::MakeRegex:
+            call_u32_u32(ctx, reinterpret_cast<const void *>(jit_make_regex), in.imm_u32, static_cast<uint32_t>(in.imm_int));
+            break;
+        case ir::Op::Spawn:
+            call0(ctx, reinterpret_cast<const void *>(jit_spawn));
+            break;
+        case ir::Op::MakeKvPairs:
+            call0(ctx, reinterpret_cast<const void *>(jit_make_kv_pairs));
+            break;
+        case ir::Op::CheckType: {
+            const uint64_t ctx_pc = (static_cast<uint64_t>(static_cast<uint32_t>(in.imm_int)) << 32) | static_cast<uint32_t>(in.bytecode_pc);
+            call_u32_u64(ctx, reinterpret_cast<const void *>(jit_check_type), in.imm_u32, ctx_pc);
+            break;
+        }
+        case ir::Op::ObjectSpread:
+            call0(ctx, reinterpret_cast<const void *>(jit_object_spread));
+            break;
+        case ir::Op::ObjectSet:
+            call_u32(ctx, reinterpret_cast<const void *>(jit_object_set), in.imm_u32);
+            break;
+        case ir::Op::StrAppendGlobal:
+            call_u32(ctx, reinterpret_cast<const void *>(jit_str_append_global), in.imm_u32);
+            break;
         case ir::Op::CloseUpvalues:
             call_u32(ctx, reinterpret_cast<const void *>(jit_close_upvalues), in.imm_u32);
             break;
@@ -230,7 +265,7 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             break;
         }
         case ir::Op::INeg:
-            call0(ctx, reinterpret_cast<const void *>(jit_neg));
+            call0(ctx, reinterpret_cast<const void *>(jit_neg_op));
             break;
         case ir::Op::IAnd:
             call0(ctx, reinterpret_cast<const void *>(jit_bit_and));
@@ -403,7 +438,7 @@ void AsmJITMethodCompiler::lower_body(IrEmitContext &ctx, const ir::Inst &in) {
             if (both_float(ctx, in)) {
                 emit_float_binop(ctx, in.op);
             } else {
-                call0(ctx, reinterpret_cast<const void *>(jit_div));
+                call0(ctx, reinterpret_cast<const void *>(jit_div_op));
             }
             break;
         case ir::Op::DynCmpLt:
@@ -535,6 +570,10 @@ void AsmJITMethodCompiler::lower_term(IrEmitContext &ctx, const ir::Inst &t) {
             arch::jmp(cc, blabels[t.target0]);
             break;
         }
+        case ir::Op::Throw:
+            call0(ctx, reinterpret_cast<const void *>(jit_throw));
+            arch::jmp(cc, ctx.error_bail);
+            break;
         case ir::Op::Return:
             if (t.operands.empty()) {
                 call0(ctx, reinterpret_cast<const void *>(jit_load_none)); // implicit return none

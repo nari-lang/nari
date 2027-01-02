@@ -4,13 +4,12 @@
 */
 
 #include "common_data.h"
+#include "file_io.h"
 #include "lsp_server.h"
 #include "parser_api.h"
 #include "util.h"
 
 #include <cstdio>
-#include <fstream>
-#include <sstream>
 
 #ifdef _WIN32
 #include <combaseapi.h>
@@ -57,20 +56,17 @@ static std::filesystem::path nari_data_dir() {
 }
 
 static bool write_if_changed(const std::filesystem::path &file, const std::string &content, bool *wrote = nullptr) {
-    std::ifstream existing(file, std::ios::binary);
-    if (existing) {
-        const std::string current((std::istreambuf_iterator<char>(existing)), std::istreambuf_iterator<char>());
-        if (current == content) {
-            if (wrote) {
-                *wrote = false;
-            }
-            return true;
+    const std::string path = file.string();
+    std::error_code ec;
+    std::string current;
+    if (nari::read_file(path, current, ec) && current == content) {
+        if (wrote) {
+            *wrote = false;
         }
+        return true;
     }
-    existing.close();
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    output.write(content.data(), static_cast<std::streamsize>(content.size()));
-    const bool ok = static_cast<bool>(output);
+    ec.clear();
+    const bool ok = nari::write_file(path, content.data(), content.size(), ec);
     if (wrote) {
         *wrote = ok;
     }
@@ -148,12 +144,13 @@ void NariLspServer::init_builtins() {
     std::map<std::string, std::map<std::string, SymInfo>> new_method_type_syms;
     std::string cur_method_type; // e.g. "regex", "string", "array"
     {
-        std::istringstream ss(content);
-        std::string line;
         int lineno = 0;
         bool in_methods = false; // set true after the dot-methods section marker
         std::string pending_comment;
-        while (std::getline(ss, line)) {
+        size_t line_pos = 0;
+        std::string_view line_view;
+        while (next_line(content, line_pos, line_view)) {
+            std::string line(line_view);
             ++lineno;
             // Trim leading whitespace
             size_t p0 = line.find_first_not_of(" \t");
@@ -302,14 +299,15 @@ void NariLspServer::init_builtins() {
         auto is_ident_c = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
         auto is_ident_s = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; };
 
-        std::istringstream stdlib_ss(stdlib_text);
-        std::string stdlib_ln;
         int stdlib_no = 0;
         std::string cur_obj;
         int cur_depth = 0;
         std::string pending_doc;
+        size_t stdlib_pos = 0;
+        std::string_view stdlib_view;
 
-        while (std::getline(stdlib_ss, stdlib_ln)) {
+        while (next_line(stdlib_text, stdlib_pos, stdlib_view)) {
+            std::string stdlib_ln(stdlib_view);
             ++stdlib_no;
             // ltrim
             std::string_view sv(stdlib_ln);
@@ -636,10 +634,10 @@ void NariLspServer::parse_document(const std::string &uri, const std::string &co
     // build symbol table, then immediately free the AST, since we don't need it anymore
     std::vector<std::string> source_lines;
     {
-        std::istringstream iss(content);
-        std::string ln;
-        while (std::getline(iss, ln)) {
-            source_lines.push_back(ln);
+        size_t line_pos = 0;
+        std::string_view line_view;
+        while (next_line(content, line_pos, line_view)) {
+            source_lines.emplace_back(line_view);
         }
     }
     emit_unused_warnings(result.functions, filename, source_lines, diagnostics);

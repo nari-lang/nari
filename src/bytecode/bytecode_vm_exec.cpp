@@ -8,10 +8,13 @@
 #include "int_overflow.h"
 #include "parser_api.h"
 #include "runtime.h"
+#include "type_names.h"
 #include "util.h"
 #ifndef DISABLE_JIT
-#include "jit/runtime/session.h"
 #include "jit_helpers.h"
+#endif
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
+#include "jit/runtime/session.h"
 #endif
 #include <algorithm>
 #include <cassert>
@@ -43,8 +46,18 @@ static bool is_err_result(const ScriptRuntime &runtime, const Value &v) {
     return desc && desc->enum_name == "Result" && desc->variant_name == "Err";
 }
 
-// An Err that propagates out of the program entry point (top-level code or the auto-called start()) has no caller.
-// Report it instead of silently discarding it
+#ifdef NARI_AOT_NO_INTERPRETER
+// An Err that propagates out of the program entry point has no caller.
+// The emitter only installs the hook when enum variants can reach the entry.
+extern "C" NARI_ATTR_NOINLINE bool nari_aot_report_entry_error_impl(const ScriptRuntime *runtime, const Value *v) {
+    if (!is_err_result(*runtime, *v)) {
+        return false;
+    }
+    const Value payload = ScriptRuntime::variant_payload_of(*v);
+    std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
+    return true;
+}
+#else
 static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     if (!is_err_result(runtime, v)) {
         return false;
@@ -53,6 +66,7 @@ static bool report_entry_error(const ScriptRuntime &runtime, const Value &v) {
     std::fprintf(stderr, "Error: %s\n", payload.to_string().c_str());
     return true;
 }
+#endif
 
 // Parses the type string emitted by the compiler (aliases already resolved)
 // into a small tree and matches a runtime Value against it.
@@ -362,40 +376,40 @@ static void collect_object_values(const ObjectObj *obj, std::vector<Value> &valu
 
 static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val, const RuntimeType &t) {
     const std::string &name = t.name;
-    if (name == "any" || name == "unknown") {
+    if (type_names::is_top_type_name(name)) {
         return true;
     }
     if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') {
         return true; // erased generic type parameter
     }
-    if (name == "never") {
+    if (type_names::is_bottom_type_name(name)) {
         return false;
     }
-    if (name == "void" || name == "null") {
+    if (type_names::is_nullish_type_name(name)) {
         return val.is_none();
     }
-    if (is_one_of(name, {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "char"})) {
+    if (type_names::is_int_type_name(name)) {
         return val.is_int();
     }
-    if (is_one_of(name, {"float", "f32", "f64"})) {
+    if (type_names::is_float_type_name(name)) {
         return val.is_float() || val.is_int(); // int widens to float, as in the static checker
     }
     if (name == "number") {
         return val.is_numeric();
     }
-    if (name == "string" || name == "cstr") {
+    if (type_names::is_string_type_name(name)) {
         return val.is_string();
     }
-    if (name == "bool" || name == "boolean") {
+    if (type_names::is_bool_type_name(name)) {
         return val.is_bool();
     }
-    if (name == "array" || name == "Array") {
+    if (type_names::is_array_alias(name)) {
         if (!val.is_array()) {
             return false;
         }
         return t.args.size() != 1 || all_elements_match(runtime, val.get_array(), t.args[0]);
     }
-    if (name == "object" || name == "Object") {
+    if (type_names::is_object_alias(name)) {
         return val.is_object() || val.is_class_instance();
     }
     if (name == "Map" || name == "Record") {
@@ -432,7 +446,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
     if (name == "regex") {
         return val.is_regex();
     }
-    if (name == "handle" || name == "Handle") {
+    if (type_names::is_handle_alias(name)) {
         if (!val.is_handle()) {
             return false;
         }
@@ -449,7 +463,7 @@ static bool runtime_named_matches(const ScriptRuntime *runtime, const Value &val
     if (name == "bytes") {
         return val.is_bytes();
     }
-    if (name == "ptr" || name == "pointer") {
+    if (type_names::is_pointer_alias(name)) {
         return val.is_handle() || val.is_int() || val.is_none();
     }
     // Enum types: variant objects carry their descriptor.
@@ -685,7 +699,7 @@ static void exec_self_tail_call(VM &vm, uint8_t argc) {
     CallFrame &frame = vm.current_frame();
     FunctionMeta *func = frame.function;
     size_t slot_base = frame.slot_base;
-    size_t locals_needed = func->var_names.size();
+    size_t locals_needed = func->num_locals();
     size_t param_count = func->param_count;
 
     // Close any open upvalues for this frame before overwriting slots.
@@ -712,7 +726,11 @@ static void exec_self_tail_call(VM &vm, uint8_t argc) {
     for (size_t i = std::min(static_cast<size_t>(argc), param_count); i < locals_needed; i++) {
         vm.stack[slot_base + i] = Value::none();
     }
+#ifdef NARI_AOT_NO_INTERPRETER
+    frame.ip = nullptr;
+#else
     frame.ip = func->code.data();
+#endif
 }
 
 static void exec_array_spread(VM &vm, bool &has_error) {
@@ -897,19 +915,89 @@ static HandleMemberResult eval_handle_member(ScriptRuntime *runtime, Value &obj,
 }
 
 static const char *method_receiver_type_name(const Value &ov) {
-    if (ov.is_string()) return "string";
-    if (ov.is_bytes()) return "bytes";
-    if (ov.is_array()) return "array";
-    if (ov.is_object()) return "object";
-    if (ov.is_int() || ov.is_float()) return "number";
-    if (ov.is_bool()) return "boolean";
-    if (ov.is_none()) return "null";
-    if (ov.is_regex()) return "regex";
+    if (ov.is_string()) {
+        return "string";
+    }
+    if (ov.is_bytes()) {
+        return "bytes";
+    }
+    if (ov.is_array()) {
+        return "array";
+    }
+    if (ov.is_object()) {
+        return "object";
+    }
+    if (ov.is_int() || ov.is_float()) {
+        return "number";
+    }
+    if (ov.is_bool()) {
+        return "boolean";
+    }
+    if (ov.is_none()) {
+        return "null";
+    }
+    if (ov.is_regex()) {
+        return "regex";
+    }
     return "value";
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+struct MainEntryRunContext {
+    VM *vm;
+    FunctionMeta *main_func;
+    bool called;
+};
+
+static void run_main_entry(void *ctx_ptr) {
+    auto &ctx = *static_cast<MainEntryRunContext *>(ctx_ptr);
+    VM &vm = *ctx.vm;
+#ifndef DISABLE_JIT
+    if (ctx.main_func->jit_entry != nullptr && !ctx.called) {
+        ctx.called = true;
+        auto *prev_captures = vm.jit_captures_raw;
+        vm.set_jit_captures_raw(nullptr);
+        vm.jit_call_depth++;
+        ctx.main_func->jit_entry(&vm);
+        vm.jit_call_depth--;
+        vm.set_jit_captures_raw(prev_captures);
+        if (!vm.stack.empty()) {
+            vm.entry_result = vm.stack.back();
+            vm.entry_result_set = true;
+        }
+        return;
+    }
+#endif
+    vm.drain_frames();
+}
+
+struct StartEntryRunContext {
+    VM *vm;
+    uint64_t (*fn)(void *);
+    bool called;
+    uint64_t result;
+};
+
+static void run_start_entry(void *ctx_ptr) {
+    auto &ctx = *static_cast<StartEntryRunContext *>(ctx_ptr);
+    VM &vm = *ctx.vm;
+    vm.entry_result_set = false;
+    if (!ctx.called) {
+        ctx.called = true;
+        ctx.result = ctx.fn(ctx.vm);
+    }
+    vm.drain_frames();
+}
+#endif
+
 } // namespace
 
+bool value_matches_runtime_type(const ScriptRuntime *runtime, const Value &val, const std::string &expected) {
+    RuntimeType t = RuntimeTypeParser(expected).parse();
+    return runtime_type_matches(runtime, val, t);
+}
+
+#ifndef NARI_AOT_NO_INTERPRETER
 bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label_idx, bool is_spread) {
     const Value &func_ref = stack[args_base - 1];
     if (!func_ref.is_function()) {
@@ -951,10 +1039,10 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
         return true;
     }
 
-    auto fit = func_indices.find(fn.name);
-    if (fit != func_indices.end()) {
-        fn.jit_func_idx = static_cast<int32_t>(fit->second);
-        call_user_function_stack(fit->second, args_base, argc, fn.captures);
+    uint32_t fit_idx = 0;
+    if (lookup_function_index(fn.name, fit_idx)) {
+        fn.jit_func_idx = static_cast<int32_t>(fit_idx);
+        call_user_function_stack(fit_idx, args_base, argc, fn.captures);
         return true;
     }
 
@@ -977,6 +1065,10 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
         VM::push(runtime->make_variant_value(fn2.variant_id, args_ptr, argc));
         return true;
     }
+    if (fn2.variant_method_fn) {
+        Value result = fn2.variant_method_fn(this, fn2.variant_method_id, Value::none(), args_ptr, argc);
+        return push_builtin_result(std::move(result));
+    }
 
     ScriptRuntime::BuiltinFn builtin_fn = fn2.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn2.jit_builtin_id] : nullptr;
     auto bit = builtin_fn ? builtins.end() : builtins.find(fn2.name);
@@ -992,15 +1084,19 @@ bool VM::dispatch_call_slow(size_t args_base, size_t argc, uint16_t callee_label
 bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, const Value *receiver, const std::string *fatal_method_name) {
     const FunctionData &fd = func.get_function();
     const std::string &fname = fd.name;
+    if (fd.variant_method_fn) {
+        Value result = fd.variant_method_fn(this, fd.variant_method_id, receiver ? *receiver : Value::none(), args.data(), args.size());
+        return push_builtin_result(std::move(result));
+    }
     ScriptRuntime::BuiltinFn builtin_fn = fd.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fd.jit_builtin_id] : nullptr;
     auto bit = builtin_fn ? builtins.end() : builtins.find(fname);
     if (builtin_fn || bit != builtins.end()) {
         Value result = builtin_fn ? call_builtin_member(builtin_fn, args.data(), args.size()) : call_builtin(fname, args.data(), args.size());
         return push_builtin_result(std::move(result));
     }
-    auto fit = func_indices.find(fname);
-    if (fit != func_indices.end()) {
-        call_user_function(fit->second, args, nullptr, fd.captures, receiver);
+    uint32_t fit_idx = 0;
+    if (lookup_function_index(fname, fit_idx)) {
+        call_user_function(fit_idx, args, nullptr, fd.captures, receiver);
         return true;
     }
     if (fatal_method_name) {
@@ -1011,8 +1107,10 @@ bool VM::dispatch_callable_value(const Value &func, std::vector<Value> &&args, c
     VM::push(Value::none());
     return true;
 }
+#endif
 
 void VM::drain_frames() {
+#ifndef NARI_AOT_NO_INTERPRETER
     while (!frames.empty()) {
         if (!execute_instruction()) {
             break;
@@ -1022,8 +1120,15 @@ void VM::drain_frames() {
             break;
         }
     }
+#endif
 }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+bool VM::execute_instruction() {
+    // The bytecode dispatch loop is compiled out of AOT binaries without the interpreter.
+    return false;
+}
+#else
 bool VM::execute_instruction() {
     {
         if (NARI_UNLIKELY(jit_bail)) {
@@ -1335,13 +1440,13 @@ bool VM::execute_instruction() {
         a.set_int(expr);                                                                                                                                       \
         break;                                                                                                                                                 \
     }
-            NARI_BIN_BIT(OpCode::OP_BIT_AND, av & val)
-            NARI_BIN_BIT(OpCode::OP_BIT_OR, av | val)
-            NARI_BIN_BIT(OpCode::OP_BIT_XOR, av ^ val)
-            // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
-            // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
-            NARI_BIN_BIT(OpCode::OP_LSHIFT, static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)))
-            NARI_BIN_BIT(OpCode::OP_RSHIFT, av >> (val & 63))
+                NARI_BIN_BIT(OpCode::OP_BIT_AND, av & val)
+                NARI_BIN_BIT(OpCode::OP_BIT_OR, av | val)
+                NARI_BIN_BIT(OpCode::OP_BIT_XOR, av ^ val)
+                // Mask the shift count to [0, 63]; shift counts >= 64 or < 0
+                // would be UB on int64_t. Use unsigned shift to avoid signed left-shift UB.
+                NARI_BIN_BIT(OpCode::OP_LSHIFT, static_cast<int64_t>(static_cast<uint64_t>(av) << (val & 63)))
+                NARI_BIN_BIT(OpCode::OP_RSHIFT, av >> (val & 63))
 #undef NARI_BIN_BIT
 
             case OpCode::OP_BIT_NOT: {
@@ -1366,12 +1471,12 @@ bool VM::execute_instruction() {
         a.set_bool(r);                                                                                                                                         \
         break;                                                                                                                                                 \
     }
-            NARI_BIN_CMP(OpCode::OP_EQ, Value::values_equal(a, b))
-            NARI_BIN_CMP(OpCode::OP_NE, !Value::values_equal(a, b))
-            NARI_BIN_CMP(OpCode::OP_LT, Value::values_lt(a, b))
-            NARI_BIN_CMP(OpCode::OP_LE, Value::values_le(a, b))
-            NARI_BIN_CMP(OpCode::OP_GT, Value::values_gt(a, b))
-            NARI_BIN_CMP(OpCode::OP_GE, Value::values_ge(a, b))
+                NARI_BIN_CMP(OpCode::OP_EQ, Value::values_equal(a, b))
+                NARI_BIN_CMP(OpCode::OP_NE, !Value::values_equal(a, b))
+                NARI_BIN_CMP(OpCode::OP_LT, Value::values_lt(a, b))
+                NARI_BIN_CMP(OpCode::OP_LE, Value::values_le(a, b))
+                NARI_BIN_CMP(OpCode::OP_GT, Value::values_gt(a, b))
+                NARI_BIN_CMP(OpCode::OP_GE, Value::values_ge(a, b))
 #undef NARI_BIN_CMP
 
             case OpCode::OP_STRICT_EQ:
@@ -1511,7 +1616,7 @@ bool VM::execute_instruction() {
                         single_cell = std::move(cell);
                     } else {
                         if (!captures) {
-                            captures = std::make_shared<std::vector<CellRef>>(capture_count);
+                            captures = make_captures(capture_count);
                         }
                         (*captures)[i] = std::move(cell);
                     }
@@ -1519,7 +1624,7 @@ bool VM::execute_instruction() {
                 if (capture_count == 1 && single_cell) {
                     captures = current_frame().single_capture_cache;
                     if (!captures || captures->size() != 1 || (*captures)[0] != single_cell) {
-                        captures = std::make_shared<std::vector<CellRef>>();
+                        captures = make_captures();
                         captures->push_back(std::move(single_cell));
                         current_frame().single_capture_cache = captures;
                     }
@@ -1530,7 +1635,7 @@ bool VM::execute_instruction() {
                 closure.get_function().cache_jit_captures();
                 GarbageCollector::instance().track(&closure.get_function(), GarbageCollector::TrackedType::Function);
                 closure.get_function().jit_func_idx = static_cast<int32_t>(func_idx);
-                closure.get_function().jit_locals_count = static_cast<uint32_t>(chunk->functions[func_idx].var_names.size());
+                closure.get_function().jit_locals_count = chunk->functions[func_idx].num_locals();
                 closure.get_function().jit_meta = &chunk->functions[func_idx];
                 {
                     const FunctionMeta &m_ = chunk->functions[func_idx];
@@ -1873,7 +1978,7 @@ bool VM::execute_instruction() {
                         VM::push(Value::make_int(static_cast<int64_t>(obj.get_string().size())));
                     } else if (obj.is_handle()) {
                         Value out_val;
-                        switch (eval_handle_member(runtime.get(), obj, name, out_val, [&] { runtime->process_completed_io(); })) {
+                        switch (eval_handle_member(runtime_ptr(), obj, name, out_val, [&] { runtime->process_completed_io(); })) {
                             case HandleMemberResult::Ok:
                                 VM::push(std::move(out_val));
                                 break;
@@ -1885,7 +1990,9 @@ bool VM::execute_instruction() {
                                 }
                                 break;
                             case HandleMemberResult::Fatal:
-                                bytecode_runtime_fatal("Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name);
+                                bytecode_runtime_fatal(
+                                    "Unknown handle member '" + name + "' (valid: await, ready, failed, error, status_code, duration)", name
+                                );
                                 has_error = true;
                                 return false;
                         }
@@ -2090,7 +2197,7 @@ bool VM::execute_instruction() {
                 const Value &val = stack.back();
                 const std::string &expected = chunk->strings[type_str_idx];
                 RuntimeType expected_type = RuntimeTypeParser(expected).parse();
-                if (!runtime_type_matches(runtime.get(), val, expected_type)) {
+                if (!runtime_type_matches(runtime_ptr(), val, expected_type)) {
                     Value err = format_type_error(current_function(), chunk, instr_pc, ctx_byte, expected, val);
                     if (!dispatch_throw(err)) {
                         return false;
@@ -2360,9 +2467,40 @@ bool VM::execute_instruction() {
         return true;
     }
 }
+#endif // NARI_AOT_NO_INTERPRETER
 
 } // namespace bytecode
 } // namespace nari
+
+#ifdef NARI_AOT_NO_INTERPRETER
+int VM::run_minimal(void (*entry)(VM *)) {
+    alignas(CallFrame) unsigned char frame_storage[sizeof(CallFrame)];
+    CallFrame *frame = new (frame_storage) CallFrame();
+    frames.storage_begin = frame;
+    frames.storage_end = frame + 1;
+    frames.storage_capacity = frame + 1;
+    entry(this);
+    return has_error ? 1 : 0;
+}
+
+int VM::run_with_recovery(bool retry_on_caught, void (*fn)(void *), void *ctx) {
+    std::jmp_buf buf;
+    std::jmp_buf *saved_jmp = overflow_jmp;
+    overflow_jmp = &buf;
+    const GcRootSnapshot saved_gc_roots = snapshot_gc_roots();
+    const int jmp_val = setjmp(buf);
+    if (jmp_val != 0) {
+        jit_call_depth = 0;
+        set_jit_captures_raw(nullptr);
+        restore_gc_roots(saved_gc_roots);
+    }
+    if (jmp_val == 0 || (retry_on_caught && jmp_val == 2)) {
+        fn(ctx);
+    }
+    overflow_jmp = saved_jmp;
+    return jmp_val;
+}
+#endif
 
 bool VM::run(Chunk *compiled_chunk) {
     if (!compiled_chunk || compiled_chunk->functions.empty()) {
@@ -2370,7 +2508,7 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 
     chunk = compiled_chunk;
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     // The trace JIT has no chunk identity in its cache key (uses (func_idx, anchor_pc))
     // cached traces also bake absolute bytecode IPs from chunk.functions[i].code.data().
     // Invalidate cached traces before a new run because compiled exits embed bytecode addresses.
@@ -2380,6 +2518,15 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 #endif
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    stack.reserve(1024);
+    frames.reserve(128);
+    // Callbacks route directly through runtime->aot_vm_ctx.
+    const AotRuntimeHooks *aot_hooks = runtime->aot_hooks;
+    if (aot_hooks && aot_hooks->run_stdlib_init) {
+        aot_hooks->run_stdlib_init(this);
+    }
+#else
     register_chunk_functions(0);
 
     // set up FFI callback dispatch so native callbacks can re-enter the VM
@@ -2404,31 +2551,35 @@ bool VM::run(Chunk *compiled_chunk) {
     rebuild_global_cache();
 
     // call __stdlib_init__() if it exists to populate the system object
-    auto stdlib_init_it = func_indices.find("__stdlib_init__");
-    if (stdlib_init_it != func_indices.end()) {
-        std::vector<Value> empty_args;
-        call_user_function(stdlib_init_it->second, empty_args);
+    uint32_t stdlib_init_idx = 0;
+    if (lookup_function_index("__stdlib_init__", stdlib_init_idx)) {
+        call_user_function_span(stdlib_init_idx, nullptr, 0, {}, nullptr);
         drain_frames();
     }
 
     // build indexed global cache now that all globals (builtins + user funcs + __stdlib_init__) are registered
     rebuild_global_cache();
+#endif
 
     // set up main function frame
     FunctionMeta *main_func = &chunk->functions[chunk->main_func_idx];
     frames.emplace_back();
     CallFrame &frame = frames.back();
     frame.function = main_func;
+#ifdef NARI_AOT_NO_INTERPRETER
+    frame.ip = nullptr;
+#else
     frame.ip = main_func->code.data();
+#endif
     frame.slot_base = 0;
 
     // allocate space for local variables
-    size_t locals_needed = main_func->var_names.size();
+    size_t locals_needed = main_func->num_locals();
     for (size_t i = 0; i < locals_needed; i++) {
         stack.push_back(Value::none());
     }
 
-#ifndef DISABLE_JIT
+#if !defined(DISABLE_JIT) && !defined(NARI_AOT_NO_INTERPRETER)
     if (jit_session.get()) {
 #ifndef NARI_DISABLE_GDB_JIT
         nari_jit_initial_load_complete();
@@ -2436,9 +2587,34 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 #endif
 
-    // Set up longjmp recovery for fatal errors raised from JIT helpers
+    // Set up longjmp recovery for fatal errors raised from JIT helpers execute instructions until done.
+    // In AOT builds the top-level function has a native jit_entry installed by nari_aot_run(), invoke that directly.
     entry_result_set = false; // ignore __stdlib_init__'s return, captured above
-    const int jmp_val = run_with_recovery(true, [&] { drain_frames(); });
+#ifdef NARI_AOT_NO_INTERPRETER
+    MainEntryRunContext main_ctx{this, main_func, false};
+    const int jmp_val = run_with_recovery(true, &run_main_entry, &main_ctx);
+#else
+    bool aot_entry_called = false;
+    const int jmp_val = run_with_recovery(true, [&] {
+#ifndef DISABLE_JIT
+        if (main_func->jit_entry != nullptr && !aot_entry_called) {
+            aot_entry_called = true;
+            auto *prev_captures = jit_captures_raw;
+            set_jit_captures_raw(nullptr);
+            jit_call_depth++;
+            main_func->jit_entry(this);
+            jit_call_depth--;
+            set_jit_captures_raw(prev_captures);
+            if (!stack.empty()) {
+                entry_result = stack.back();
+                entry_result_set = true;
+            }
+            return;
+        }
+#endif
+        drain_frames();
+    });
+#endif
     if (jmp_val == 1) {
         return false;
     }
@@ -2447,14 +2623,37 @@ bool VM::run(Chunk *compiled_chunk) {
     }
 
     // An Err propagated out of top-level code has no caller.
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (!has_error && entry_result_set && runtime->aot_hooks && runtime->aot_hooks->report_entry_error &&
+        runtime->aot_hooks->report_entry_error(*runtime, entry_result)) {
+        return false;
+    }
+#else
     if (!has_error && entry_result_set && report_entry_error(*runtime, entry_result)) {
         return false;
     }
+#endif
 
     // auto-call start() if it exists
     if (!has_error && !Runtime::g_shutdown_requested.load()) {
-        auto start_it = func_indices.find("start");
-        if (start_it != func_indices.end()) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (aot_hooks && aot_hooks->run_start) {
+            StartEntryRunContext start_ctx{this, aot_hooks->run_start, false, 0};
+            const int start_jmp_val = run_with_recovery(true, &run_start_entry, &start_ctx);
+            if (start_jmp_val == 1) {
+                return false;
+            }
+            if (start_jmp_val == 3) {
+                return true;
+            }
+            if (!has_error && runtime->aot_hooks && runtime->aot_hooks->report_entry_error &&
+                runtime->aot_hooks->report_entry_error(*runtime, Value::from_raw(start_ctx.result))) {
+                return false;
+            }
+        }
+#else
+        uint32_t start_idx = 0;
+        if (lookup_function_index("start", start_idx)) {
             bool start_called = false;
             size_t stack_before_start = 0;
             const int start_jmp_val = run_with_recovery(true, [&] {
@@ -2462,8 +2661,7 @@ bool VM::run(Chunk *compiled_chunk) {
                 if (!start_called) {
                     stack_before_start = stack.size();
                     start_called = true;
-                    std::vector<Value> empty_args;
-                    call_user_function(start_it->second, empty_args);
+                    call_user_function_span(start_idx, nullptr, 0, {}, nullptr);
                 }
                 drain_frames();
             });
@@ -2483,9 +2681,16 @@ bool VM::run(Chunk *compiled_chunk) {
                 }
             }
         }
+#endif
     }
 
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (aot_run_event_loop) {
+        aot_run_event_loop(this);
+    }
+#else
     run_event_loop();
+#endif
 
     return !has_error;
 }

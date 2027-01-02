@@ -64,8 +64,9 @@ Ty arith_type(Op op, Ty a, Ty b) {
         case Op::DynMul:
         case Op::DynMod:
             if (is_int(a) && is_int(b)) {
-                // Add/sub/mul can promote to float. Modulo stays an Int48.
-                return op == Op::DynMod ? Ty::Int48 : Ty::Number;
+                // Add/sub/mul can promote to float; modulo also yields a float
+                // NaN when the divisor is zero, so it cannot be typed as Int48.
+                return Ty::Number;
             }
             if ((is_float(a) || is_float(b)) && numeric(a) && numeric(b)) {
                 return Ty::Float;
@@ -199,13 +200,21 @@ struct SlotWriteSummary {
     unsigned count = 0;
 };
 
+static inline bool is_self_check_store(const Func &f, const Inst &in) {
+    if (in.op != Op::StoreSlot || in.operands.size() != 1 || !valid_value(f, in.operands[0])) {
+        return false;
+    }
+    const Inst &val = f.inst(in.operands[0]);
+    return val.op == Op::CheckType && val.operands.size() == 1 && load_from_slot(f, val.operands[0], in.imm_u32);
+}
+
 static std::vector<SlotWriteSummary> collect_slot_write_summaries(const Func &f) {
     std::vector<SlotWriteSummary> writes(f.num_slots);
     for (const Block &b : f.blocks) {
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const ValueId id = b.insts[pos];
             const Inst &in = f.inst(id);
-            if (in.imm_u32 < writes.size() && is_slot_write_op(in.op)) {
+            if (in.imm_u32 < writes.size() && is_slot_write_op(in.op) && !is_self_check_store(f, in)) {
                 SlotWriteSummary &w = writes[in.imm_u32];
                 w.id = id;
                 w.block = b.id;
@@ -228,7 +237,7 @@ static std::vector<std::vector<LocatedSlotWrite>> collect_all_slot_writes(const 
     for (const Block &b : f.blocks) {
         for (size_t pos = 0; pos < b.insts.size(); ++pos) {
             const Inst &in = f.inst(b.insts[pos]);
-            if (in.imm_u32 < all_writes.size() && is_slot_write_op(in.op)) {
+            if (in.imm_u32 < all_writes.size() && is_slot_write_op(in.op) && !is_self_check_store(f, in)) {
                 all_writes[in.imm_u32].push_back({b.id, pos, b.insts[pos]});
             }
         }
@@ -358,9 +367,18 @@ static bool scan_private_array_uses(const Func &f, uint32_t slot, ValueId maker,
     return true;
 }
 
-static bool match_zero_init_stride_counter(const Func &f, uint32_t counter, const Block &body, bool allow_store_iconst_zero, bool require_unit_stride,
-                                           BlockId &init_block, size_t &increment_pos, int64_t &stride, ValueId tracked_id = InvalidValue,
-                                           size_t *tracked_pos = nullptr) {
+static bool match_zero_init_stride_counter(
+    const Func &f,
+    uint32_t counter,
+    const Block &body,
+    bool allow_store_iconst_zero,
+    bool require_unit_stride,
+    BlockId &init_block,
+    size_t &increment_pos,
+    int64_t &stride,
+    ValueId tracked_id = InvalidValue,
+    size_t *tracked_pos = nullptr
+) {
     init_block = InvalidBlock;
     increment_pos = body.insts.size();
     stride = 0;
@@ -398,7 +416,7 @@ static bool match_zero_init_stride_counter(const Func &f, uint32_t counter, cons
     return init_block != InvalidBlock && increment_pos < body.insts.size();
 }
 
-void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_t length_method_name_idx) {
+void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_t length_method_name_idx, const IntArraySlots *known_array_slots) {
     if (!within_block_analysis_limits(f)) {
         return;
     }
@@ -413,6 +431,11 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
                 }
                 ValueId array_id = call.operands[0];
                 const Inst &array = f.inst(array_id);
+                if (known_array_slots && !known_array_slots->empty() && array.op == Op::LoadSlot && known_array_slots->count(array.imm_u32)) {
+                    call.proven_int48 = true;
+                    fresh_lengths.emplace(id, int64_t{1} << 40);
+                    continue;
+                }
                 if (array.op != Op::MakeArray) {
                     continue;
                 }
@@ -452,11 +475,14 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             if (is_slot_write_op(in.op)) {
                 uint32_t slot = in.imm_u32;
                 ++length_writes[slot];
-                if (b.id != f.entry || in.op != Op::StoreSlot || in.operands.size() != 1 || !is_uncaptured_local(f, slot)) {
+                if (in.op != Op::StoreSlot || in.operands.size() != 1 || !is_uncaptured_local(f, slot)) {
                     continue;
                 }
                 auto length = fresh_lengths.find(in.operands[0]);
                 if (length == fresh_lengths.end()) {
+                    continue;
+                }
+                if (b.id != f.entry && !(known_array_slots && !known_array_slots->empty())) {
                     continue;
                 }
                 bool earlier_read = false;
@@ -1032,6 +1058,82 @@ void mark_bounded_counter_adds(Func &f, const GlobalIntMap &global_ints, uint32_
             }
         }
     }
+    // unbox for-in loop counters because array lengths fit in Int48
+    if (length_method_name_idx != UINT32_MAX) {
+        for (const Block &hdr : f.blocks) {
+            if (hdr.terminator == InvalidValue || hdr.succs.size() != 2) {
+                continue;
+            }
+            const Inst &tm = f.inst(hdr.terminator);
+            if (tm.op != Op::Branch || tm.operands.size() != 1) {
+                continue;
+            }
+            const Inst &cmp = f.inst(tm.operands[0]);
+            if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) {
+                continue;
+            }
+            const Inst &inc = f.inst(cmp.operands[0]);
+            const Inst &len_inst = f.inst(cmp.operands[1]);
+            if ((inc.op != Op::DynAdd && inc.op != Op::IAdd) || inc.operands.size() != 2) {
+                continue;
+            }
+            if (len_inst.op != Op::LoadProperty || len_inst.imm_u32 != length_method_name_idx || len_inst.operands.size() != 1) {
+                continue;
+            }
+            const Inst &arr_ld = f.inst(len_inst.operands[0]);
+            if (arr_ld.op != Op::LoadSlot) {
+                continue;
+            }
+            const uint32_t arr_s = arr_ld.imm_u32;
+            const Inst &ctr_ld = f.inst(inc.operands[0]);
+            const Inst &one_i = f.inst(inc.operands[1]);
+            if (ctr_ld.op != Op::LoadSlot || one_i.op != Op::IConst || one_i.imm_int != 1) {
+                continue;
+            }
+            const uint32_t ctr_s = ctr_ld.imm_u32;
+            if (!is_uncaptured_local(f, ctr_s) || !is_uncaptured_local(f, arr_s)) {
+                continue;
+            }
+            // require arr_s written only by IterArray and ctr_s only by init and increment
+            bool arr_ok = false, ctr_init = false, ok = true;
+            int ctr_writes = 0;
+            for (const Block &b : f.blocks) {
+                for (ValueId vid : b.insts) {
+                    const Inst &in = f.inst(vid);
+                    if (is_slot_write_op(in.op) && in.imm_u32 == arr_s) {
+                        if (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::IterArray) {
+                            arr_ok = true;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (is_slot_write_op(in.op) && in.imm_u32 == ctr_s) {
+                        ctr_writes++;
+                        if (in.op == Op::StoreImmSlot && in.imm_int == -1) {
+                            ctr_init = true;
+                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::INeg &&
+                                   f.inst(in.operands[0]).operands.size() == 1 && f.inst(f.inst(in.operands[0]).operands[0]).op == Op::IConst &&
+                                   f.inst(f.inst(in.operands[0]).operands[0]).imm_int == 1) {
+                            ctr_init = true;
+                        } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] == inc.result) {
+                            // the loop increment
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (!ok) {
+                    break;
+                }
+            }
+            if (ok && arr_ok && ctr_init && ctr_writes == 2) {
+                f.inst(inc.result).proven_int48 = true;
+                f.inst(len_inst.result).proven_int48 = true;
+            }
+        }
+    }
 }
 
 /*
@@ -1141,7 +1243,7 @@ void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slot
         }
         for (size_t pos = 0; pos < increment_pos; ++pos) {
             Inst &read = f.inst(body.insts[pos]);
-            if (read.op != Op::LoadIndex || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.operands.size() < 2) {
                 continue;
             }
             const Inst &receiver = f.inst(read.operands[0]);
@@ -1165,11 +1267,208 @@ void mark_fixed_array_bounded_reads(Func &f, const IntArraySlots &int_array_slot
     }
 }
 
+// Mark LoadIndex(arr[i]) as proven_inbounds inside loops guarded by `i < len`
+// where `len = arr.length()`, `arr` is an int-array slot not mutated inside
+// the loop, and `i` is a non-negative monotonic counter.
+void mark_length_guarded_array_reads(Func &f, const IntArraySlots &int_array_slots, uint32_t length_method_name_idx, uint32_t push_method_name_idx) {
+    if (int_array_slots.empty() || length_method_name_idx == UINT32_MAX || f.entry == InvalidBlock || f.num_slots > 256 || f.blocks.size() > 512 ||
+        f.insts.size() > 4096) {
+        return;
+    }
+    struct Write {
+        unsigned count = 0;
+        BlockId block = InvalidBlock;
+        ValueId id = InvalidValue;
+    };
+    std::vector<Write> writes(f.num_slots);
+    std::vector<uint8_t> nonneg_counter(f.num_slots, 1);
+    std::vector<uint8_t> has_init(f.num_slots, 0);
+    for (uint32_t s = 0; s < f.num_params && s < f.num_slots; ++s) {
+        nonneg_counter[s] = 0;
+    }
+    for (uint32_t s = 0; s < f.captured_local_slots.size() && s < f.num_slots; ++s) {
+        if (f.captured_local_slots[s]) {
+            nonneg_counter[s] = 0;
+        }
+    }
+
+    auto from_slot = [&](ValueId value, uint32_t slot) {
+        if (value < 0 || static_cast<size_t>(value) >= f.insts.size()) {
+            return false;
+        }
+        const Inst *source = &f.inst(value);
+        if (source->op == Op::Dup && source->operands.size() == 1) {
+            source = &f.inst(source->operands[0]);
+        }
+        return source->op == Op::LoadSlot && source->imm_u32 == slot;
+    };
+
+    for (const Block &b : f.blocks) {
+        for (ValueId id : b.insts) {
+            const Inst &in = f.inst(id);
+            if (in.imm_u32 >= f.num_slots) {
+                continue;
+            }
+            switch (in.op) {
+                case Op::StoreImmSlot:
+                    ++writes[in.imm_u32].count;
+                    writes[in.imm_u32].block = b.id;
+                    writes[in.imm_u32].id = id;
+                    has_init[in.imm_u32] = 1;
+                    if (in.imm_int < 0) {
+                        nonneg_counter[in.imm_u32] = 0;
+                    }
+                    break;
+                case Op::StoreSlot:
+                    ++writes[in.imm_u32].count;
+                    writes[in.imm_u32].block = b.id;
+                    writes[in.imm_u32].id = id;
+                    if (in.operands.size() == 1) {
+                        const Inst &rhs = f.inst(in.operands[0]);
+                        if (rhs.op == Op::IConst) {
+                            has_init[in.imm_u32] = 1;
+                            if (rhs.imm_int < 0) {
+                                nonneg_counter[in.imm_u32] = 0;
+                            }
+                        } else if ((rhs.op == Op::DynAdd || rhs.op == Op::IAdd) && rhs.operands.size() == 2 && from_slot(rhs.operands[0], in.imm_u32) &&
+                                   f.inst(rhs.operands[1]).op == Op::IConst && f.inst(rhs.operands[1]).imm_int > 0) {
+                            // positive increment keeps counter non-negative
+                        } else {
+                            nonneg_counter[in.imm_u32] = 0;
+                        }
+                    } else {
+                        nonneg_counter[in.imm_u32] = 0;
+                    }
+                    break;
+                case Op::StoreBImmSlot:
+                case Op::StoreNSlot:
+                case Op::StoreCSlot:
+                case Op::CopySlot:
+                case Op::StrAppendSlot:
+                    ++writes[in.imm_u32].count;
+                    writes[in.imm_u32].block = b.id;
+                    writes[in.imm_u32].id = id;
+                    nonneg_counter[in.imm_u32] = 0;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    // Identify single-write slots holding `arr_slot.length()` where arr_slot is in int_array_slots.
+    std::vector<uint32_t> len_of_array(f.num_slots, UINT32_MAX);
+    for (uint32_t slot = 0; slot < f.num_slots; ++slot) {
+        if (writes[slot].count != 1 || slot < f.num_params || (slot < f.captured_local_slots.size() && f.captured_local_slots[slot])) {
+            continue;
+        }
+        const Inst &st = f.inst(writes[slot].id);
+        if (st.op != Op::StoreSlot || st.operands.size() != 1) {
+            continue;
+        }
+        const Inst &call = f.inst(st.operands[0]);
+        if (call.op != Op::CallMethod || call.imm_u32 != length_method_name_idx || call.imm_int != 0 || call.operands.size() != 1) {
+            continue;
+        }
+        const Inst &recv = f.inst(call.operands[0]);
+        if (recv.op == Op::LoadSlot && int_array_slots.count(recv.imm_u32)) {
+            len_of_array[slot] = recv.imm_u32;
+        }
+    }
+
+    for (const Block &guard : f.blocks) {
+        if (guard.terminator == InvalidValue) {
+            continue;
+        }
+        const Inst &branch = f.inst(guard.terminator);
+        if (branch.op != Op::Branch || branch.operands.size() != 1 || branch.target0 == InvalidBlock || branch.target1 == InvalidBlock) {
+            continue;
+        }
+        const Inst &cmp = f.inst(branch.operands[0]);
+        if ((cmp.op != Op::DynCmpLt && cmp.op != Op::ICmpLt) || cmp.operands.size() != 2) {
+            continue;
+        }
+        const Inst &counter = f.inst(cmp.operands[0]);
+        const Inst &limit = f.inst(cmp.operands[1]);
+        if (counter.op != Op::LoadSlot || limit.op != Op::LoadSlot) {
+            continue;
+        }
+        const uint32_t i_slot = counter.imm_u32;
+        const uint32_t len_slot = limit.imm_u32;
+        if (i_slot >= f.num_slots || len_slot >= f.num_slots || !has_init[i_slot] || !nonneg_counter[i_slot]) {
+            continue;
+        }
+        const uint32_t arr_slot = len_of_array[len_slot];
+        if (arr_slot == UINT32_MAX) {
+            continue;
+        }
+
+        // Collect blocks in the loop body reachable from target0 without passing through guard or target1.
+        std::vector<uint8_t> in_loop(f.blocks.size(), 0);
+        std::vector<BlockId> q{branch.target0};
+        bool arr_mutated = false;
+        while (!q.empty() && !arr_mutated) {
+            BlockId cur = q.back();
+            q.pop_back();
+            if (cur < 0 || static_cast<size_t>(cur) >= f.blocks.size() || cur == guard.id || cur == branch.target1 || in_loop[cur]) {
+                continue;
+            }
+            in_loop[cur] = 1;
+            const Block &cb = f.blocks[cur];
+            for (ValueId vid : cb.insts) {
+                const Inst &in = f.inst(vid);
+                if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot || in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot ||
+                     in.op == Op::CopySlot) &&
+                    in.imm_u32 == arr_slot) {
+                    arr_mutated = true;
+                    break;
+                }
+                if (in.op == Op::CallMethod && !in.operands.empty() && from_slot(in.operands[0], arr_slot) && in.imm_u32 != length_method_name_idx) {
+                    arr_mutated = true;
+                    break;
+                }
+                if (in.op == Op::Call || in.op == Op::CallSpread) {
+                    // Calls could mutate the array if passed; conservatively reject if arr_slot is an arg.
+                    for (ValueId op : in.operands) {
+                        if (from_slot(op, arr_slot)) {
+                            arr_mutated = true;
+                            break;
+                        }
+                    }
+                    if (arr_mutated) {
+                        break;
+                    }
+                }
+            }
+            for (BlockId s : cb.succs) {
+                if (s != guard.id && s != branch.target1 && !in_loop[s]) {
+                    q.push_back(s);
+                }
+            }
+        }
+        if (arr_mutated) {
+            continue;
+        }
+
+        // Mark LoadIndex(arr_slot, i_slot) in target0 (guaranteed before any increment of i_slot in target0).
+        Block &body = f.blocks[branch.target0];
+        for (ValueId vid : body.insts) {
+            Inst &in = f.inst(vid);
+            if ((in.op == Op::StoreSlot || in.op == Op::StoreImmSlot) && in.imm_u32 == i_slot) {
+                break; // stop if i_slot is modified in body
+            }
+            if (in.op == Op::LoadIndex && in.operands.size() == 2 && from_slot(in.operands[0], arr_slot) && from_slot(in.operands[1], i_slot)) {
+                in.proven_inbounds = true;
+            }
+        }
+    }
+}
+
 // A loop that appends once per counter value can establish a minimum array
 // length for subsequent loops. Indexed writes may extend that array but never
 // shrink it. Reject aliases and any other method call on the array so that a
 // later read can rely on that minimum length.
-IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name_idx) {
+IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name_idx, const GlobalIntMap *global_const_ints) {
     if (push_method_name_idx == UINT32_MAX || !within_block_analysis_limits(f)) {
         return {};
     }
@@ -1194,6 +1493,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
         }
         unsigned pushes = 0;
         BlockId push_block = InvalidBlock;
+        BlockId push_block2 = InvalidBlock;
         ValueId push_id = InvalidValue;
         const bool private_array = scan_private_array_uses(f, slot, maker, writes[slot], [&](BlockId bid, ValueId id, const Inst &in, size_t arg) {
             const bool read = in.op == Op::LoadIndex && arg == 0;
@@ -1201,12 +1501,16 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
             const bool push = in.op == Op::CallMethod && in.imm_u32 == push_method_name_idx && in.imm_int == 1 && in.operands.size() == 2 && arg == 0;
             if (push) {
                 ++pushes;
-                push_block = bid;
-                push_id = id;
+                if (pushes == 1) {
+                    push_block = bid;
+                    push_id = id;
+                } else if (pushes == 2) {
+                    push_block2 = bid;
+                }
             }
             return read || write || push;
         });
-        if (!private_array || pushes != 1 || push_block == InvalidBlock) {
+        if (!private_array || (pushes != 1 && pushes != 2) || push_block == InvalidBlock) {
             continue;
         }
         for (const Block &guard : f.blocks) {
@@ -1214,8 +1518,47 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                 continue;
             }
             const Inst &branch = f.inst(guard.terminator);
-            if (branch.op != Op::Branch || branch.operands.size() != 1 || branch.target0 != push_block || !valid_block(f, branch.target1)) {
+            if (branch.op != Op::Branch || branch.operands.size() != 1 || !valid_block(f, branch.target0) || !valid_block(f, branch.target1)) {
                 continue;
+            }
+            BlockId inc_block = InvalidBlock;
+            if (pushes == 1) {
+                if (branch.target0 != push_block) {
+                    continue;
+                }
+                const Block &body = f.blocks[push_block];
+                if (body.terminator == InvalidValue || f.inst(body.terminator).op != Op::Jump || f.inst(body.terminator).target0 != guard.id) {
+                    continue;
+                }
+                inc_block = push_block;
+            } else {
+                // 2-branch diamond fill loop: guard.target0 branches to push_block & push_block2,
+                // both jump to join_block, which increments counter and jumps back to guard.
+                const Block &head_b = f.blocks[branch.target0];
+                if (head_b.terminator == InvalidValue) {
+                    continue;
+                }
+                const Inst &hbr = f.inst(head_b.terminator);
+                if (hbr.op != Op::Branch ||
+                    !((hbr.target0 == push_block && hbr.target1 == push_block2) || (hbr.target0 == push_block2 && hbr.target1 == push_block))) {
+                    continue;
+                }
+                const Block &pb1 = f.blocks[push_block];
+                const Block &pb2 = f.blocks[push_block2];
+                if (pb1.terminator == InvalidValue || pb2.terminator == InvalidValue) {
+                    continue;
+                }
+                const Inst &jt1 = f.inst(pb1.terminator);
+                const Inst &jt2 = f.inst(pb2.terminator);
+                if (jt1.op != Op::Jump || jt2.op != Op::Jump || jt1.target0 != jt2.target0 || jt1.target0 < 0 ||
+                    static_cast<size_t>(jt1.target0) >= f.blocks.size()) {
+                    continue;
+                }
+                inc_block = jt1.target0;
+                const Block &jb = f.blocks[inc_block];
+                if (jb.terminator == InvalidValue || f.inst(jb.terminator).op != Op::Jump || f.inst(jb.terminator).target0 != guard.id) {
+                    continue;
+                }
             }
             const Inst &cmp = f.inst(branch.operands[0]);
             if (cmp.op != Op::DynCmpLt || cmp.operands.size() != 2 || f.inst(cmp.operands[0]).op != Op::LoadSlot || f.inst(cmp.operands[1]).op != Op::IConst) {
@@ -1228,16 +1571,16 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                 reaches_without(f, f.entry, guard.id, writes[slot].block)) {
                 continue;
             }
-            const Block &body = f.blocks[push_block];
-            if (body.terminator == InvalidValue || f.inst(body.terminator).op != Op::Jump || f.inst(body.terminator).target0 != guard.id) {
-                continue;
-            }
+            const Block &body = f.blocks[inc_block];
             BlockId init_block = InvalidBlock;
-            size_t push_pos = body.insts.size();
+            size_t push_pos = (pushes == 1) ? body.insts.size() : 0;
             size_t increment_pos = body.insts.size();
             int64_t stride = 0;
-            if (!match_zero_init_stride_counter(f, counter, body, false, true, init_block, increment_pos, stride, push_id, &push_pos) ||
-                push_pos >= increment_pos || reaches_without(f, f.entry, guard.id, init_block) || reaches_without(f, f.entry, push_block, guard.id)) {
+            if (!match_zero_init_stride_counter(
+                    f, counter, body, false, true, init_block, increment_pos, stride, pushes == 1 ? push_id : InvalidValue, pushes == 1 ? &push_pos : nullptr
+                ) ||
+                (pushes == 1 && push_pos >= increment_pos) || reaches_without(f, f.entry, guard.id, init_block) ||
+                reaches_without(f, f.entry, branch.target0, guard.id)) {
                 continue;
             }
             filled[slot] = Filled{limit, branch.target1};
@@ -1274,7 +1617,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
         }
         for (size_t pos = 0; pos < increment_pos; ++pos) {
             Inst &read = f.inst(body.insts[pos]);
-            if (read.op != Op::LoadIndex || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.operands.size() < 2) {
                 continue;
             }
             const Inst &recv = f.inst(read.operands[0]);
@@ -1293,6 +1636,144 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
             }
             if (offset == 0 || (offset > 0 && offset < stride && limit % stride == 0)) {
                 read.proven_inbounds = true;
+            }
+        }
+    }
+    // Modulo-bounded reads on filled arrays: if `idx = nonneg % C` with 0 < C <= filled[arr].min_length,
+    // then 0 <= idx < C <= arr.length, so `arr[idx]` is guaranteed in-bounds.
+    if (global_const_ints) {
+        auto pos_const_of = [&](ValueId v) -> int64_t {
+            if (v < 0 || static_cast<size_t>(v) >= f.insts.size()) {
+                return -1;
+            }
+            const Inst &in = f.inst(v);
+            if (in.op == Op::IConst && in.imm_int > 0) {
+                return in.imm_int;
+            }
+            if (in.op == Op::LoadGlobal) {
+                auto it = global_const_ints->find(in.imm_u32);
+                if (it != global_const_ints->end() && it->second > 0) {
+                    return it->second;
+                }
+            }
+            return -1;
+        };
+        std::vector<uint8_t> nonneg_val(f.insts.size(), 0);
+        // Optimistic init for private slots so self-cycles like `x = (x * 48271) % MOD`
+        // converge to non-negative; any non-nonneg write immediately clears the bit.
+        std::vector<uint8_t> nonneg_slot(f.num_slots, 0);
+        for (uint32_t s = 0; s < f.num_slots; ++s) {
+            if (is_uncaptured_local(f, s) && writes[s].count > 0) {
+                nonneg_slot[s] = 1;
+            }
+        }
+        std::vector<int64_t> mod_slot(f.num_slots, -1);
+        for (int iter = 0; iter < 6; ++iter) {
+            std::fill(nonneg_val.begin(), nonneg_val.end(), 0);
+            for (size_t vid = 0; vid < f.insts.size(); ++vid) {
+                const Inst &in = f.inst(static_cast<ValueId>(vid));
+                if (in.op == Op::IConst && in.imm_int >= 0) {
+                    nonneg_val[vid] = 1;
+                } else if (in.op == Op::LoadGlobal && pos_const_of(static_cast<ValueId>(vid)) > 0) {
+                    nonneg_val[vid] = 1;
+                } else if (in.op == Op::LoadSlot && in.imm_u32 < f.num_slots && nonneg_slot[in.imm_u32]) {
+                    nonneg_val[vid] = 1;
+                } else if ((in.op == Op::Dup || in.op == Op::CheckType) && !in.operands.empty() && in.operands[0] >= 0 && nonneg_val[in.operands[0]]) {
+                    nonneg_val[vid] = 1;
+                } else if ((in.op == Op::DynAdd || in.op == Op::IAdd || in.op == Op::DynMul || in.op == Op::IMul) && in.operands.size() == 2 &&
+                           in.operands[0] >= 0 && in.operands[1] >= 0 && nonneg_val[in.operands[0]] && nonneg_val[in.operands[1]]) {
+                    nonneg_val[vid] = 1;
+                } else if ((in.op == Op::DynMod || in.op == Op::IMod) && in.operands.size() == 2 && in.operands[0] >= 0 && nonneg_val[in.operands[0]] &&
+                           pos_const_of(in.operands[1]) > 0) {
+                    nonneg_val[vid] = 1;
+                }
+            }
+            std::vector<uint8_t> seen(f.num_slots, 0), bad_nn(f.num_slots, 0), bad_mod(f.num_slots, 0);
+            std::vector<int64_t> next_mod(f.num_slots, -1);
+            for (uint32_t s = 0; s < f.num_slots; ++s) {
+                if (!is_uncaptured_local(f, s)) {
+                    bad_nn[s] = 1;
+                    bad_mod[s] = 1;
+                }
+            }
+            for (const Block &b : f.blocks) {
+                for (ValueId id : b.insts) {
+                    const Inst &in = f.inst(id);
+                    if (in.imm_u32 >= f.num_slots) {
+                        continue;
+                    }
+                    const uint32_t s = in.imm_u32;
+                    if (in.op == Op::StoreImmSlot) {
+                        seen[s] = 1;
+                        if (in.imm_int < 0) {
+                            bad_nn[s] = 1;
+                        }
+                        bad_mod[s] = 1;
+                    } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] >= 0) {
+                        seen[s] = 1;
+                        ValueId rhs_id = in.operands[0];
+                        if (!nonneg_val[rhs_id]) {
+                            bad_nn[s] = 1;
+                        }
+                        while (valid_value(f, rhs_id) && (f.inst(rhs_id).op == Op::Dup || f.inst(rhs_id).op == Op::CheckType) &&
+                               f.inst(rhs_id).operands.size() == 1) {
+                            rhs_id = f.inst(rhs_id).operands[0];
+                        }
+                        const Inst &rhs = f.inst(rhs_id);
+                        int64_t c =
+                            ((rhs.op == Op::DynMod || rhs.op == Op::IMod) && rhs.operands.size() == 2 && rhs.operands[0] >= 0 && nonneg_val[rhs.operands[0]])
+                                ? pos_const_of(rhs.operands[1])
+                                : -1;
+                        if (c < 0 && rhs.op == Op::LoadSlot && rhs.imm_u32 < f.num_slots && mod_slot[rhs.imm_u32] > 0) {
+                            c = mod_slot[rhs.imm_u32];
+                        }
+                        if (c > 0) {
+                            next_mod[s] = (next_mod[s] < 0) ? c : std::max(next_mod[s], c);
+                        } else if (rhs.op == Op::IConst && rhs.imm_int >= 0 && rhs.imm_int < 0x7FFFFFFFLL) {
+                            // small non-negative constant init keeps the mod bound at least value plus one
+                            const int64_t bound = rhs.imm_int + 1;
+                            next_mod[s] = (next_mod[s] < 0) ? bound : std::max(next_mod[s], bound);
+                        } else {
+                            bad_mod[s] = 1;
+                        }
+                    } else if (in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                               in.op == Op::StrAppendSlot) {
+                        seen[s] = 1;
+                        bad_nn[s] = 1;
+                        bad_mod[s] = 1;
+                    }
+                }
+            }
+            for (uint32_t s = 0; s < f.num_slots; ++s) {
+                nonneg_slot[s] = (seen[s] && !bad_nn[s]) ? 1 : 0;
+                mod_slot[s] = (seen[s] && !bad_mod[s]) ? next_mod[s] : -1;
+            }
+        }
+        for (const Block &b : f.blocks) {
+            for (ValueId id : b.insts) {
+                Inst &read = f.inst(id);
+                if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.proven_inbounds || read.operands.size() < 2) {
+                    continue;
+                }
+                const Inst &recv = f.inst(read.operands[0]);
+                if (recv.op != Op::LoadSlot || recv.imm_u32 >= filled.size() || !filled[recv.imm_u32] ||
+                    reaches_without(f, f.entry, b.id, filled[recv.imm_u32]->after)) {
+                    continue;
+                }
+                const int64_t min_len = filled[recv.imm_u32]->min_length;
+                const ValueId key_id = read.operands[1];
+                if (key_id < 0) {
+                    continue;
+                }
+                const Inst &key = f.inst(key_id);
+                if (key.op == Op::LoadSlot && key.imm_u32 < f.num_slots && mod_slot[key.imm_u32] > 0 && mod_slot[key.imm_u32] <= min_len) {
+                    read.proven_inbounds = true;
+                } else if ((key.op == Op::DynMod || key.op == Op::IMod) && key.operands.size() == 2 && key.operands[0] >= 0 && nonneg_val[key.operands[0]]) {
+                    int64_t c = pos_const_of(key.operands[1]);
+                    if (c > 0 && c <= min_len) {
+                        read.proven_inbounds = true;
+                    }
+                }
             }
         }
     }
@@ -1351,8 +1832,8 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
                     return false;
                 }
                 const Inst &add = f.inst(store.operands[0]);
-                if (add.op != Op::DynAdd || add.operands.size() != 2 || !load_from_slot(f, add.operands[0], slot) ||
-                    f.inst(add.operands[1]).op != Op::IConst || f.inst(add.operands[1]).imm_int <= 0 || !add.proven_int48) {
+                if (add.op != Op::DynAdd || add.operands.size() != 2 || !load_from_slot(f, add.operands[0], slot) || f.inst(add.operands[1]).op != Op::IConst ||
+                    f.inst(add.operands[1]).imm_int <= 0 || !add.proven_int48) {
                     return false;
                 }
                 increment = block.id;
@@ -1365,7 +1846,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
         for (size_t read_pos = 0; read_pos < b.insts.size(); ++read_pos) {
             ValueId id = b.insts[read_pos];
             Inst &read = f.inst(id);
-            if (read.op != Op::LoadIndex || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.operands.size() < 2) {
                 continue;
             }
             const Inst &receiver = f.inst(read.operands[0]);
@@ -1615,7 +2096,7 @@ IntArraySlots mark_filled_array_bounded_reads(Func &f, uint32_t push_method_name
     for (const Block &b : f.blocks) {
         for (size_t read_pos = 0; read_pos < b.insts.size(); ++read_pos) {
             Inst &read = f.inst(b.insts[read_pos]);
-            if (read.op != Op::LoadIndex || read.proven_inbounds || read.operands.size() != 2) {
+            if ((read.op != Op::LoadIndex && read.op != Op::StoreIndex) || read.proven_inbounds || read.operands.size() < 2) {
                 continue;
             }
             const Inst &receiver = f.inst(read.operands[0]);
@@ -2293,6 +2774,14 @@ bool simplify_block(Func &f, Block &b) {
             case Op::LoadCapture:
                 push_existing(v, false);
                 break;
+            case Op::LoadBuiltin:
+                push_existing(v, false);
+                break;
+            case Op::MakeRegex:
+            case Op::MakeKvPairs:
+            case Op::Spawn:
+                push_existing(v, false);
+                break;
             case Op::MakeClosure:
                 push_existing(v, false);
                 break;
@@ -2324,6 +2813,7 @@ bool simplify_block(Func &f, Block &b) {
                 clear_removable();
                 break;
             case Op::StrAppendSlot:
+            case Op::StrAppendGlobal:
                 if (stack.empty()) {
                     body.push_back(v);
                     break;
@@ -2359,6 +2849,10 @@ bool simplify_block(Func &f, Block &b) {
                 push_existing(v, false);
                 break;
             case Op::IsNone:
+            case Op::CheckType:
+            case Op::VariantTag:
+            case Op::VariantEnum:
+            case Op::VariantData:
             case Op::INeg:
             case Op::INot:
             case Op::FormatValue:
@@ -2418,6 +2912,8 @@ bool simplify_block(Func &f, Block &b) {
                 break;
             case Op::ArrayPush:
             case Op::ArraySpread:
+            case Op::ObjectSpread:
+            case Op::ObjectSet:
                 if (stack.size() < 2) {
                     body.push_back(v);
                     stack.clear();
@@ -2950,6 +3446,90 @@ bool local_value_numbering(Func &f, Block &b) {
                 // StoreCapture (clears vnmap) and Call (pushes a distinct vn) both break it.
                 push_leaf(v, getvn("capture:" + std::to_string(in.imm_u32)));
                 break;
+            case Op::LoadBuiltin:
+                push_leaf(v, getvn("builtin:" + std::to_string(in.imm_u32)));
+                break;
+            case Op::VariantTag:
+            case Op::VariantEnum:
+            case Op::VariantData: {
+                if (st.empty()) {
+                    body.push_back(v);
+                    st.clear();
+                    break;
+                }
+                E a = st.back();
+                st.pop_back();
+                in.operands = {a.vid};
+                int vn = getvn(std::to_string(static_cast<int>(in.op)) + ":" + std::to_string(a.vn));
+                body.push_back(v);
+                st.push_back({vn, v, a.body_pos});
+                break;
+            }
+            case Op::CheckType: {
+                if (st.empty()) {
+                    body.push_back(v);
+                    st.clear();
+                    break;
+                }
+                E a = st.back();
+                st.pop_back();
+                in.operands = {a.vid};
+                int vn = getvn("checktype:" + std::to_string(in.imm_u32) + ":" + std::to_string(in.imm_int) + ":" + std::to_string(a.vn));
+                body.push_back(v);
+                st.push_back({vn, v, a.body_pos});
+                break;
+            }
+            case Op::MakeRegex:
+            case Op::MakeKvPairs:
+            case Op::Spawn: {
+                // Fresh allocation / nested execution: never CSE.
+                const bool consumes = in.op != Op::MakeRegex;
+                if (consumes) {
+                    if (st.empty()) {
+                        body.push_back(v);
+                        st.clear();
+                        break;
+                    }
+                    E a = st.back();
+                    st.pop_back();
+                    in.operands = {a.vid};
+                }
+                if (in.op == Op::Spawn) {
+                    vnmap.clear();
+                }
+                body.push_back(v);
+                st.push_back({getvn("fresh:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
+                break;
+            }
+            case Op::StrAppendGlobal: {
+                vnmap.clear();
+                body.push_back(v);
+                if (st.empty()) {
+                    st.clear();
+                } else {
+                    E rhs = st.back();
+                    st.pop_back();
+                    in.operands = {rhs.vid};
+                    st.push_back({getvn("strappg:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
+                }
+                break;
+            }
+            case Op::ObjectSpread:
+            case Op::ObjectSet: {
+                vnmap.clear();
+                body.push_back(v);
+                if (st.size() < 2) {
+                    st.clear();
+                } else {
+                    E rhs = st.back();
+                    st.pop_back();
+                    E lhs = st.back();
+                    st.pop_back();
+                    in.operands = {lhs.vid, rhs.vid};
+                    st.push_back({getvn("objmut:" + std::to_string(static_cast<int>(v))), v, body.size() - 1});
+                }
+                break;
+            }
             case Op::Dup:
                 body.push_back(v);
                 if (st.empty()) {
@@ -3331,7 +3911,6 @@ bool thread_phi_branches(Func &f) {
 // Straight-line block merging: when A ends in an unconditional Jump to B and B's
 // only predecessor is A, fuse B's body and terminator into A and drop the jump.
 bool merge_blocks(Func &f) {
-    rebuild_preds(f);
     std::vector<bool> removed(f.blocks.size(), false);
     bool changed = false;
     for (size_t ai = 0; ai < f.blocks.size(); ai++) {
@@ -3356,15 +3935,21 @@ bool merge_blocks(Func &f) {
         A.insts.insert(A.insts.end(), B.insts.begin(), B.insts.end());
         A.terminator = B.terminator;
         A.succs = B.succs;
+        for (BlockId s : B.succs) {
+            if (s >= 0 && static_cast<size_t>(s) < f.blocks.size()) {
+                for (BlockId &p : f.blocks[s].preds) {
+                    if (p == bid) {
+                        p = static_cast<BlockId>(ai);
+                    }
+                }
+            }
+        }
         removed[bid] = true;
         B.insts.clear();
         B.terminator = InvalidValue;
         B.succs.clear();
         B.preds.clear();
         changed = true;
-    }
-    if (changed) {
-        rebuild_preds(f);
     }
     return changed;
 }
@@ -4318,6 +4903,190 @@ IntArraySlots analyze_array_of_int_arrays_and_length_loops(Func &f, uint32_t pus
     }
 
     return readonly_views;
+}
+
+void mark_bounded_step_vars(Func &f, const GlobalIntMap &global_ints, uint32_t length_method_name_idx) {
+    (void)global_ints;
+    (void)length_method_name_idx;
+    static constexpr int64_t kMaxInitAbs = int64_t{1} << 30;
+    static constexpr int64_t kMaxStepAbs = 1024;
+    if (f.entry == InvalidBlock || f.blocks.empty() || f.num_slots > 256 || f.blocks.size() > 512 || f.insts.size() > 4096) {
+        return;
+    }
+    auto from_slot = [&](ValueId v, uint32_t slot) {
+        if (v < 0 || static_cast<size_t>(v) >= f.insts.size()) {
+            return false;
+        }
+        const Inst *src = &f.inst(v);
+        if (src->op == Op::Dup && src->operands.size() == 1) {
+            src = &f.inst(src->operands[0]);
+        }
+        return src->op == Op::LoadSlot && src->imm_u32 == slot;
+    };
+
+    // Find bounded loop guards: Branch(i_slot < limit) where i_slot has a proven_int48
+    // positive increment.
+    std::vector<BlockId> bounded_guards;
+    for (const Block &g : f.blocks) {
+        if (g.terminator == InvalidValue) {
+            continue;
+        }
+        const Inst &br = f.inst(g.terminator);
+        if (br.op != Op::Branch || br.operands.size() != 1) {
+            continue;
+        }
+        const Inst &cmp = f.inst(br.operands[0]);
+        if ((cmp.op != Op::DynCmpLt && cmp.op != Op::DynCmpLe && cmp.op != Op::ICmpLt && cmp.op != Op::ICmpLe) || cmp.operands.size() != 2) {
+            continue;
+        }
+        const Inst &lhs = f.inst(cmp.operands[0]);
+        if (lhs.op != Op::LoadSlot || lhs.imm_u32 >= f.num_slots) {
+            continue;
+        }
+        const uint32_t cslot = lhs.imm_u32;
+        bool has_proven_inc = false;
+        for (const Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                const Inst &in = f.inst(vid);
+                if (in.op == Op::StoreSlot && in.imm_u32 == cslot && in.operands.size() == 1 && in.operands[0] >= 0) {
+                    const Inst &rhs = f.inst(in.operands[0]);
+                    if ((rhs.op == Op::DynAdd || rhs.op == Op::IAdd) && rhs.proven_int48) {
+                        has_proven_inc = true;
+                        break;
+                    }
+                }
+            }
+            if (has_proven_inc) {
+                break;
+            }
+        }
+        if (has_proven_inc) {
+            bounded_guards.push_back(g.id);
+        }
+    }
+    if (bounded_guards.empty()) {
+        return;
+    }
+
+    struct StepSlot {
+        bool bad = false;
+        bool has_init = false;
+        bool has_step = false;
+        BlockId init_block = InvalidBlock;
+        std::vector<BlockId> step_blocks;
+    };
+    std::vector<StepSlot> slots(f.num_slots);
+    for (uint32_t s = 0; s < f.num_params && s < f.num_slots; ++s) {
+        slots[s].bad = true;
+    }
+    for (uint32_t s = 0; s < f.captured_local_slots.size() && s < f.num_slots; ++s) {
+        if (f.captured_local_slots[s]) {
+            slots[s].bad = true;
+        }
+    }
+
+    for (const Block &b : f.blocks) {
+        for (ValueId vid : b.insts) {
+            const Inst &in = f.inst(vid);
+            if (in.imm_u32 >= f.num_slots) {
+                continue;
+            }
+            StepSlot &ss = slots[in.imm_u32];
+            if (in.op == Op::StoreImmSlot || (in.op == Op::StoreSlot && in.operands.size() == 1 && f.inst(in.operands[0]).op == Op::IConst)) {
+                int64_t val = (in.op == Op::StoreImmSlot) ? in.imm_int : f.inst(in.operands[0]).imm_int;
+                if (ss.has_init || val < -kMaxInitAbs || val > kMaxInitAbs) {
+                    ss.bad = true;
+                } else {
+                    ss.has_init = true;
+                    ss.init_block = b.id;
+                }
+            } else if (in.op == Op::StoreSlot && in.operands.size() == 1 && in.operands[0] >= 0) {
+                const Inst &rhs = f.inst(in.operands[0]);
+                if ((rhs.op == Op::DynAdd || rhs.op == Op::DynSub || rhs.op == Op::IAdd || rhs.op == Op::ISub) && rhs.operands.size() == 2 &&
+                    from_slot(rhs.operands[0], in.imm_u32) && f.inst(rhs.operands[1]).op == Op::IConst) {
+                    int64_t d = f.inst(rhs.operands[1]).imm_int;
+                    if (d >= -kMaxStepAbs && d <= kMaxStepAbs) {
+                        ss.has_step = true;
+                        ss.step_blocks.push_back(b.id);
+                    } else {
+                        ss.bad = true;
+                    }
+                } else {
+                    ss.bad = true;
+                }
+            } else if (in.op == Op::StoreBImmSlot || in.op == Op::StoreNSlot || in.op == Op::StoreCSlot || in.op == Op::CopySlot ||
+                       in.op == Op::StrAppendSlot) {
+                ss.bad = true;
+            }
+        }
+    }
+
+    for (uint32_t s = 0; s < f.num_slots; ++s) {
+        const StepSlot &ss = slots[s];
+        if (ss.bad || !ss.has_init || !ss.has_step) {
+            continue;
+        }
+        bool ok = true;
+        for (BlockId sb : ss.step_blocks) {
+            if (reaches_without(f, f.entry, sb, ss.init_block)) {
+                ok = false;
+                break;
+            }
+            bool guarded = false;
+            for (BlockId g : bounded_guards) {
+                bool bypass = false;
+                for (BlockId succ : f.blocks[sb].succs) {
+                    if (succ == ss.init_block) {
+                        continue;
+                    }
+                    std::vector<uint8_t> vis(f.blocks.size(), 0);
+                    std::vector<BlockId> q{succ};
+                    while (!q.empty()) {
+                        BlockId cur = q.back();
+                        q.pop_back();
+                        if (cur == g || cur == ss.init_block || cur < 0 || static_cast<size_t>(cur) >= f.blocks.size() || vis[cur]) {
+                            continue;
+                        }
+                        if (cur == sb) {
+                            bypass = true;
+                            break;
+                        }
+                        vis[cur] = 1;
+                        for (BlockId nx : f.blocks[cur].succs) {
+                            q.push_back(nx);
+                        }
+                    }
+                    if (bypass) {
+                        break;
+                    }
+                }
+                if (!bypass) {
+                    guarded = true;
+                    break;
+                }
+            }
+            if (!guarded) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) {
+            continue;
+        }
+
+        for (Block &b : f.blocks) {
+            for (ValueId vid : b.insts) {
+                Inst &in = f.inst(vid);
+                if ((in.op == Op::DynAdd || in.op == Op::DynSub || in.op == Op::IAdd || in.op == Op::ISub) && in.operands.size() == 2 &&
+                    from_slot(in.operands[0], s) && f.inst(in.operands[1]).op == Op::IConst) {
+                    int64_t d = f.inst(in.operands[1]).imm_int;
+                    if (d >= -kMaxStepAbs && d <= kMaxStepAbs) {
+                        in.proven_int48 = true;
+                    }
+                }
+            }
+        }
+    }
 }
 
 } // namespace ir

@@ -4,13 +4,13 @@
 // (Split from lsp/lsp_server.cpp.)
 
 #include "lsp_analysis.h"
+#include "util.h"
 
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <shared_mutex>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -73,10 +73,11 @@ class NariLspServer {
     template <typename Fn>
     static void for_each_identifier_occurrence(const std::string &content, Fn &&fn) {
         const auto is_ident = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
-        std::istringstream ss(content);
-        std::string line;
         int line_no = 0;
-        while (std::getline(ss, line)) {
+        size_t line_pos = 0;
+        std::string_view line_view;
+        while (next_line(content, line_pos, line_view)) {
+            std::string line(line_view);
             bool in_double = false;
             bool in_single = false;
             for (int i = 0; i < static_cast<int>(line.size());) {

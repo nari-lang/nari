@@ -27,6 +27,9 @@ static_assert(sizeof(Value) == 8, "JIT requires eight-byte Values");
 inline const int64_t ValSize = static_cast<int64_t>(sizeof(Value));
 inline const int64_t VMRuntimeOff = NARI_JIT_ABI_OFF(bytecode::VM, runtime);
 inline const int64_t VMJitBailOff = NARI_JIT_ABI_OFF(bytecode::VM, jit_bail);
+inline const int64_t VMAotStringConstsOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_string_consts);
+inline const int64_t VMAotShutdownFlagOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_shutdown_flag);
+inline const int64_t VMAotGcTriggerOff = NARI_JIT_ABI_OFF(bytecode::VM, aot_gc_trigger);
 inline const int64_t RuntimeTypeofValuesOff = __builtin_offsetof(ScriptRuntime, typeof_values);
 inline const int64_t VMStackStartOff = NARI_JIT_ABI_OFF(bytecode::VM, stack) + offsetof(Array, storage_begin);
 inline const int64_t VMStackFinishOff = NARI_JIT_ABI_OFF(bytecode::VM, stack) + offsetof(Array, storage_end);
@@ -54,8 +57,12 @@ inline const int64_t ObjShapeVersionOff = NARI_JIT_ABI_OFF(ObjectObj, shape_vers
 inline const int64_t ObjShapeOff = NARI_JIT_ABI_OFF(ObjectObj, shape);
 inline const int64_t ClassInstanceLayoutOff = NARI_JIT_ABI_OFF(ClassInstance, layout);
 inline const int64_t ClassInstanceFieldsStartOff = NARI_JIT_ABI_OFF(ClassInstance, field_values.storage_begin);
+inline const int64_t ClassInstanceInlineFieldsOff = NARI_JIT_ABI_OFF(ClassInstance, inline_fields_raw);
 inline const int64_t VMClassPropICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, class_prop_ic_data);
 inline const int64_t VMClassMethodICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, class_method_ic_data);
+inline const int64_t VMMakeObjectICDataOff = NARI_JIT_ABI_OFF(bytecode::VM, make_object_ic_data);
+inline const int64_t FMCodeStorageBeginOff =
+    NARI_JIT_ABI_OFF(bytecode::FunctionMeta, code) + static_cast<int64_t>(__builtin_offsetof(ByteArray, storage_begin));
 inline const int64_t ObjFieldsOff = NARI_JIT_ABI_OFF(ObjectObj, fields);
 inline const int64_t ObjFieldsStartOff = ObjFieldsOff + offsetof(Array, storage_begin);
 inline const int64_t ObjFieldsFinishOff = ObjFieldsOff + offsetof(Array, storage_end);
@@ -96,10 +103,8 @@ inline const int64_t FrameInlineUpvalueOff = NARI_JIT_ABI_OFF(bytecode::CallFram
 inline const int64_t FrameOpenUpvalOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, open_upvalues);
 inline const int64_t FrameSingleCaptureCacheOff = NARI_JIT_ABI_OFF(bytecode::CallFrame, single_capture_cache);
 
-inline const int64_t VMPropStaticICStartOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_begin);
-inline const int64_t VMPropStaticICFinishOff =
-    NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_end);
+inline const int64_t VMPropStaticICStartOff = NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_begin);
+inline const int64_t VMPropStaticICFinishOff = NARI_JIT_ABI_OFF(bytecode::VM, prop_static_ic) + offsetof(bytecode::PropStaticICArray, storage_end);
 
 inline const int64_t VMTraceItersOff = NARI_JIT_ABI_OFF(bytecode::VM, trace_last_iters);
 inline const int64_t ObjFrozenOff = NARI_JIT_ABI_OFF(ObjectObj, frozen);

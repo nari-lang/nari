@@ -144,6 +144,22 @@ const char *op_name(Op op) {
             return "load.capture";
         case Op::StoreCapture:
             return "store.capture";
+        case Op::LoadBuiltin:
+            return "load.builtin";
+        case Op::VariantTag:
+            return "variant.tag";
+        case Op::VariantEnum:
+            return "variant.enum";
+        case Op::VariantData:
+            return "variant.data";
+        case Op::MakeRegex:
+            return "make.regex";
+        case Op::Spawn:
+            return "spawn";
+        case Op::MakeKvPairs:
+            return "make.kv.pairs";
+        case Op::CheckType:
+            return "check.type";
         case Op::Pop:
             return "pop";
         case Op::Dup:
@@ -166,6 +182,10 @@ const char *op_name(Op op) {
             return "array.spread";
         case Op::MakeObject:
             return "make.object";
+        case Op::ObjectSpread:
+            return "object.spread";
+        case Op::ObjectSet:
+            return "object.set";
         case Op::MakeClosure:
             return "make.closure";
         case Op::StrConcat:
@@ -180,6 +200,8 @@ const char *op_name(Op op) {
             return "new.instance";
         case Op::StrAppendSlot:
             return "str.append.slot";
+        case Op::StrAppendGlobal:
+            return "str.append.global";
         case Op::FormatValue:
             return "format";
         case Op::IterArray:
@@ -208,6 +230,8 @@ const char *op_name(Op op) {
             return "branch";
         case Op::SelfTailCall:
             return "self.tail.call";
+        case Op::Throw:
+            return "throw";
         case Op::Return:
             return "return";
     }

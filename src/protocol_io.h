@@ -1,9 +1,10 @@
 #pragma once
 
+#include "stdio_utils.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
-#include <istream>
 #include <string>
 #include <string_view>
 
@@ -44,13 +45,13 @@ inline bool is_content_length(std::string_view name) {
 
 // LSP and DAP use the same Content-Length framing. Invalid framing ends the
 // session: resuming in the middle of a body would misinterpret bytes as headers.
-inline bool read_message(std::istream &input, std::string &body) {
+inline bool read_message(FILE *input, std::string &body) {
     body.clear();
     size_t length = 0;
     bool have_length = false;
     std::string header;
     for (;;) {
-        if (!std::getline(input, header)) {
+        if (!nari::read_line(input, header)) {
             return false;
         }
         if (!header.empty() && header.back() == '\r') {
@@ -85,14 +86,13 @@ inline bool read_message(std::istream &input, std::string &body) {
     // not trigger a huge allocation or produce a NUL-padded JSON document.
     char buffer[4096];
     while (length != 0) {
-        const auto count = static_cast<std::streamsize>(std::min(length, sizeof(buffer)));
-        input.read(buffer, count);
-        if (input.gcount() != count) {
+        const size_t count = std::min(length, sizeof(buffer));
+        if (std::fread(buffer, 1, count, input) != count) {
             body.clear();
             return false;
         }
-        body.append(buffer, static_cast<size_t>(count));
-        length -= static_cast<size_t>(count);
+        body.append(buffer, count);
+        length -= count;
     }
     return true;
 }

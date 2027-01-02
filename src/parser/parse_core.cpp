@@ -108,17 +108,17 @@ std::vector<FunctionPtr> Parser::parse_program(bool create_aggregator) {
         }
     };
 
-    auto append_import_binding = [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name,
-                                     const Token &src_tok) {
-        ExprPtr init = std::make_unique<nari::IdentExpr>(namespace_global_name);
-        if (!export_name.empty()) {
-            init = std::make_unique<nari::MemberExpr>(std::move(init), export_name);
-        }
-        set_loc(init.get(), src_tok);
-        auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(init), VarDeclCtrl::LOCAL);
-        set_loc(var_decl.get(), src_tok);
-        top_block->stmts.push_back(std::move(var_decl));
-    };
+    auto append_import_binding =
+        [&](const std::string &local_name, const std::string &namespace_global_name, const std::string &export_name, const Token &src_tok) {
+            ExprPtr init = std::make_unique<nari::IdentExpr>(namespace_global_name);
+            if (!export_name.empty()) {
+                init = std::make_unique<nari::MemberExpr>(std::move(init), export_name);
+            }
+            set_loc(init.get(), src_tok);
+            auto var_decl = std::make_unique<nari::VarDeclStmt>(local_name, std::move(init), VarDeclCtrl::LOCAL);
+            set_loc(var_decl.get(), src_tok);
+            top_block->stmts.push_back(std::move(var_decl));
+        };
 
     auto include_source_import = [&](const Token &itok, const std::string &inc_name) -> std::string {
         std::string base_for_resolve = !itok.filename.empty() ? itok.filename : current_filename;

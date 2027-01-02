@@ -14,7 +14,23 @@
 
 GarbageCollector GarbageCollector::singleton;
 
+extern "C" void nari_aot_gc_grow_tracked(void *gc) {
+    static_cast<GarbageCollector *>(gc)->grow_tracked_for_aot();
+}
+
 // if the tracking map can't grow due to OOM, drop the entry rather than throw
+void GarbageCollector::grow_tracked() {
+    const size_t new_cap = (tracked_cap == 0) ? 16384 : (tracked_cap * 2);
+    HeapHeader **no = static_cast<HeapHeader **>(std::realloc(tracked_objs, new_cap * sizeof(HeapHeader *)));
+    uint8_t *nf = static_cast<uint8_t *>(std::realloc(tracked_fls, new_cap * sizeof(uint8_t)));
+    if (!no || !nf) {
+        std::abort();
+    }
+    tracked_objs = no;
+    tracked_fls = nf;
+    tracked_cap = new_cap;
+}
+
 void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     if (!p || !enabled || p->gc_tracked) {
         return;
@@ -49,18 +65,20 @@ void GarbageCollector::track(HeapHeader *p, TrackedType type) noexcept {
     }
 
     p->gc_est = (est > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(est);
-    // Allocation failure aborts process-wide (new_handler installed in main),
-    // so push_back here cannot throw.
-    p->gc_index = tracked_objects.size();
-    tracked_objects.push_back(p);
+    const size_t idx = tracked_count;
+    if (NARI_UNLIKELY(idx >= tracked_cap)) {
+        grow_tracked();
+    }
+    p->gc_index = idx;
+    tracked_objs[idx] = p;
     uint8_t fl = 0;
     if (p->gc_fast_obj) {
         const uint32_t fcnt = (est > sizeof(ObjectObj)) ? static_cast<uint32_t>((est - sizeof(ObjectObj)) / sizeof(Value)) : 0u;
         fl = static_cast<uint8_t>(kGcFlagFastObj | ((fcnt & 7u) << 2));
     }
-    tracked_flags.push_back(fl);
+    tracked_fls[idx] = fl;
     p->gc_tracked = true;
-    tracked_count = tracked_objects.size();
+    tracked_count = idx + 1;
 
     allocation_count++;
     total_allocated++;
@@ -84,8 +102,8 @@ void GarbageCollector::mark_value(const Value &root) {
             HeapHeader *p = v.heap_ptr();
             if (p && !p->gc_marked) {
                 p->gc_marked = true;
-                if (p->gc_tracked && p->gc_index < tracked_flags.size()) {
-                    tracked_flags[p->gc_index] |= kGcFlagMarked;
+                if (p->gc_tracked && p->gc_index < tracked_count) {
+                    tracked_fls[p->gc_index] |= kGcFlagMarked;
                 }
                 mark_stack.push_back(v.raw_bits());
             }
@@ -224,9 +242,9 @@ size_t GarbageCollector::sweep() {
     // Single-pass forward sweep using the compact parallel `tracked_flags` array:
     // dead inline-only ObjectObjs are reclaimed without dereferencing their heap
     // cache lines at all, avoiding L3/DRAM misses on bulk short-lived objects.
-    HeapHeader **const objs = tracked_objects.data();
-    uint8_t *const fls = tracked_flags.data();
-    const size_t total = tracked_objects.size();
+    HeapHeader **const objs = tracked_objs;
+    uint8_t *const fls = tracked_fls;
+    const size_t total = tracked_count;
     size_t live_count = 0;
     size_t freed_est = 0;
     ObjectObj::pool.reserve_free(total);
@@ -239,6 +257,9 @@ size_t GarbageCollector::sweep() {
             continue;
         }
         HeapHeader *g = objs[i];
+        if (i + 8 < total) {
+            NARI_PREFETCH(objs[i + 8]);
+        }
         if (fl & kGcFlagMarked) {
             g->gc_index = live_count;
             g->gc_marked = false;
@@ -266,14 +287,16 @@ size_t GarbageCollector::sweep() {
             }
             case ValueTag::String: {
                 auto *sobj = static_cast<StringObj *>(g);
-                if (NARI_LIKELY(memory_limit == 0 && recycled_strings.size() < 32768 && sobj->s.capacity() <= 256)) {
+                const size_t cap = sobj->s.capacity();
+                auto &bucket = (cap > 22) ? recycled_strings_heap : recycled_strings;
+                if (NARI_LIKELY(memory_limit == 0 && bucket.size() < 32768 && cap <= 256)) {
                     if (NARI_UNLIKELY(sobj->field_id != UINT32_MAX || sobj->cached_shape != nullptr)) {
                         sobj->invalidate_field_cache();
                     }
                     sobj->immutable = false;
                     sobj->gc_marked = false;
                     sobj->gc_tracked = false;
-                    recycled_strings.push_back(sobj);
+                    bucket.push_back(sobj);
                 } else {
                     delete sobj;
                 }
@@ -319,18 +342,19 @@ size_t GarbageCollector::sweep() {
     const size_t garbage_count = total - live_count;
     tracked_count = live_count;
     estimated_memory_usage = (estimated_memory_usage >= freed_est) ? estimated_memory_usage - freed_est : 0;
-    tracked_objects.resize(live_count);
-    tracked_flags.resize(live_count);
 
     return garbage_count;
 }
 
 // full collection
-size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
+size_t GarbageCollector::collect(const NariVec<const Value *> &roots) {
     if (!this->enabled) {
         return 0;
     }
     this->total_collections++;
+    if (this->tracked_count > this->peak_tracked) {
+        this->peak_tracked = this->tracked_count;
+    }
     for (const Value *root : roots) {
         if (root) {
             mark_value(*root);
@@ -338,7 +362,8 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
     }
     // don't retain a pathologically grown worklist across collections (512KB cap)
     if (this->mark_stack.capacity() > 65536) {
-        this->mark_stack.shrink_to_fit();
+        NariVec<uint64_t> empty;
+        this->mark_stack.swap(empty);
     }
     size_t collected = sweep();
     this->total_collected += collected;
@@ -350,7 +375,7 @@ size_t GarbageCollector::collect(const std::vector<const Value *> &roots) {
     return collected;
 }
 
-size_t GarbageCollector::force_collect(const std::vector<const Value *> &roots) {
+size_t GarbageCollector::force_collect(const NariVec<const Value *> &roots) {
     bool old = trigger_collection;
     trigger_collection = true;
     size_t r = collect(roots);
@@ -360,5 +385,6 @@ size_t GarbageCollector::force_collect(const std::vector<const Value *> &roots) 
 
 // TODO?: consolidate these variables into the Stats struct so that we can just directly return that instead of copying
 GarbageCollector::Stats GarbageCollector::get_stats() const {
-    return Stats{tracked_count, allocation_count, total_collections, total_collected, total_allocated, peak_tracked, collection_threshold, enabled};
+    const size_t peak = (tracked_count > peak_tracked) ? tracked_count : peak_tracked;
+    return Stats{tracked_count, allocation_count, total_collections, total_collected, total_allocated, peak, collection_threshold, enabled};
 }

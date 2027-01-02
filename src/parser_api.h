@@ -9,7 +9,11 @@
 #include <unordered_set>
 #include <vector>
 
+#ifndef NARI_AOT_NO_INTERPRETER
 using ValuesList = std::unordered_map<std::string, Value>;
+#else
+using ValuesList = AotFlatMap<std::string, Value>;
+#endif
 
 namespace Parser {
 

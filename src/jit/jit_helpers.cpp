@@ -7,6 +7,7 @@
 #include "parser_api.h"
 #include "runtime/session.h"
 #include "stl_layout.h"
+#include "type_names.h"
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -22,8 +23,7 @@
 using namespace nari::bytecode;
 
 // Helper functions called from JIT-compiled code.
-// Same operations as execute_instruction() but as standalone functions
-// so the JIT can call them directly.
+// Same operations as execute_instruction() but as standalone functions so the JIT can call them directly.
 
 static void jit_dispatch_script_throw(VM *vm, Value error) {
     // Bail by return; longjmp through JIT frames crashes on Windows ARM64.
@@ -82,6 +82,10 @@ void jit_push_bool(VM *vm, int64_t v) {
 }
 
 void jit_load_const(VM *vm, uint32_t idx) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    (void)idx;
+    vm->push(Value::none());
+#else
     auto *func = vm->current_function();
     Constant &c = func->constants[idx];
     switch (c.type) {
@@ -102,6 +106,7 @@ void jit_load_const(VM *vm, uint32_t idx) {
             vm->push(Value::none());
             break;
     }
+#endif
 }
 
 void jit_load_var(VM *vm, uint32_t idx) {
@@ -175,6 +180,281 @@ void jit_store_capture(VM *vm, uint32_t idx) {
     }
 }
 
+void jit_load_builtin(VM *vm, uint32_t id) {
+    vm->push(vm->get_internal_builtin(static_cast<uint16_t>(id)));
+}
+
+void jit_variant_tag(VM *vm) {
+    const Value receiver = vm->peek(0);
+    const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(receiver));
+    vm->peek(0) = desc ? desc->variant_value : Value::none();
+}
+
+void jit_variant_enum(VM *vm) {
+    const Value receiver = vm->peek(0);
+    const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(receiver));
+    vm->peek(0) = desc ? desc->enum_value : Value::none();
+}
+
+void jit_variant_data(VM *vm) {
+    const Value receiver = vm->peek(0);
+    vm->peek(0) = ScriptRuntime::variant_payload_of(receiver);
+}
+
+void jit_make_regex(VM *vm, uint32_t pattern_idx, uint32_t flags_idx) {
+    const auto &strings = vm->chunk->strings;
+    if (pattern_idx >= strings.size() || flags_idx >= strings.size()) {
+        vm->has_error = true;
+        vm->push(Value::none());
+        return;
+    }
+    vm->push(Value::make_regex(strings[pattern_idx], strings[flags_idx]));
+    vm->jit_safepoint();
+}
+
+void jit_object_spread(VM *vm) {
+    Value source = vm->pop();
+    Value &target_ref = vm->peek(0);
+    if (!target_ref.is_object() || !source.is_object()) {
+        fprintf(stderr, "OP_OBJECT_SPREAD: expected objects\n");
+        vm->has_error = true;
+        return;
+    }
+    ObjectObj *src = source.get_obj_ptr();
+    ObjectObj *tgt = target_ref.get_obj_ptr();
+    for (const auto &name : src->get_keys()) {
+        if (const Value *val = src->get_field(name)) {
+            tgt->set_field(name, *val);
+        }
+    }
+}
+
+void jit_object_set(VM *vm, uint32_t key_idx) {
+    Value val = vm->pop();
+    Value &obj_ref = vm->peek(0);
+    if (!obj_ref.is_object()) {
+        fprintf(stderr, "OP_OBJECT_SET: expected object\n");
+        vm->has_error = true;
+        return;
+    }
+    obj_ref.get_obj_ptr()->set_field(vm->chunk->strings[key_idx], std::move(val));
+}
+
+void jit_str_append_global(VM *vm, uint32_t name_idx) {
+    Value result = vm->append_global_string(name_idx);
+    vm->push(std::move(result));
+    vm->jit_safepoint();
+}
+
+void jit_make_kv_pairs(VM *vm) {
+    Value iterable = vm->pop();
+    std::vector<Value> pairs;
+    if (iterable.is_bytes()) {
+        const auto &data = iterable.get_bytes();
+        pairs.reserve(data.size());
+        for (size_t i = 0; i < data.size(); i++) {
+            std::vector<Value> pair;
+            pair.push_back(Value::make_int(static_cast<int64_t>(i)));
+            pair.push_back(Value::make_int(static_cast<int64_t>(data[i])));
+            pairs.push_back(Value::make_array(std::move(pair)));
+        }
+    } else if (iterable.is_array()) {
+        const auto &arr = iterable.get_array();
+        pairs.reserve(arr.size());
+        for (size_t i = 0; i < arr.size(); i++) {
+            std::vector<Value> pair;
+            pair.push_back(Value::make_int(static_cast<int64_t>(i)));
+            pair.push_back(arr[i]);
+            pairs.push_back(Value::make_array(std::move(pair)));
+        }
+    } else if (iterable.is_object()) {
+        const ObjectObj *obj = iterable.get_obj_ptr();
+        for (const auto &name : obj->get_keys()) {
+            const Value *val = obj->get_field(name);
+            if (!val) {
+                continue;
+            }
+            std::vector<Value> pair;
+            pair.push_back(Value::make_string(name));
+            pair.push_back(*val);
+            pairs.push_back(Value::make_array(std::move(pair)));
+        }
+    } else {
+        fprintf(stderr, "bytecode: for-each (key, value) requires an array or object\n");
+        vm->has_error = true;
+    }
+    vm->push(Value::make_array(std::move(pairs)));
+    vm->jit_safepoint();
+}
+
+void jit_spawn(VM *vm) {
+    Value func_val = vm->pop();
+    auto handle = Value::make_handle_ptr();
+    handle->state = HandleData::Running;
+    Value handle_val = Value::make_handle(handle);
+    {
+        VM::TempRootScope rs(*vm);
+        rs.add(&func_val);
+        rs.add(&handle_val);
+        namespace chrono = std::chrono;
+        Value result = vm->call_function_value_sync(func_val, {});
+        handle->result = result;
+        handle->end_time = chrono::steady_clock::now();
+        handle->state = HandleData::Completed;
+    }
+    vm->push(std::move(handle_val));
+    vm->jit_safepoint();
+}
+
+void jit_throw(VM *vm) {
+    Value error = vm->pop();
+    jit_dispatch_script_throw(vm, std::move(error));
+}
+
+static bool jit_check_type_simple(VM *vm, const Value &val, const std::string &expected, bool &handled) {
+    using nari::type_names::Kind;
+    const auto pattern = nari::type_names::classify_runtime_type_name(expected);
+    if (pattern.kind == Kind::Unsupported) {
+        handled = false;
+        return false;
+    }
+    handled = true;
+    auto simple_match = [](const Value &v, Kind kind) -> bool {
+        switch (kind) {
+            case Kind::Any:
+            case Kind::Unknown:
+                return true;
+            case Kind::Int:
+                return v.is_int();
+            case Kind::Float:
+                return v.is_float() || v.is_int(); // int widens to float, as in the static checker
+            case Kind::Number:
+                return v.is_numeric();
+            case Kind::String:
+                return v.is_string();
+            case Kind::Bool:
+                return v.is_bool();
+            case Kind::Null:
+            case Kind::Void:
+                return v.is_none();
+            case Kind::Array:
+                return v.is_array();
+            case Kind::Object:
+                return v.is_object() || v.is_class_instance();
+            case Kind::Function:
+                return v.is_function() || v.is_delegate();
+            case Kind::Regex:
+                return v.is_regex();
+            case Kind::Bytes:
+                return v.is_bytes();
+            default:
+                return false;
+        }
+    };
+    switch (pattern.kind) {
+        case Kind::NumberOrNull:
+            return val.is_none() || val.is_numeric();
+        case Kind::IntOrNull:
+            return val.is_none() || val.is_int();
+        case Kind::Result:
+        case Kind::Option:
+        case Kind::Error: {
+            const char *enum_name = pattern.kind == Kind::Result ? "Result" : pattern.kind == Kind::Option ? "Option" : "Error";
+            const auto *desc = vm->runtime->variant_descriptor(ScriptRuntime::variant_desc_of(val));
+            return desc ? (desc->enum_name == enum_name) : val.is_object();
+        }
+        case Kind::FunctionType:
+            return val.is_function() || val.is_delegate();
+        case Kind::PrimitiveArray: {
+            if (!val.is_array()) {
+                return false;
+            }
+            const Array &arr = val.get_array();
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (!simple_match(arr[i], pattern.element)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default:
+            return simple_match(val, pattern.kind);
+    }
+}
+
+static void jit_check_type_report(VM *vm, const Value &val, const std::string &expected, uint8_t ctx_byte, size_t instr_pc) {
+    std::string actual;
+    if (val.is_none()) {
+        actual = "null";
+    } else if (val.is_int()) {
+        actual = "int";
+    } else if (val.is_float()) {
+        actual = "float";
+    } else if (val.is_string()) {
+        actual = "string";
+    } else if (val.is_bool()) {
+        actual = "bool";
+    } else if (val.is_array()) {
+        actual = "array";
+    } else if (val.is_object()) {
+        actual = "object";
+    } else if (val.is_function()) {
+        actual = "function";
+    } else if (val.is_regex()) {
+        actual = "regex";
+    } else if (val.is_class_instance()) {
+        actual = val.get_class_instance()->class_name;
+    } else {
+        actual = "unknown";
+    }
+    const char *ctx_str = ctx_byte == 0 ? "parameter" : ctx_byte == 1 ? "return value" : "variable";
+    const FunctionMeta *fn = vm->current_function();
+    int src_line = fn ? fn->resolve_line(instr_pc) : 0;
+    const std::string fn_name = fn ? fn->display_name() : "";
+    const std::string src_file = fn ? fn->source_file_for_pc(vm->chunk->strings, instr_pc) : "";
+    std::string loc;
+    if (!src_file.empty()) {
+        loc = " at '" + (fn_name.empty() ? std::string("<anonymous>") : fn_name) + "' (" + src_file;
+        if (src_line > 0) {
+            loc += ":" + std::to_string(src_line);
+        }
+        loc += ")";
+    } else if (!fn_name.empty()) {
+        loc = " at '" + fn_name + "'";
+    }
+    std::string msg = std::string("TypeError: expected ") + ctx_str + " of type '" + expected + "', got '" + actual + "'" + loc;
+    jit_dispatch_script_throw(vm, Value::make_string(msg));
+}
+
+void jit_check_type(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
+    const uint8_t ctx_byte = static_cast<uint8_t>(ctx_pc >> 32);
+    const size_t instr_pc = static_cast<size_t>(ctx_pc & 0xFFFFFFFFu);
+    const Value &val = vm->peek(0);
+    const std::string &expected = vm->chunk->strings[type_idx];
+    bool handled = false;
+    bool ok = jit_check_type_simple(vm, val, expected, handled);
+    if (!handled) {
+        ok = value_matches_runtime_type(vm->runtime_ptr(), val, expected);
+    }
+    if (ok) {
+        return;
+    }
+    jit_check_type_report(vm, val, expected, ctx_byte, instr_pc);
+}
+
+void jit_check_type_aot(VM *vm, uint32_t type_idx, uint64_t ctx_pc) {
+    const uint8_t ctx_byte = static_cast<uint8_t>(ctx_pc >> 32);
+    const size_t instr_pc = static_cast<size_t>(ctx_pc & 0xFFFFFFFFu);
+    const Value &val = vm->peek(0);
+    const std::string &expected = vm->chunk->strings[type_idx];
+    bool handled = false;
+    const bool ok = jit_check_type_simple(vm, val, expected, handled);
+    if (!handled || ok) {
+        return;
+    }
+    jit_check_type_report(vm, val, expected, ctx_byte, instr_pc);
+}
+
 void jit_pop(VM *vm) {
     vm->pop();
 }
@@ -231,13 +511,9 @@ static inline void append_concat_rhs(std::string &out, const Value &b) {
     } else if (b.is_string()) {
         out.append(b.get_string());
     } else if (b.is_int()) {
-        char buf[32];
-        auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), b.get_int());
-        if (NARI_LIKELY(ec == std::errc())) {
-            out.append(buf, static_cast<size_t>(p - buf));
-        } else {
-            out.append(std::to_string(b.get_int()));
-        }
+        char buf[24];
+        char *p = nari_small_num::format_i64(buf, b.get_int());
+        out.append(buf, static_cast<size_t>(p - buf));
     } else if (b.is_bool()) {
         out.append(b.get_bool() ? "true" : "false");
     } else if (b.is_none()) {
@@ -280,8 +556,8 @@ void jit_str_concat(VM *vm) {
             if (e.val == 0) {
                 char buf[16];
                 std::memcpy(buf, lhs.data(), lhs.size());
-                auto res = std::to_chars(buf + lhs.size(), buf + sizeof(buf), iv);
-                auto *sobj = new StringObj(buf, static_cast<size_t>(res.ptr - buf));
+                char *num_end = nari_small_num::format_i64(buf + lhs.size(), iv);
+                auto *sobj = new StringObj(buf, static_cast<size_t>(num_end - buf));
                 e.key = ckey;
                 e.val = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(sobj);
                 a = Value::from_raw(e.val);
@@ -292,8 +568,8 @@ void jit_str_concat(VM *vm) {
         if (NARI_LIKELY(lhs.size() <= 40)) {
             char buf[64];
             std::memcpy(buf, lhs.data(), lhs.size());
-            auto res = std::to_chars(buf + lhs.size(), buf + sizeof(buf), iv);
-            a = Value::make_string_sv(buf, static_cast<size_t>(res.ptr - buf));
+            char *num_end = nari_small_num::format_i64(buf + lhs.size(), iv);
+            a = Value::make_string_sv(buf, static_cast<size_t>(num_end - buf));
             vm->stack.pop_back();
             vm->jit_safepoint();
             return;
@@ -319,14 +595,7 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
     const size_t base = vm->stack.size() - count;
     const Value *vals = vm->stack.data() + base;
 
-    static constexpr char kDig2[201] = "0001020304050607080910111213141516171819"
-                                       "2021222324252627282930313233343536373839"
-                                       "4041424344454647484950515253545556575859"
-                                       "6061626364656667686970717273747576777879"
-                                       "8081828384858687888990919293949596979899";
-
-    // Single-pass stack-buffer fast path: formats ints and copies strings directly
-    // into `out_buf` with zero intermediate buffers or std::vector overhead.
+    // stack buffer fast path, formats ints and copies strings directly into `out_buf` in one pass
     char out_buf[512];
     char *dst = out_buf;
     char *const out_end = out_buf + sizeof(out_buf);
@@ -345,12 +614,12 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
             }
         } else if (v.is_int()) {
             const int64_t iv = v.get_int();
-            if (NARI_LIKELY(iv >= 0 && iv <= 999999 && out_end - dst >= 8)) {
+            if (NARI_LIKELY(iv >= 0 && iv <= 4294967295LL && out_end - dst >= 12)) {
                 uint32_t u = static_cast<uint32_t>(iv);
                 if (u < 10) {
                     *dst++ = static_cast<char>('0' + u);
                 } else if (u < 100) {
-                    std::memcpy(dst, kDig2 + u * 2, 2);
+                    std::memcpy(dst, digits_lut + u * 2, 2);
                     dst += 2;
                 } else if (u < 10000) {
                     uint32_t hi = u / 100;
@@ -358,12 +627,12 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
-                } else {
+                } else if (u < 1000000) {
                     uint32_t hi = u / 10000;
                     uint32_t rem = u - hi * 10000;
                     uint32_t mid = rem / 100;
@@ -371,21 +640,35 @@ void jit_str_concat_n(VM *vm, uint32_t count) {
                     if (hi < 10) {
                         *dst++ = static_cast<char>('0' + hi);
                     } else {
-                        std::memcpy(dst, kDig2 + hi * 2, 2);
+                        std::memcpy(dst, digits_lut + hi * 2, 2);
                         dst += 2;
                     }
-                    std::memcpy(dst, kDig2 + mid * 2, 2);
+                    std::memcpy(dst, digits_lut + mid * 2, 2);
                     dst += 2;
-                    std::memcpy(dst, kDig2 + lo * 2, 2);
+                    std::memcpy(dst, digits_lut + lo * 2, 2);
                     dst += 2;
+                } else {
+                    char tmp[12];
+                    char *p = tmp + 12;
+                    while (u >= 100) {
+                        uint32_t q = u / 100;
+                        uint32_t r = u - q * 100;
+                        p -= 2;
+                        std::memcpy(p, digits_lut + r * 2, 2);
+                        u = q;
+                    }
+                    if (u >= 10) {
+                        p -= 2;
+                        std::memcpy(p, digits_lut + u * 2, 2);
+                    } else {
+                        *--p = static_cast<char>('0' + u);
+                    }
+                    size_t n = static_cast<size_t>((tmp + 12) - p);
+                    std::memcpy(dst, p, n);
+                    dst += n;
                 }
             } else if (NARI_LIKELY(out_end - dst >= 24)) {
-                auto [p, ec] = std::to_chars(dst, out_end, iv);
-                if (NARI_LIKELY(ec == std::errc())) {
-                    dst = p;
-                } else {
-                    break;
-                }
+                dst = nari_small_num::format_i64(dst, iv);
             } else {
                 break;
             }
@@ -457,22 +740,18 @@ void jit_str_concat_chain_head(VM *vm) {
     vm->jit_safepoint();
 }
 
-// In-place variant: the IR pass mark_inplace_concat() proved that `a` (peek(1))
-// is the freshly-allocated, single-use result of a preceding StrConcat, so its
-// StringObj buffer is uniquely owned and safe to append into. This avoids the
-// O(n) prefix copy AND the fresh StringObj allocation that jit_str_concat does
-// every call, turning a left-associative concat chain from O(n^2)+n-allocs into
-// O(n)+1-alloc. Falls back to the copying path if `a` is unexpectedly not a
-// mutable heap string (immutable/interned/SSO/non-string) so it stays correct
-// even if an assumption is ever violated.
+// Append in place when mark_inplace_concat() proved `a` is a unique mutable string.
+// Falls back to copying otherwise.
 void jit_str_concat_inplace(VM *vm) {
     Value &b = vm->peek(0);
     Value &a = vm->peek(1);
     if (NARI_LIKELY(a.is_mutable_heap_string())) {
-        static_cast<StringObj *>(a.heap_ptr())->invalidate_field_cache();
-        append_concat_rhs(a.get_string(), b);
-        // `a` keeps its existing StringObj (already rooted on the stack); no new
-        // allocation, so no safepoint needed here.
+        auto *so = static_cast<StringObj *>(a.heap_ptr());
+        so->invalidate_field_cache();
+        append_concat_rhs(so->s, b);
+        so->cached_data = so->s.data();
+        so->cached_len = so->s.size();
+        // `a` keeps its rooted StringObj, so no allocation or safepoint is needed.
         vm->stack.pop_back();
         return;
     }
@@ -494,14 +773,20 @@ void jit_str_append_slot(VM *vm, uint32_t idx) {
     }
     Value &slot = *slot_ptr;
     if (slot.is_mutable_heap_string()) {
-        static_cast<StringObj *>(slot.heap_ptr())->invalidate_field_cache();
-        std::string &dst = slot.get_string();
+        auto *so = static_cast<StringObj *>(slot.heap_ptr());
+        so->invalidate_field_cache();
+        std::string &dst = so->s;
         if (rhs.is_sso()) {
             append_sso_string(dst, rhs);
         } else if (rhs.is_string()) {
             dst += ((const Value &)rhs).get_string();
         } else {
             slot = Value::make_string(slot.to_string() + rhs.to_string());
+            so = nullptr;
+        }
+        if (so != nullptr) {
+            so->cached_data = dst.data();
+            so->cached_len = dst.size();
         }
     } else {
         slot = Value::make_string(slot.to_string() + rhs.to_string());
@@ -520,11 +805,15 @@ void jit_format_value(VM *vm, uint32_t spec_idx) {
     vm->jit_safepoint();
 }
 
-#define DEFINE_BIT_BINOP(name, op, rhs_expr)               \
-    void name(VM *vm) {                                    \
-        int64_t val = vm->peek(0).get_int();               \
-        vm->stack.pop_back();                              \
-        vm->peek(0).set_int(vm->peek(0).get_int() op(rhs_expr)); \
+static inline int64_t jit_value_as_int(const Value &v) noexcept {
+    return v.is_int() ? v.get_int() : safe_double_to_i64(v.as_number());
+}
+
+#define DEFINE_BIT_BINOP(name, op, rhs_expr)                                                                                                                   \
+    void name(VM *vm) {                                                                                                                                        \
+        int64_t val = jit_value_as_int(vm->peek(0));                                                                                                           \
+        vm->stack.pop_back();                                                                                                                                  \
+        vm->peek(0).set_int(jit_value_as_int(vm->peek(0)) op(rhs_expr));                                                                                       \
     }
 
 DEFINE_BIT_BINOP(jit_bit_and, &, val)
@@ -532,7 +821,7 @@ DEFINE_BIT_BINOP(jit_bit_or, |, val)
 DEFINE_BIT_BINOP(jit_bit_xor, ^, val)
 
 void jit_bit_not(VM *vm) {
-    vm->peek(0).set_int(~vm->peek(0).get_int());
+    vm->peek(0).set_int(~jit_value_as_int(vm->peek(0)));
 }
 
 // mask the shift count to [0, 63]
@@ -606,6 +895,9 @@ static NARI_ALWAYS_INLINE bool jit_values_equal(const Value &a, const Value &b) 
             }
             return jit_strict_strings_equal(static_cast<StringObj *>(a_heap), static_cast<StringObj *>(b_heap));
         }
+        if (a_heap->type_tag == ValueTag::Object || b_heap->type_tag == ValueTag::Object) {
+            return Value::values_equal(a, b);
+        }
         return false;
     }
     if (a_tag == Value::TAG_INT && b_tag == Value::TAG_INT) {
@@ -659,13 +951,13 @@ static NARI_ALWAYS_INLINE bool jit_values_strict_equal(const Value &a, const Val
     return a_tag == b_tag && a._raw == b._raw;
 }
 
-#define DEFINE_CMP_HELPER(name, expr) \
-    void name(VM *vm) {               \
-        Value &b = vm->peek(0);       \
-        Value &a = vm->peek(1);       \
-        bool r = (expr);              \
-        vm->stack.pop_back();         \
-        a.set_bool(r);                \
+#define DEFINE_CMP_HELPER(name, expr)                                                                                                                          \
+    void name(VM *vm) {                                                                                                                                        \
+        Value &b = vm->peek(0);                                                                                                                                \
+        Value &a = vm->peek(1);                                                                                                                                \
+        bool r = (expr);                                                                                                                                       \
+        vm->stack.pop_back();                                                                                                                                  \
+        a.set_bool(r);                                                                                                                                         \
     }
 
 DEFINE_CMP_HELPER(jit_eq, jit_values_equal(a, b))
@@ -693,15 +985,20 @@ int64_t jit_check_none(VM *vm) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, cold))
+NARI_ATTR_NOINLINE NARI_ATTR_COLD
 #endif
-static void
-jit_call_depth_overflow(VM *vm) {
+    static void
+    jit_call_depth_overflow(VM *vm) {
     Value err = Value::make_string("Stack Overflow: maximum call-depth exceeded!");
     bool caught = vm->dispatch_throw(err);
     vm->has_error = !caught;
     vm->jit_bail = true;
 }
+
+#ifndef NARI_AOT_NO_INTERPRETER
+static const bool g_call_census = getenv("NARI_CALL_CENSUS") != nullptr;
+static const bool g_dc_census = getenv("NARI_DC_CENSUS") != nullptr;
+#endif
 
 static NARI_ALWAYS_INLINE void jit_check_call_depth(VM *vm) {
     // Both pointers are within the allocated frame array. Forming
@@ -790,10 +1087,10 @@ void jit_call(VM *vm, uint32_t argc);
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx);
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, cold))
+NARI_ATTR_NOINLINE NARI_ATTR_COLD
 #endif
-static void
-jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
+    static void
+    jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t slot_base) {
     Value &func_val = vm->stack[slot_base];
     if (func_val.is_delegate()) {
         jit_call(vm, argc);
@@ -809,11 +1106,114 @@ jit_call_non_function(VM *vm, uint32_t argc, uint32_t callee_label_idx, size_t s
                                                      : "other";
     std::string actual_value = func_val.to_string();
     vm->stack.resize(slot_base);
-    vm->runtime_panic(
-        Value::make_string("called a non-function value '" + vm->chunk->strings[callee_label_idx] + "' (type " + actual_type + ", value " + actual_value + ")")
-    );
+    const std::string &callee_name = vm->chunk->strings[callee_label_idx];
+    vm->runtime_panic(Value::make_string("called a non-function value '" + callee_name + "' (type " + actual_type + ", value " + actual_value + ")"));
     vm->jit_bail = true;
 }
+
+#ifndef NARI_AOT_NO_INTERPRETER
+namespace {
+struct CallCensus {
+    std::unordered_map<std::string, uint64_t> counts;
+    ~CallCensus() {
+        if (counts.empty()) {
+            return;
+        }
+        std::vector<std::pair<std::string, uint64_t>> v(counts.begin(), counts.end());
+        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+        uint64_t total = 0;
+        for (const auto &e : v) {
+            total += e.second;
+        }
+        fprintf(stderr, "\n=== dynamic call census (total %llu) ===\n", static_cast<unsigned long long>(total));
+        size_t n = v.size() < 40 ? v.size() : 40;
+        for (size_t i = 0; i < n; i++) {
+            fprintf(
+                stderr,
+                "%10llu  %5.2f%%  %s\n",
+                static_cast<unsigned long long>(v[i].second),
+                100.0 * static_cast<double>(v[i].second) / static_cast<double>(total),
+                v[i].first.c_str()
+            );
+        }
+    }
+};
+} // namespace
+
+static void jit_call_census_record(const FunctionData &fd) {
+    static CallCensus census;
+    const std::string &nm = fd.name;
+    census.counts[nm.empty() ? std::string("<anon>") : nm]++;
+}
+
+// direct-call blocker census
+// For every dynamic call that reached the generic path, bucket the reason resolve_direct_callee() would have refused it.
+namespace {
+struct DcCensus {
+    uint64_t total = 0, native = 0, no_meta = 0, rest = 0, cap0 = 0, argc_gt4 = 0, arity = 0;
+    uint64_t fill[9] = {}; // fill[i] = locals-argc == i, i>=8 lumps the tail into fill[8]
+    uint64_t eligible = 0;
+    ~DcCensus() {
+        if (total == 0) {
+            return;
+        }
+        fprintf(stderr, "\n=== direct-call blocker census (total %llu) ===\n", static_cast<unsigned long long>(total));
+        auto p = [&](const char *n, uint64_t v) {
+            fprintf(stderr, "%12llu  %5.2f%%  %s\n", static_cast<unsigned long long>(v), 100.0 * static_cast<double>(v) / static_cast<double>(total), n);
+        };
+        p("native_kind (intrinsic)", native);
+        p("no jit_meta / not user fn", no_meta);
+        p("rest param", rest);
+        p("Capture0 inline kind", cap0);
+        p("argc > 4", argc_gt4);
+        p("arity mismatch", arity);
+        p("eligible today (fill<=8)", eligible);
+        for (int i = 0; i < 9; i++) {
+            char buf[64];
+            snprintf(buf, sizeof buf, i == 8 ? "  locals-argc >= 8" : "  locals-argc == %d", i);
+            p(buf, fill[i]);
+        }
+    }
+};
+} // namespace
+
+static void jit_dc_census_record(const FunctionData &fd, uint32_t argc) {
+    static DcCensus c;
+    c.total++;
+    if (fd.jit_func_idx < 0 || fd.jit_meta == nullptr) {
+        c.no_meta++;
+        return;
+    }
+    if (fd.jit_rest_param_index >= 0) {
+        c.rest++;
+        return;
+    }
+    if (fd.jit_inline_kind == JitInlineKind::Capture0) {
+        c.cap0++;
+        return;
+    }
+    if (argc > 4) {
+        c.argc_gt4++;
+        return;
+    }
+    if (static_cast<uint32_t>(fd.jit_param_count) != argc || fd.jit_locals_count < argc) {
+        c.arity++;
+        return;
+    }
+    const uint32_t fillcount = fd.jit_locals_count - argc;
+    c.fill[fillcount < 8 ? fillcount : 8]++;
+    if (fillcount <= 8) {
+        c.eligible++;
+    }
+}
+#endif // !NARI_AOT_NO_INTERPRETER
+
+// fast-dispatch call when caller loaded the function from a variable (not a statically-resolved global)
+// Diagnostic only (NARI_CALL_CENSUS=1): which callees dominate dynamic dispatch.
+// Reports callee execution counts for JIT intrinsic decisions.
+#ifndef NARI_AOT_NO_INTERPRETER
+static void jit_call_census_record(const FunctionData &fd);
+#endif
 
 static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx) {
     jit_check_call_depth(vm);
@@ -822,11 +1222,57 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
 
     Value &func_val = vm->stack[slot_base];
     if (!func_val.is_function()) {
+        // A class name string constructs an instance.
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (func_val.is_string() && vm->aot_instantiate_class) {
+            const std::string &class_name = func_val.get_string();
+            uint64_t out = 0;
+            if (vm->aot_instantiate_class(vm, class_name.data(), class_name.size(), vm->stack.data() + args_base, argc, &out)) {
+                vm->stack.resize(slot_base);
+                vm->push(Value::from_raw(out));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#else
+        if (func_val.is_string()) {
+            std::string class_name = func_val.get_string();
+            if (Parser::get_registered_class(class_name)) {
+                std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+                vm->stack.resize(slot_base);
+                Value result = vm->instantiate_class(class_name, std::move(args));
+                vm->push(std::move(result));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#endif
         jit_call_non_function(vm, argc, callee_label_idx, slot_base);
         return;
     }
     FunctionData &fd = func_val.get_function();
     const int32_t fidx = fd.jit_func_idx;
+
+    if (fd.variant_method_fn) {
+        Value *argv = argc > 0 ? &vm->stack[args_base] : nullptr;
+        Value result = fd.variant_method_fn(vm, fd.variant_method_id, Value::none(), argv, argc);
+        vm->stack[slot_base] = std::move(result);
+        vm->stack.storage_end = vm->stack.storage_begin + slot_base + 1;
+        jit_abort_on_runtime_error(vm);
+        jit_deliver_pending_throw(vm);
+        return;
+    }
+
+#ifndef NARI_AOT_NO_INTERPRETER
+    if (NARI_UNLIKELY(g_call_census)) {
+        jit_call_census_record(fd);
+    }
+    if (NARI_UNLIKELY(g_dc_census)) {
+        jit_dc_census_record(fd, argc);
+    }
+#endif
 
     if (fd.jit_inline_kind == JitInlineKind::Capture0 && fd.jit_capture0_raw) {
         Value result = *fd.jit_capture0_raw;
@@ -848,7 +1294,7 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
             jit_call(vm, argc);
             return;
         }
-        const size_t locals_needed = meta_cached ? fd.jit_locals_count : func->var_names.size();
+        const size_t locals_needed = meta_cached ? fd.jit_locals_count : func->num_locals();
         const size_t param_count = meta_cached ? static_cast<size_t>(fd.jit_param_count) : static_cast<size_t>(func->param_count);
         Value closure_root = func_val;
 
@@ -886,13 +1332,20 @@ static void jit_call_value_impl(VM *vm, uint32_t argc, uint32_t callee_label_idx
         // Push the call frame and retain captures for the frame's lifetime.
         CallFrame &frame = vm->push_jit_frame(func, slot_base, closure_root);
 
-        auto compiled = vm->jit()->method_entry(static_cast<uint32_t>(fidx));
+        auto compiled = func->jit_entry;
+#if !defined(NARI_AOT_NO_INTERPRETER)
         if (NARI_UNLIKELY(!compiled)) {
-            auto *prev_captures = vm->jit_captures_raw;
-            vm->jit_captures_raw = fd.jit_captures_raw;
-            vm->note_jit_callee(static_cast<uint32_t>(fidx)); // count + compile hot callees reached only via JIT
-            vm->jit_captures_raw = prev_captures;
-            compiled = vm->jit()->method_entry(static_cast<uint32_t>(fidx));
+            if (auto *jsession = vm->jit()) {
+                auto *prev_captures = vm->jit_captures_raw;
+                vm->jit_captures_raw = fd.jit_captures_raw;
+                vm->note_jit_callee(static_cast<uint32_t>(fidx)); // count + compile hot callees reached only via JIT
+                vm->jit_captures_raw = prev_captures;
+                compiled = jsession->method_entry(static_cast<uint32_t>(fidx));
+            }
+        }
+#endif
+        if (compiled) {
+            func->jit_entry = compiled;
         }
         if (NARI_LIKELY(compiled != nullptr)) {
             if (NARI_LIKELY(fd.jit_captures_raw == nullptr && vm->jit_captures_raw == nullptr)) {
@@ -963,18 +1416,10 @@ void jit_call_typeof(VM *vm) {
     vm->jit_safepoint();
 }
 
-static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
-    if (NARI_UNLIKELY(!d || !d->handler.is_object())) {
-        return false;
-    }
+static NARI_ATTR_NOINLINE NARI_ATTR_COLD bool
+jit_invoke_delegate_trap_slow(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
     const ObjectObj *h = d->handler.get_obj_ptr();
-    if (NARI_UNLIKELY(h->dict_mode || h->lazy_field_mask != 0 || d->trap_shape != h->shape)) {
-        return false;
-    }
     const int32_t slot = d->trap_slots[trap_id];
-    if (NARI_UNLIKELY(slot < 0)) {
-        return false;
-    }
     const Value &trap = h->fields[static_cast<size_t>(slot)];
     if (NARI_UNLIKELY(!trap.is_function())) {
         return false;
@@ -984,13 +1429,32 @@ static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateDat
         return false;
     }
     FunctionMeta *fast_func = &vm->chunk->functions[static_cast<uint32_t>(fn.jit_func_idx)];
+    if (NARI_LIKELY(fast_func->aot_fast_entry != nullptr && argc <= 3 && fast_func->rest_param_index < 0 && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
+        d->trap_fn_raw[trap_id] = trap.raw_bits();
+        d->trap_fast_entry[trap_id] = reinterpret_cast<void *>(fast_func->aot_fast_entry);
+        if (trap_id == 3) {
+            d->trap_call_no_escape = fast_func->param1_no_escape;
+        }
+        const uint64_t defv = Value::none().raw_bits();
+        const uint64_t a0 = argc > 0 ? args[0].raw_bits() : defv;
+        const uint64_t a1 = argc > 1 ? args[1].raw_bits() : defv;
+        const uint64_t a2 = argc > 2 ? args[2].raw_bits() : defv;
+        vm->jit_call_depth++;
+        const uint64_t rbits = fast_func->aot_fast_entry(vm, a0, a1, a2);
+        vm->jit_call_depth--;
+        if (NARI_UNLIKELY(vm->jit_bail)) {
+            return false;
+        }
+        out_res = Value::from_raw(rbits);
+        return true;
+    }
     auto fast_compiled = fast_func->jit_entry;
     if (NARI_UNLIKELY(fast_compiled == nullptr || fast_func->rest_param_index >= 0 || vm->gdb_nari_active)) {
         return false;
     }
     CallFrame *saved_frame_end = vm->frames.storage_end;
     Value *saved_stack_end = vm->stack.storage_end;
-    const size_t locals_needed = fast_func->var_names.size();
+    const size_t locals_needed = fast_func->num_locals();
     if (NARI_UNLIKELY(saved_frame_end >= vm->frames.storage_begin + MAX_CALL_DEPTH || saved_stack_end + locals_needed > vm->stack.storage_capacity)) {
         return false;
     }
@@ -1027,6 +1491,48 @@ static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateDat
     return true;
 }
 
+static NARI_ALWAYS_INLINE bool
+jit_invoke_delegate_trap_fast_raw(VM *vm, DelegateData *d, int trap_id, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t &out_bits) {
+    if (NARI_UNLIKELY(!d || !d->handler.is_object())) {
+        return false;
+    }
+    const ObjectObj *h = d->handler.get_obj_ptr();
+    if (NARI_UNLIKELY(h->dict_mode || h->lazy_field_mask != 0 || d->trap_shape != h->shape)) {
+        return false;
+    }
+    const int32_t slot = d->trap_slots[trap_id];
+    if (NARI_UNLIKELY(slot < 0)) {
+        return false;
+    }
+    const Value &trap = h->fields[static_cast<size_t>(slot)];
+    if (NARI_LIKELY(trap.raw_bits() == d->trap_fn_raw[trap_id] && d->trap_fast_entry[trap_id] != nullptr && !vm->gdb_nari_active && vm->jit_call_depth < 512)) {
+        vm->jit_call_depth++;
+        const uint64_t rbits = reinterpret_cast<AotFastFn>(d->trap_fast_entry[trap_id])(vm, a0, a1, a2);
+        vm->jit_call_depth--;
+        if (NARI_UNLIKELY(vm->jit_bail)) {
+            return false;
+        }
+        out_bits = rbits;
+        return true;
+    }
+    return false;
+}
+
+static NARI_ALWAYS_INLINE bool jit_invoke_delegate_trap_fast(VM *vm, DelegateData *d, int trap_id, const Value *args, size_t argc, Value &out_res) {
+    if (NARI_LIKELY(argc <= 3)) {
+        const uint64_t defv = Value::none().raw_bits();
+        const uint64_t a0 = argc > 0 ? args[0].raw_bits() : defv;
+        const uint64_t a1 = argc > 1 ? args[1].raw_bits() : defv;
+        const uint64_t a2 = argc > 2 ? args[2].raw_bits() : defv;
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, trap_id, a0, a1, a2, rbits))) {
+            out_res = Value::from_raw(rbits);
+            return true;
+        }
+    }
+    return jit_invoke_delegate_trap_slow(vm, d, trap_id, args, argc, out_res);
+}
+
 // handles the full OP_CALL: pop args, pop func, dispatch, run callee to completion
 static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr) {
     jit_check_call_depth(vm);
@@ -1036,9 +1542,37 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
     Value func = vm->stack[args_base - 1]; // func_val sits just below the args
 
     if (!func.is_function()) {
+        // A class name string constructs an instance.
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (func.is_string() && vm->aot_instantiate_class) {
+            const std::string &class_name = func.get_string();
+            uint64_t out = 0;
+            if (vm->aot_instantiate_class(vm, class_name.data(), class_name.size(), vm->stack.data() + args_base, argc, &out)) {
+                vm->stack.resize(args_base - 1);
+                vm->push(Value::from_raw(out));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#else
+        if (func.is_string()) {
+            std::string class_name = func.get_string();
+            if (Parser::get_registered_class(class_name)) {
+                std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+                vm->stack.resize(args_base - 1);
+                Value result = vm->instantiate_class(class_name, std::move(args));
+                vm->push(std::move(result));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                return;
+            }
+        }
+#endif
         // Delegate call trap: d(args) -> handler.call(target, [args]).
         // After the is_function() fast path so ordinary calls are untouched
         if (func.is_delegate()) {
+#ifndef NARI_AOT_NO_INTERPRETER
             DelegateData *d = func.get_delegate();
             Value result;
             Value arr = Value::make_array(vm->stack.data() + args_base, argc);
@@ -1049,6 +1583,14 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
             vm->stack[args_base - 1] = std::move(result);
             vm->stack.storage_end = vm->stack.storage_begin + args_base;
             return;
+#else
+            if (vm->aot_delegate_call) {
+                uint64_t bits = vm->aot_delegate_call(vm, func.raw_bits(), vm->stack.data() + args_base, argc);
+                vm->stack[args_base - 1] = Value::from_raw(bits);
+                vm->stack.storage_end = vm->stack.storage_begin + args_base;
+                return;
+            }
+#endif
         }
         vm->stack.resize(args_base - 1); // pop args + func
         vm->runtime_panic(Value::make_string("attempt to call non-function value: " + func.to_string()));
@@ -1061,10 +1603,30 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
 
     // Enum variant ctor: build a variant value directly (no call overhead).
     if (fdata.variant_id) {
+#ifdef NARI_AOT_NO_INTERPRETER
+        if (vm->aot_make_variant) {
+            Value *argv = (argc > 0) ? &vm->stack[args_base] : nullptr;
+            uint64_t bits = vm->aot_make_variant(vm, fdata.variant_id, argv, argc);
+            vm->stack.resize(args_base - 1); // pop args + func
+            vm->push(Value::from_raw(bits));
+        }
+#else
         Value *argv = (argc > 0) ? &vm->stack[args_base] : nullptr;
         Value result = vm->runtime->make_variant_value(fdata.variant_id, argv, argc);
         vm->stack.resize(args_base - 1); // pop args + func
         vm->push(result);
+#endif
+        return;
+    }
+
+    if (fdata.variant_method_fn) {
+        Value recv = receiver ? *receiver : Value::none();
+        Value *argv = argc > 0 ? &vm->stack[args_base] : nullptr;
+        Value result = fdata.variant_method_fn(vm, fdata.variant_method_id, recv, argv, argc);
+        vm->stack.resize(args_base - 1);
+        vm->push(std::move(result));
+        jit_abort_on_runtime_error(vm);
+        jit_deliver_pending_throw(vm);
         return;
     }
 
@@ -1098,11 +1660,11 @@ static void jit_call_impl(VM *vm, uint32_t argc, const Value *receiver = nullptr
             return;
         }
 
-        auto fit = vm->func_indices.find(fname);
-        if (fit == vm->func_indices.end()) {
+        uint32_t fit_idx = 0;
+        if (!vm->lookup_function_index(fname, fit_idx)) {
             user_idx = -1; // not a user bytecode function; fall to func_ptr path
         } else {
-            user_idx = static_cast<int32_t>(fit->second);
+            user_idx = static_cast<int32_t>(fit_idx);
             // Populate the IC for future calls (jit_func_idx is a mutable cache field).
             fdata.jit_func_idx = user_idx;
         }
@@ -1167,6 +1729,9 @@ void jit_call_spread(VM *vm, uint32_t callee_label_idx) {
 }
 
 void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
+    if (NARI_UNLIKELY(vm->method_ic_state.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     const std::string &method_name = vm->chunk->strings[method_name_idx];
     const size_t stack_top = vm->stack.size();
     const size_t args_base = stack_top - argc;
@@ -1215,11 +1780,74 @@ void jit_call_method(VM *vm, uint32_t method_name_idx, uint32_t argc) {
         // Fallback: own field shadowing or slow class method resolution.
         method = inst->get_field(method_name);
         if (!method) {
-            std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+            NariVec<Value> args(vm->stack.begin() + args_base, vm->stack.end());
             vm->stack.resize(obj_idx);
             vm->push(vm->call_class_method(inst, method_name, std::move(args)));
             jit_finish_call(vm);
             return;
+        }
+    } else if (obj.is_string() && !Parser::get_all_registered_classes().empty()) {
+        // Static class method call, ClassName.method(args)
+        std::string class_name = obj.get_string();
+        const nari::ClassDecl *class_decl = Parser::get_registered_class(class_name);
+        if (class_decl) {
+            const nari::ClassMethod *found = nullptr;
+            for (const auto &m : class_decl->methods) {
+                if (m.name == method_name && m.is_static) {
+                    found = &m;
+                    break;
+                }
+            }
+            if (found) {
+                NariVec<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+                vm->stack.resize(obj_idx);
+                Value result = Value::none();
+                auto mit = vm->chunk->method_func_idx.find(found);
+                if (mit != vm->chunk->method_func_idx.end()) {
+                    ClassInstancePtr saved_inst = vm->current_instance;
+                    std::string saved_cls = vm->current_class_name;
+                    vm->current_instance = nullptr;
+                    vm->current_class_name = class_name;
+                    result = vm->call_class_function_sync(mit->second, args.data(), args.size(), nullptr);
+                    vm->current_instance = saved_inst;
+                    vm->current_class_name = std::move(saved_cls);
+                }
+                vm->push(std::move(result));
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                vm->jit_safepoint();
+                return;
+            }
+            vm->ensure_static_fields_inited_for_jit(class_name, class_decl);
+            std::string key = class_name + "." + method_name;
+            auto &sf = Parser::get_static_fields();
+            auto sit = sf.find(key);
+            if (sit != sf.end() && sit->second.is_function()) {
+                std::vector<Value> args(vm->stack.begin() + args_base, vm->stack.end());
+                Value func = sit->second;
+                vm->stack.resize(obj_idx);
+                const FunctionData &fn = func.get_function();
+                ScriptRuntime::BuiltinFn builtin_fn = fn.jit_builtin_id ? ScriptRuntime::jit_builtin_table()[fn.jit_builtin_id] : nullptr;
+                if (builtin_fn) {
+                    vm->push(vm->call_builtin_member(builtin_fn, args.data(), args.size()));
+                } else {
+                    auto bit = vm->builtins.find(fn.name);
+                    if (bit != vm->builtins.end()) {
+                        vm->push(vm->call_builtin(fn.name, args.data(), args.size()));
+                    } else {
+                        uint32_t fit_idx = 0;
+                        if (vm->lookup_function_index(fn.name, fit_idx)) {
+                            vm->call_user_function(fit_idx, args, nullptr, fn.captures);
+                        } else {
+                            vm->push(Value::none());
+                        }
+                    }
+                }
+                jit_abort_on_runtime_error(vm);
+                jit_deliver_pending_throw(vm);
+                vm->jit_safepoint();
+                return;
+            }
         }
     } else if (obj.is_object()) {
         ObjectObj *method_obj = obj.get_obj_ptr();
@@ -1398,6 +2026,10 @@ void jit_method_length(VM *vm) {
         receiver = Value::make_int(static_cast<int64_t>(receiver.get_string().size()));
         return;
     }
+    if (receiver.is_bytes()) {
+        receiver = Value::make_int(static_cast<int64_t>(receiver.get_bytes().size()));
+        return;
+    }
     if (jit_try_shadow_method(vm, "length", 0)) {
         return;
     }
@@ -1461,8 +2093,7 @@ void jit_call_to_number(VM *vm) {
         if (NARI_LIKELY(!s.empty() && ((s[0] >= '0' && s[0] <= '9') || s[0] == '-'))) {
             int64_t iv = 0;
             const char *last = s.data() + s.size();
-            auto [p, ec] = std::from_chars(s.data(), last, iv);
-            if (NARI_LIKELY(ec == std::errc() && p == last)) {
+            if (NARI_LIKELY(nari_small_num::parse_i64(s.data(), last, iv))) {
                 vm->peek(1) = Value::make_int_checked(iv);
                 vm->stack.pop_back();
                 return;
@@ -1482,6 +2113,224 @@ void jit_call_to_number(VM *vm) {
     vm->stack.pop_back();
 }
 
+// AOT object and delegate helpers.
+NARI_ATTR_ALWAYS_INLINE int32_t aot_obj_has_key_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+    Value recv = Value::from_raw(obj_bits);
+    Value key = Value::from_raw(key_bits);
+    if (NARI_LIKELY(recv.is_object() && key.is_string())) {
+        const ObjectObj *o = recv.get_obj_ptr();
+        auto *sk = static_cast<StringObj *>(key.heap_ptr());
+        if (NARI_LIKELY(o->dict_mode)) {
+            if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+                sk->field_id = intern_field(sk->s);
+            }
+            return o->dict_has_cached(sk) ? 1 : 0;
+        }
+        if (NARI_LIKELY(sk->cached_shape == o->shape)) {
+            return 1;
+        }
+        if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+            sk->field_id = intern_field(sk->s);
+        }
+        const uint32_t slot = o->shape->slot_of(sk->field_id);
+        if (slot != ObjectShape::NoSlot) {
+            sk->cached_shape = o->shape;
+            sk->cached_slot = slot;
+            return 1;
+        }
+        return 0;
+    }
+    if (recv.is_delegate()) {
+        DelegateData *d = recv.get_delegate();
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 2, d->target.raw_bits(), key_bits, Value::none().raw_bits(), rbits))) {
+            const Value res = Value::from_raw(rbits);
+            return (NARI_LIKELY(res.is_bool()) ? res.get_bool() : res.as_bool()) ? 1 : 0;
+        }
+        Value trap_args[2] = {d->target, key};
+        Value res;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 2, trap_args, 2, res))) {
+            return (NARI_LIKELY(res.is_bool()) ? res.get_bool() : res.as_bool()) ? 1 : 0;
+        }
+    }
+    return -1;
+}
+
+NARI_ATTR_ALWAYS_INLINE uint64_t aot_obj_get_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits) {
+    Value obj = Value::from_raw(obj_bits);
+    Value key = Value::from_raw(key_bits);
+    if (NARI_LIKELY(obj.is_object() && key.is_string())) {
+        ObjectObj *o = obj.get_obj_ptr();
+        auto *sk = static_cast<StringObj *>(key.heap_ptr());
+        if (NARI_LIKELY(o->dict_mode)) {
+            if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+                sk->field_id = intern_field(sk->s);
+            }
+            const Value *v = o->dict_get_cached(sk);
+            return v ? v->raw_bits() : Value::none().raw_bits();
+        }
+        if (NARI_LIKELY(o->lazy_field_mask == 0)) {
+            if (NARI_LIKELY(sk->cached_shape == o->shape)) {
+                return o->fields[sk->cached_slot].raw_bits();
+            }
+            if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+                sk->field_id = intern_field(sk->s);
+            }
+            const uint32_t slot = o->shape->slot_of(sk->field_id);
+            if (slot != ObjectShape::NoSlot) {
+                sk->cached_shape = o->shape;
+                sk->cached_slot = slot;
+                return o->fields[slot].raw_bits();
+            }
+            return Value::none().raw_bits();
+        }
+    }
+    if (obj.is_delegate()) {
+        DelegateData *d = obj.get_delegate();
+        uint64_t rbits = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 0, d->target.raw_bits(), key_bits, Value::none().raw_bits(), rbits))) {
+            return rbits;
+        }
+        Value trap_args[2] = {d->target, key};
+        Value res;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 0, trap_args, 2, res))) {
+            return res.raw_bits();
+        }
+    }
+    return UINT64_MAX;
+}
+
+NARI_ATTR_ALWAYS_INLINE int32_t aot_obj_set_raw(VM *vm, uint64_t obj_bits, uint64_t key_bits, uint64_t val_bits) {
+    Value obj = Value::from_raw(obj_bits);
+    Value key = Value::from_raw(key_bits);
+    if (NARI_LIKELY(obj.is_object() && key.is_string())) {
+        ObjectObj *o = obj.get_obj_ptr();
+        if (NARI_UNLIKELY(o->frozen)) {
+            return 1;
+        }
+        auto *sk = static_cast<StringObj *>(key.heap_ptr());
+        if (NARI_LIKELY(o->dict_mode)) {
+            if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+                sk->field_id = intern_field(sk->s);
+            }
+            o->dict_set_cached(sk, Value::from_raw(val_bits));
+            return 1;
+        }
+        if (NARI_LIKELY(o->lazy_field_mask == 0 && sk->cached_shape == o->shape)) {
+            o->fields[sk->cached_slot] = Value::from_raw(val_bits);
+            return 1;
+        }
+        if (NARI_UNLIKELY(sk->field_id == UINT32_MAX)) {
+            sk->field_id = intern_field(sk->s);
+        }
+        o->set_field_by_id(sk->field_id, Value::from_raw(val_bits));
+        return 1;
+    }
+    if (obj.is_delegate()) {
+        DelegateData *d = obj.get_delegate();
+        uint64_t ignored = 0;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_fast_raw(vm, d, 1, d->target.raw_bits(), key_bits, val_bits, ignored))) {
+            return 1;
+        }
+        Value trap_args[3] = {d->target, key, Value::from_raw(val_bits)};
+        Value res;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 1, trap_args, 3, res))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+uint64_t aot_call_delegate_3_raw(VM *vm, uint64_t callee_bits, uint64_t a0, uint64_t a1, uint64_t a2) {
+    Value callee = Value::from_raw(callee_bits);
+    if (NARI_LIKELY(callee.is_delegate())) {
+        DelegateData *d = callee.get_delegate();
+        // validate the trap entry before allocating the args array
+        if (NARI_LIKELY(d && d->handler.is_object())) {
+            const ObjectObj *h = d->handler.get_obj_ptr();
+            const int32_t slot = d->trap_slots[3];
+            if (NARI_LIKELY(
+                    !h->dict_mode && h->lazy_field_mask == 0 && d->trap_shape == h->shape && slot >= 0 &&
+                    h->fields[static_cast<size_t>(slot)].raw_bits() == d->trap_fn_raw[3] && d->trap_fast_entry[3] != nullptr && !vm->gdb_nari_active &&
+                    vm->jit_call_depth < 512
+                )) {
+                static constexpr size_t kScratchDepth = 4;
+                thread_local uint32_t scratch_depth = 0;
+                thread_local ArrayObj scratch_arrs[kScratchDepth];
+                const bool use_scratch = d->trap_call_no_escape && scratch_depth < kScratchDepth && !Value::from_raw(a0).is_heap() &&
+                                         !Value::from_raw(a1).is_heap() && !Value::from_raw(a2).is_heap();
+                if (NARI_LIKELY(use_scratch)) {
+                    ArrayObj *arr_obj = &scratch_arrs[scratch_depth++];
+                    arr_obj->type_tag = ValueTag::Array;
+                    if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) {
+                        arr_obj->v.reserve(3);
+                    }
+                    Value *dst = arr_obj->v.storage_begin;
+                    dst[0] = Value::from_raw(a0);
+                    dst[1] = Value::from_raw(a1);
+                    dst[2] = Value::from_raw(a2);
+                    arr_obj->v.storage_end = dst + 3;
+                    const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
+                    vm->jit_call_depth++;
+                    const uint64_t rbits = reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+                    vm->jit_call_depth--;
+                    scratch_depth--;
+                    if (NARI_UNLIKELY(vm->jit_bail)) {
+                        return UINT64_MAX;
+                    }
+                    return rbits;
+                }
+                auto &gc = GarbageCollector::instance();
+                ArrayObj *arr_obj = gc.pop_recycled_array();
+                if (NARI_UNLIKELY(!arr_obj)) {
+                    arr_obj = new ArrayObj();
+                    arr_obj->type_tag = ValueTag::Array;
+                }
+                if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) {
+                    arr_obj->v.reserve(3);
+                }
+                Value *dst = arr_obj->v.storage_begin;
+                dst[0] = Value::from_raw(a0);
+                dst[1] = Value::from_raw(a1);
+                dst[2] = Value::from_raw(a2);
+                arr_obj->v.storage_end = dst + 3;
+                gc.track_new_fast(arr_obj, static_cast<uint32_t>(sizeof(ArrayObj)));
+                const uint64_t arr_bits = Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj);
+                vm->jit_call_depth++;
+                const uint64_t rbits = reinterpret_cast<AotFastFn>(d->trap_fast_entry[3])(vm, d->target.raw_bits(), arr_bits, Value::none().raw_bits());
+                vm->jit_call_depth--;
+                if (NARI_UNLIKELY(vm->jit_bail)) {
+                    return UINT64_MAX;
+                }
+                return rbits;
+            }
+        }
+        // slow fallback allocates once and calls jit_invoke_delegate_trap_slow
+        auto &gc = GarbageCollector::instance();
+        ArrayObj *arr_obj = gc.pop_recycled_array();
+        if (NARI_UNLIKELY(!arr_obj)) {
+            arr_obj = new ArrayObj();
+            arr_obj->type_tag = ValueTag::Array;
+        }
+        if (NARI_UNLIKELY(arr_obj->v.capacity() < 3)) {
+            arr_obj->v.reserve(3);
+        }
+        Value *dst = arr_obj->v.storage_begin;
+        dst[0] = Value::from_raw(a0);
+        dst[1] = Value::from_raw(a1);
+        dst[2] = Value::from_raw(a2);
+        arr_obj->v.storage_end = dst + 3;
+        gc.track_new_fast(arr_obj, static_cast<uint32_t>(sizeof(ArrayObj)));
+        Value arr = Value::from_raw(Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(arr_obj));
+        Value trap_args[2] = {d->target, arr};
+        Value res;
+        if (NARI_LIKELY(jit_invoke_delegate_trap_slow(vm, d, 3, trap_args, 2, res))) {
+            return res.raw_bits();
+        }
+    }
+    return UINT64_MAX;
+}
+
 void jit_substr_to_number(VM *vm) {
     const Value &start_val = vm->peek(0);
     const Value &recv = vm->peek(1);
@@ -1493,8 +2342,7 @@ void jit_substr_to_number(VM *vm) {
             const char *last = s.data() + s.size();
             if (NARI_LIKELY((*first >= '0' && *first <= '9') || *first == '-')) {
                 int64_t iv = 0;
-                auto [p, ec] = std::from_chars(first, last, iv);
-                if (NARI_LIKELY(ec == std::errc() && p == last)) {
+                if (NARI_LIKELY(nari_small_num::parse_i64(first, last, iv))) {
                     vm->peek(1) = Value::make_int_checked(iv);
                     vm->stack.pop_back();
                     return;
@@ -1516,8 +2364,7 @@ void jit_method_has_key(VM *vm) {
     if (recv.is_object() && key.is_string() && !key.is_sso()) {
         auto *sk = static_cast<StringObj *>(key.heap_ptr());
         const ObjectObj *o = recv.get_obj_ptr();
-        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot)
-                                              : o->has_field_by_id(jit_string_field_id(sk));
+        bool has = NARI_LIKELY(!o->dict_mode) ? (jit_lookup_obj_string_slot(o, sk) != ObjectShape::NoSlot) : o->has_field_by_id(jit_string_field_id(sk));
         vm->peek(1) = Value::make_bool(has);
         vm->stack.pop_back();
         return;
@@ -1707,13 +2554,19 @@ void jit_array_spread(VM *vm) {
         vm->has_error = true;
         return;
     }
+    auto &target = target_value.get_array();
+    if (iterable.is_bytes()) {
+        for (uint8_t byte : iterable.get_bytes()) {
+            target.push_back(Value::make_int(static_cast<int64_t>(byte)));
+        }
+        return;
+    }
     if (!iterable.is_array()) {
         fprintf(stderr, "Spread operator requires an iterable (array)\n");
         vm->has_error = true;
         return;
     }
 
-    auto &target = target_value.get_array();
     const auto &source = iterable.get_array();
     if (target_value.heap_ptr() == iterable.heap_ptr()) {
         std::vector<Value> copy(source.begin(), source.end());
@@ -1736,7 +2589,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     bool tracking = capture_count >= 1 && hit && hit->size() == static_cast<size_t>(capture_count);
     bool cacheable = true;
     auto detach_cache = [&](uint16_t upto) {
-        captures = std::make_shared<std::vector<CellRef>>(capture_count);
+        captures = make_captures(capture_count);
         for (uint16_t k = 0; k < upto; k++) {
             (*captures)[k] = (*hit)[k];
         }
@@ -1770,7 +2623,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
             detach_cache(i);
         }
         if (!captures) {
-            captures = std::make_shared<std::vector<CellRef>>(capture_count);
+            captures = make_captures(capture_count);
         }
         (*captures)[i] = std::move(cell);
     }
@@ -1786,7 +2639,7 @@ void jit_make_closure(VM *vm, void *site_ptr) {
     function.captures = std::move(captures);
     function.cache_jit_captures();
     function.jit_func_idx = static_cast<int32_t>(func_idx);
-    function.jit_locals_count = static_cast<uint32_t>(func->var_names.size());
+    function.jit_locals_count = func->num_locals();
     function.jit_meta = func;
     function.jit_param_count = static_cast<uint8_t>(func->param_count);
     function.jit_rest_param_index = static_cast<int8_t>(func->rest_param_index);
@@ -1804,6 +2657,17 @@ void jit_iter_array(VM *vm) {
     if (iterable.is_array()) {
         vm->push(std::move(iterable));
         return; // no allocation, so no safepoint needed
+    }
+    if (iterable.is_bytes()) {
+        std::vector<Value> elements;
+        const auto &data = iterable.get_bytes();
+        elements.reserve(data.size());
+        for (uint8_t byte : data) {
+            elements.push_back(Value::make_int(static_cast<int64_t>(byte)));
+        }
+        vm->push(Value::make_array(std::move(elements)));
+        vm->jit_safepoint();
+        return;
     }
     if (iterable.is_object()) {
         const ObjectObj *oobj = iterable.get_obj_ptr();
@@ -1832,7 +2696,16 @@ void jit_make_object_site(VM *vm, uint32_t size, void *site) {
 }
 
 // Fast register-ABI object literal allocation for compile-time-known shapes (1..4 fields).
-uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+static NARI_ATTR_NOINLINE NARI_ATTR_COLD ObjectObj *jit_make_object_shaped_alloc_slow(const ObjectShape *shape, uint32_t size, ObjectObj *oobj) {
+    if (oobj != nullptr) {
+        new (oobj) ObjectObj(shape, size);
+    } else {
+        oobj = new ObjectObj(shape, size);
+    }
+    return oobj;
+}
+
+NARI_ATTR_ALWAYS_INLINE uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
     const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
     ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());
     Value *dst;
@@ -1846,11 +2719,8 @@ uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64
         if (NARI_UNLIKELY(oobj->shape_version != size)) {
             oobj->shape_version = size;
         }
-    } else if (oobj != nullptr) {
-        new (oobj) ObjectObj(shape, size);
-        dst = oobj->inline_fields_ptr();
     } else {
-        oobj = new ObjectObj(shape, size);
+        oobj = jit_make_object_shaped_alloc_slow(shape, size, oobj);
         dst = oobj->inline_fields_ptr();
     }
     if (NARI_LIKELY(size == 4)) {
@@ -1873,6 +2743,39 @@ uint64_t jit_make_object_shaped_raw(const void *shape_ptr, uint32_t size, uint64
     return Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj);
 }
 
+NARI_ATTR_ALWAYS_INLINE uint64_t
+jit_make_object_shaped_raw6(const void *shape_ptr, uint32_t size, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3, uint64_t v4, uint64_t v5) {
+    const auto *shape = static_cast<const ObjectShape *>(shape_ptr);
+    ObjectObj *oobj = static_cast<ObjectObj *>(ObjectObj::pool.try_pop_fast());
+    Value *dst;
+    if (NARI_LIKELY(oobj != nullptr && oobj->gc_fast_obj == 1)) {
+        oobj->shape = shape;
+        dst = oobj->inline_fields_ptr();
+        oobj->fields.storage_end = dst + size;
+        if (NARI_UNLIKELY(oobj->shape_version != size)) {
+            oobj->shape_version = size;
+        }
+    } else if (oobj != nullptr) {
+        new (oobj) ObjectObj(shape, size);
+        dst = oobj->inline_fields_ptr();
+    } else {
+        oobj = new ObjectObj(shape, size);
+        dst = oobj->inline_fields_ptr();
+    }
+    dst[0] = Value::from_raw(v0);
+    dst[1] = Value::from_raw(v1);
+    dst[2] = Value::from_raw(v2);
+    dst[3] = Value::from_raw(v3);
+    if (size >= 5) {
+        dst[4] = Value::from_raw(v4);
+    }
+    if (size >= 6) {
+        dst[5] = Value::from_raw(v5);
+    }
+    GarbageCollector::instance().track_new_fast(oobj, static_cast<uint32_t>(sizeof(ObjectObj) + size * sizeof(Value)));
+    return Value::NB_HEAP_TAG | reinterpret_cast<uint64_t>(oobj);
+}
+
 void jit_safepoint_keep(VM *vm) {
     vm->jit_safepoint();
 }
@@ -1880,7 +2783,40 @@ void jit_safepoint_keep(VM *vm) {
 // ensure the VM value stack has headroom for `n` more entries before JIT code manually advances _M_finish to
 // batch-store
 void jit_reserve(VM *vm, uint32_t n) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    const size_t old_size = vm->stack.size();
+    const size_t old_cap = vm->stack.capacity();
+    const size_t need = old_size + static_cast<size_t>(n);
+    if (need <= old_cap) {
+        return;
+    }
+    size_t new_cap = old_cap ? old_cap * 2 : 128;
+    if (new_cap < need) {
+        new_cap = need;
+    }
+    if (new_cap < 128) {
+        new_cap = 128;
+    }
+    Value *mem = static_cast<Value *>(std::malloc(new_cap * sizeof(Value)));
+    if (!mem) {
+        std::abort();
+    }
+    const Value none = Value::none();
+    for (size_t i = old_size; i < new_cap; ++i) {
+        mem[i] = none;
+    }
+    if (old_size) {
+        std::memcpy(mem, vm->stack.data(), old_size * sizeof(Value));
+    }
+    if (old_cap && vm->stack.data()) {
+        std::free(vm->stack.data());
+    }
+    vm->stack.storage_begin = mem;
+    vm->stack.storage_end = mem + old_size;
+    vm->stack.storage_capacity = mem + new_cap;
+#else
     vm->stack.reserve(vm->stack.size() + static_cast<size_t>(n));
+#endif
 }
 
 void jit_get_index(VM *vm) {
@@ -1901,7 +2837,19 @@ void jit_get_index(VM *vm) {
     Value key = vm->pop();
     Value obj = vm->pop();
     jit_coerce_float_key_to_int(key);
-    if (obj.is_array()) {
+    if (obj.is_bytes()) {
+        const auto &data = obj.get_bytes();
+        if (key.is_int()) {
+            int64_t idx = key.get_int();
+            if (idx >= 0 && idx < static_cast<int64_t>(data.size())) {
+                vm->push(Value::make_int(static_cast<int64_t>(data[static_cast<size_t>(idx)])));
+            } else {
+                vm->push(Value::none());
+            }
+        } else {
+            vm->push(Value::none());
+        }
+    } else if (obj.is_array()) {
         auto *array_obj = static_cast<ArrayObj *>(obj.heap_ptr());
         auto &arr = array_obj->v;
         if (!key.is_int()) {
@@ -1984,7 +2932,27 @@ void jit_set_index(VM *vm) {
     Value key = vm->pop();
     Value obj = vm->pop();
     jit_coerce_float_key_to_int(key);
-    if (obj.is_array()) {
+    if (obj.is_bytes()) {
+        auto &data = obj.get_bytes();
+        if (!key.is_int()) {
+            fprintf(stderr, "TypeError: bytes index must be an integer\n");
+            vm->has_error = true;
+        } else if (!val.is_int() || val.get_int() < 0 || val.get_int() > 255) {
+            fprintf(stderr, "TypeError: byte value must be an integer in 0..255\n");
+            vm->has_error = true;
+        } else {
+            int64_t idx = key.get_int();
+            if (idx < 0) {
+                idx += static_cast<int64_t>(data.size());
+            }
+            if (idx < 0 || idx >= static_cast<int64_t>(data.size())) {
+                fprintf(stderr, "IndexError: bytes assignment index out of bounds (use push to grow)\n");
+                vm->has_error = true;
+            } else {
+                data[static_cast<size_t>(idx)] = static_cast<uint8_t>(val.get_int());
+            }
+        }
+    } else if (obj.is_array()) {
         auto *array_obj = static_cast<ArrayObj *>(obj.heap_ptr());
         auto &arr = array_obj->v;
         if (key.is_int()) {
@@ -2049,6 +3017,9 @@ void jit_new_instance(VM *vm, uint32_t class_name_idx, uint32_t argc) {
 
 // non-IC property helpers (used by non-JIT-compiled call sites and IC misses)
 void jit_get_property(VM *vm, uint32_t name_idx) {
+    if (NARI_UNLIKELY(vm->prop_static_ic.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     Value &slot = vm->peek(0);
     if (NARI_LIKELY(slot.is_object())) {
         slot = vm->jit_lookup_object_property(slot.get_obj_ptr(), static_cast<uint16_t>(name_idx));
@@ -2092,6 +3063,8 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
         vm->push(jit_runtime_call(vm, [&] { return vm->runtime->delegate_get(obj, Value::make_string(name)); }));
     } else if (obj.is_array() && name == "length") {
         vm->push(Value::make_int(static_cast<int64_t>(obj.get_array().size())));
+    } else if (obj.is_bytes() && name == "length") {
+        vm->push(Value::make_int(static_cast<int64_t>(obj.get_bytes().size())));
     } else if (obj.is_string() && name == "length") {
         vm->push(Value::make_int(static_cast<int64_t>(obj.get_string().size())));
     } else if (obj.is_handle()) {
@@ -2186,6 +3159,9 @@ void jit_get_property(VM *vm, uint32_t name_idx) {
 }
 
 void jit_set_property(VM *vm, uint32_t name_idx) {
+    if (NARI_UNLIKELY(vm->prop_static_ic.size() != vm->chunk->strings.size())) {
+        vm->ensure_string_ic_caches();
+    }
     Value val = vm->pop();
     Value obj = vm->pop();
 
@@ -2224,6 +3200,25 @@ void jit_set_property(VM *vm, uint32_t name_idx) {
         jit_runtime_call_void(vm, [&] { vm->runtime->delegate_set(obj, Value::make_string(name), val); });
     }
     vm->push(val);
+}
+
+void jit_add_op(VM *vm) {
+    jit_add(vm);
+}
+void jit_sub_op(VM *vm) {
+    jit_sub(vm);
+}
+void jit_mul_op(VM *vm) {
+    jit_mul(vm);
+}
+void jit_div_op(VM *vm) {
+    jit_div(vm);
+}
+void jit_mod_op(VM *vm) {
+    jit_mod(vm);
+}
+void jit_neg_op(VM *vm) {
+    jit_neg(vm);
 }
 
 } // extern "C"

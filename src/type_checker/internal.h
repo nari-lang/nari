@@ -209,8 +209,11 @@ class TypeCheckerImpl {
     void bind_generic_inference(std::unordered_map<std::string, TypeAnnotationPtr> &subs, const std::string &name, const TypeAnnotation *actual) const;
 
     bool unify_type_pattern(
-        const TypeAnnotation *pattern_raw, const TypeAnnotation *actual_raw, const std::vector<std::string> &gparams,
-        std::unordered_map<std::string, TypeAnnotationPtr> &subs, int depth = 0
+        const TypeAnnotation *pattern_raw,
+        const TypeAnnotation *actual_raw,
+        const std::vector<std::string> &gparams,
+        std::unordered_map<std::string, TypeAnnotationPtr> &subs,
+        int depth = 0
     ) const;
 
     FuncSig substitute_sig(const FuncSig &sig, const std::unordered_map<std::string, TypeAnnotationPtr> &subs) const;
@@ -278,7 +281,12 @@ class TypeCheckerImpl {
     void bind_pattern(const Pattern *pat);
 
     void check_call_args(
-        const std::string &callee_name, const FuncSig &sig, const std::vector<ExprPtr> &args, bool has_spread, const ASTNode *site, bool enforce_arity = true,
+        const std::string &callee_name,
+        const FuncSig &sig,
+        const std::vector<ExprPtr> &args,
+        bool has_spread,
+        const ASTNode *site,
+        bool enforce_arity = true,
         const std::vector<TypeAnnotationPtr> *pre_types = nullptr
     );
 };

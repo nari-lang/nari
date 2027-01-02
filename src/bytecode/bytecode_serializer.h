@@ -22,7 +22,8 @@ Header:
     magic:   4 bytes   "NARI"
     version: 2 bytes   u16 (currently 13)
     flags:   2 bytes   u16 (bit 0: class table present at end of file;
-                            bit 1: module-export LUT follows the header)
+                            bit 1: module-export LUT follows the header;
+                            bit 3: AOT trusted bundle, skip full verification)
 
 Module-export LUT (present when header flags bit 1 is set):
     namespace_global:     string (mangled "__module_namespace_N__" name)
@@ -68,7 +69,8 @@ Class table (present when header flags bit 0 is set):
         init function index, optional static-init function index
 */
 
-static constexpr uint8_t MAGIC[4] = { 'N', 'A', 'R', 'I' };
+static constexpr uint8_t MAGIC[4] = {'N', 'A', 'R', 'I'};
+static constexpr uint16_t FLAG_AOT_TRUSTED_BUNDLE = 8u;
 // v17: per-function trace names added.
 // v18: per-function enum identity + origin added to metadata.
 // v19: removed legacy transpiler metadata and opcodes.
@@ -76,8 +78,8 @@ static constexpr uint16_t FORMAT_VERSION = 19;
 
 class BytecodeSerializer {
   public:
-    // serialize a compiled Chunk to a byte buffer
-    static std::vector<uint8_t> serialize(const Chunk &chunk) {
+    // Serialize chunk bytes. `aot_bundle` marks trusted hybrid AOT chunks.
+    static std::vector<uint8_t> serialize(const Chunk &chunk, bool aot_bundle = false) {
         std::vector<uint8_t> buf;
 
         // header
@@ -87,6 +89,9 @@ class BytecodeSerializer {
         const bool has_exports = !chunk.module_exports.empty() && !chunk.module_namespace_global.empty();
         if (has_exports) {
             flags |= 2u;
+        }
+        if (aot_bundle) {
+            flags |= FLAG_AOT_TRUSTED_BUNDLE;
         }
         write_u16(buf, flags);
 
@@ -130,7 +135,6 @@ class BytecodeSerializer {
             write_u16(buf, func.capture_count);
             write_i8(buf, func.rest_param_index);
             write_u8(buf, func.is_lambda ? 1 : 0);
-
             // var_names
             write_varuint(buf, func.var_names.size());
             for (const auto &vn : func.var_names) {
@@ -238,7 +242,7 @@ class BytecodeSerializer {
             fprintf(stderr, "naric: invalid magic bytes (not a .naric file)\n");
             return nullptr;
         }
-        Decode d{ data, length, 4, true };
+        Decode d{data, length, 4, true};
 
         auto malformed = []() -> Chunk * {
             fprintf(stderr, "naric: malformed or truncated file\n");
@@ -260,7 +264,6 @@ class BytecodeSerializer {
         if (!d.ok) {
             return malformed();
         }
-
         chunk = std::make_unique<Chunk>();
 
         // sanity bound for container counts to prevent huge pre-allocation from a crafted file.
@@ -529,7 +532,7 @@ class BytecodeSerializer {
 
 #ifndef NARI_BYTECODE_ONLY
         // verify every opcode's operands reference valid constants, strings, locals, functions, and jump targets.
-        if (!BytecodeVerifier::verify(*chunk)) {
+        if (!(flags & FLAG_AOT_TRUSTED_BUNDLE) && !BytecodeVerifier::verify(*chunk)) {
             return nullptr;
         }
 #endif
@@ -545,7 +548,7 @@ class BytecodeSerializer {
         if (len < 8 || memcmp(data, MAGIC, 4) != 0) {
             return false;
         }
-        Decode d{ data, len, 4, true };
+        Decode d{data, len, 4, true};
         uint16_t version = d.u16();
         uint16_t flags = d.u16();
         if (!d.ok || version != FORMAT_VERSION) {

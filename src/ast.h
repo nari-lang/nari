@@ -454,8 +454,9 @@ struct BinaryExpr : Expr {
 struct CallExpr : Expr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
-    bool has_spread = false; // true if any arg is a SpreadExpr
-    bool optional = false;   // true for ?.()
+    std::vector<TypeAnnotationPtr> type_args; // optional explicit generic type arguments
+    bool has_spread = false;                  // true if any arg is a SpreadExpr
+    bool optional = false;                    // true for ?.()
     explicit CallExpr(ExprPtr c) : callee(std::move(c)) {
         kind = ExprKind::Call;
     }

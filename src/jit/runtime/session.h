@@ -2,6 +2,49 @@
 
 #ifndef DISABLE_JIT
 
+#ifdef NARI_AOT_NO_INTERPRETER
+#include "bytecode.h"
+#include <cstdint>
+#include <memory>
+
+namespace nari {
+namespace jit {
+
+class JitSession final {
+  public:
+    JitSession() = default;
+    ~JitSession() = default;
+
+    JitSession(const JitSession &) = delete;
+    JitSession &operator=(const JitSession &) = delete;
+
+    void bind_chunk(const bytecode::Chunk &) {
+    }
+    bool on_backedge(bytecode::VM &, size_t, size_t, bool) {
+        return false;
+    }
+    bool has_profitable_trace(uint32_t) const {
+        return false;
+    }
+    void (*method_entry(uint32_t) const)(bytecode::VM *) {
+        return nullptr;
+    }
+    bool method_compiled(uint32_t) const {
+        return false;
+    }
+    void (*compile_method(const bytecode::Chunk &, uint32_t, bytecode::VM * = nullptr, bool = false))(bytecode::VM *) {
+        return nullptr;
+    }
+};
+
+bool jit_available();
+std::unique_ptr<JitSession> create_session();
+
+} // namespace jit
+} // namespace nari
+
+#else // !NARI_AOT_NO_INTERPRETER
+
 #include "asmjit_jit.h"
 #include "trace_jit.h"
 #include <memory>
@@ -50,5 +93,7 @@ std::unique_ptr<JitSession> create_session();
 
 } // namespace jit
 } // namespace nari
+
+#endif // NARI_AOT_NO_INTERPRETER
 
 #endif // !DISABLE_JIT

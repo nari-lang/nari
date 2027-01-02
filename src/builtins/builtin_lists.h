@@ -347,29 +347,29 @@ struct NativeExport {
     bool is_constant;
 };
 
-#define NATIVE_FN_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method), false },
-#define NATIVE_CONST_ENTRY(bname, method) { bname, static_cast<uint16_t>(InternalBuiltin::method), true },
+#define NATIVE_FN_ENTRY(bname, method) {bname, static_cast<uint16_t>(InternalBuiltin::method), false},
+#define NATIVE_CONST_ENTRY(bname, method) {bname, static_cast<uint16_t>(InternalBuiltin::method), true},
 
 // Native exports per module origin. Empty = not native.
 inline const std::vector<NativeExport> &native_module_exports(nari::ModuleOrigin origin) {
     static const std::vector<NativeExport> empty;
     switch (origin) {
         case nari::ModuleOrigin::Fs: {
-            static const std::vector<NativeExport> table = { NATIVE_MODULE_FS_FUNCTIONS(NATIVE_FN_ENTRY) };
+            static const std::vector<NativeExport> table = {NATIVE_MODULE_FS_FUNCTIONS(NATIVE_FN_ENTRY)};
             return table;
         }
         case nari::ModuleOrigin::Platform: {
-            static const std::vector<NativeExport> table = { NATIVE_MODULE_PLATFORM_CONSTANTS(NATIVE_CONST_ENTRY) };
+            static const std::vector<NativeExport> table = {NATIVE_MODULE_PLATFORM_CONSTANTS(NATIVE_CONST_ENTRY)};
             return table;
         }
         case nari::ModuleOrigin::Process: {
-            static const std::vector<NativeExport> table = { NATIVE_MODULE_PROCESS_FUNCTIONS(NATIVE_FN_ENTRY)
-                                                                 NATIVE_MODULE_PROCESS_CONSTANTS(NATIVE_CONST_ENTRY) };
+            static const std::vector<NativeExport> table = {NATIVE_MODULE_PROCESS_FUNCTIONS(NATIVE_FN_ENTRY) NATIVE_MODULE_PROCESS_CONSTANTS(NATIVE_CONST_ENTRY)
+            };
             return table;
         }
 #ifndef DISABLE_FFI
         case nari::ModuleOrigin::Ffi: {
-            static const std::vector<NativeExport> table = { NATIVE_MODULE_FFI_FUNCTIONS(NATIVE_FN_ENTRY) };
+            static const std::vector<NativeExport> table = {NATIVE_MODULE_FFI_FUNCTIONS(NATIVE_FN_ENTRY)};
             return table;
         }
 #endif

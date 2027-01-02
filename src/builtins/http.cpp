@@ -81,7 +81,8 @@ Value ScriptRuntime::builtin_http_fetch(Value *argvals, size_t argc, const nari:
     http_op->headers = headers;
 
     return submit_async_result(
-        this, http_op,
+        this,
+        http_op,
         [](HttpOperation *op) {
             auto response = Value::make_object();
             ObjectObj *resp_oobj = response.get_obj_ptr();

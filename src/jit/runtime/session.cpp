@@ -1,6 +1,46 @@
 #ifndef DISABLE_JIT
 
 #include "runtime/session.h"
+#ifdef NARI_AOT_NO_INTERPRETER
+#include "bytecode_verify.h"
+
+extern "C" void nari_jit_initial_load_complete() {
+}
+
+namespace nari {
+namespace bytecode {
+
+bool gdb_nari_functions_enabled() {
+    return false;
+}
+
+void gdb_nari_note_function(VM &, uint32_t) {
+}
+
+bool BytecodeVerifier::verify(const Chunk &) {
+    return true;
+}
+
+} // namespace bytecode
+
+namespace jit {
+
+void perf_jitdump_close() {
+}
+
+bool jit_available() {
+    return false;
+}
+
+std::unique_ptr<JitSession> create_session() {
+    return nullptr;
+}
+
+} // namespace jit
+} // namespace nari
+
+#else // !NARI_AOT_NO_INTERPRETER
+
 #include "bytecode.h"
 #include "jit_tls.h"
 #include "stl_layout.h"
@@ -144,5 +184,7 @@ std::unique_ptr<JitSession> create_session() {
 
 } // namespace jit
 } // namespace nari
+
+#endif // NARI_AOT_NO_INTERPRETER
 
 #endif // !DISABLE_JIT

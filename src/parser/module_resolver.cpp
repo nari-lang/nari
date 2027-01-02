@@ -12,9 +12,9 @@
 
 #include <ctype.h>
 #include <map>
-#include <sstream>
 #include <stdlib.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Parser {
@@ -159,10 +159,11 @@ typedef std::map<std::string, std::string> StringMap;
 static StringMap parse_manifest_dependency_paths(const nari::fs::Path &manifest_path) {
     StringMap result;
     std::string content = read_text_file(manifest_path);
-    std::stringstream ss(content);
-    std::string line;
     std::string section;
-    while (std::getline(ss, line)) {
+    size_t line_pos = 0;
+    std::string_view line_view;
+    while (next_line(content, line_pos, line_view)) {
+        std::string line(line_view);
         std::string cleaned = trim_ascii(strip_toml_comment(line));
         if (cleaned.empty()) {
             continue;
@@ -203,10 +204,11 @@ static StringMap parse_manifest_dependency_paths(const nari::fs::Path &manifest_
 static StringMap parse_package_exports(const nari::fs::Path &manifest_path) {
     StringMap result;
     std::string content = read_text_file(manifest_path);
-    std::stringstream ss(content);
-    std::string line;
     std::string section;
-    while (std::getline(ss, line)) {
+    size_t line_pos = 0;
+    std::string_view line_view;
+    while (next_line(content, line_pos, line_view)) {
+        std::string line(line_view);
         std::string cleaned = trim_ascii(strip_toml_comment(line));
         if (cleaned.empty()) {
             continue;
@@ -266,10 +268,11 @@ struct LockfilePackage {
 static std::map<std::string, LockfilePackage> parse_lockfile_packages(const nari::fs::Path &lockfile_path) {
     std::map<std::string, LockfilePackage> result;
     std::string content = read_text_file(lockfile_path);
-    std::stringstream ss(content);
-    std::string line;
     std::string current_package;
-    while (std::getline(ss, line)) {
+    size_t line_pos = 0;
+    std::string_view line_view;
+    while (next_line(content, line_pos, line_view)) {
+        std::string line(line_view);
         std::string cleaned = trim_ascii(strip_toml_comment(line));
         if (cleaned.empty()) {
             continue;

@@ -1,6 +1,5 @@
 #include "common.h"
 #include "compat.h" // nari::compat::endian for the no-__BYTE_ORDER path (MSVC)
-#include <iostream>
 #ifndef _WIN32
 #include <unistd.h> // _exit
 #endif
@@ -132,11 +131,17 @@ Value ScriptRuntime::builtin_register_variant_methods(Value *argvals, size_t arg
         return runtime_fatal(err, call);
     }
     const std::string enum_name = argvals[0].get_string();
+#ifdef NARI_AOT_NO_INTERPRETER
+    if (enum_name == "Result" || enum_name == "Option" || enum_name == "Error") {
+        // Pure-native AOT seeds these methods at descriptor creation.
+        return Value::none();
+    }
+#endif
     const ObjectObj *table = argvals[1].get_obj_ptr();
     if (!table) {
         return runtime_fatal(err, call);
     }
-    std::vector<std::pair<std::string, Value>> methods;
+    NariVec<std::pair<std::string, Value>> methods;
     for (const auto &key : table->get_keys()) {
         if (const Value *v = table->get_field(key)) {
             methods.push_back({key, *v});
@@ -233,11 +238,20 @@ Value ScriptRuntime::builtin_process_argc(Value *, size_t, const nari::CallExpr 
 
 // TODO?: should we cache this? array building can be expensive.
 Value ScriptRuntime::builtin_process_argv(Value *, size_t, const nari::CallExpr *) {
+#ifdef NARI_AOT_NO_INTERPRETER
+    NariVec<Value> args;
+    for (int i = 0; i < this->process_argc; ++i) {
+        const char *arg = this->process_argv_raw ? this->process_argv_raw[i] : "";
+        args.push_back(Value::make_string(arg ? arg : ""));
+    }
+    return Value::make_array(args.data(), args.size());
+#else
     std::vector<Value> args;
     for (int i = 0; i < this->process_argc; ++i) {
         args.push_back(Value::make_string(this->process_argv[i]));
     }
     return Value::make_array(std::move(args));
+#endif
 }
 
 Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nari::CallExpr *) {
@@ -245,7 +259,7 @@ Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nar
     if (argc >= 1 && argvals[0].is_int()) {
         exit_code = static_cast<int>(argvals[0].get_int());
     }
-    // Stop native file work before flushing CRT streams. A pending writer may
+    // Stop native file work before flushing stdio buffers. A pending writer may
     // hold a stream lock, and _exit bypasses both destructors and atexit hooks.
     if (io_pool) {
         io_pool->shutdown();
@@ -256,8 +270,8 @@ Value ScriptRuntime::builtin_process_exit(Value *argvals, size_t argc, const nar
 #ifndef DISABLE_JIT
     nari::jit::perf_jitdump_close();
 #endif
-    std::cout.flush();
-    std::cerr.flush();
+    fflush(stdout);
+    fflush(stderr);
     fflush(nullptr);
     _exit(exit_code);
 }

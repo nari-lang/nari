@@ -109,17 +109,20 @@ void AsmJITMethodCompiler::reset_for_chunk(const nari::bytecode::Chunk &chunk) {
     this->global_const_types = ir::analyze_const_globals(chunk);
     this->global_const_ints = ir::analyze_const_int_globals(chunk, this->global_const_types);
 
-    // Cache the string-pool index of "push" and "length" once per chunk. Used
+    // Cache the string pool index of "push" and "length" once per chunk. Used
     // by analyze_int_array_slots() to whitelist `arr.push(<int>)` as a mutation
     // that keeps a slot int-array-pure, and `arr.length()` as a pure read that
     // does NOT escape the array (returns an int count, stores nothing).
     push_method_name_idx_ = UINT32_MAX;
     length_method_name_idx_ = UINT32_MAX;
+    char_code_at_method_name_idx_ = UINT32_MAX;
     for (uint32_t i = 0; i < chunk.strings.size(); i++) {
         if (chunk.strings[i] == "push") {
             push_method_name_idx_ = i;
         } else if (chunk.strings[i] == "length") {
             length_method_name_idx_ = i;
+        } else if (chunk.strings[i] == "char_code_at") {
+            char_code_at_method_name_idx_ = i;
         }
     }
 
@@ -187,7 +190,7 @@ AsmJITMethodCompiler::CompiledFunc AsmJITMethodCompiler::compile_chunk(const nar
     this->async_pending = false;
     auto fn = ir_compile(chunk, chunk_idx, nullptr, &spec_candidate);
     if (this->async_pending) {
-        // The worker publishes into compiled_fn_vec when it lands. 
+        // The worker publishes into compiled_fn_vec when it lands.
         // Recording this chunk as not_compilable would disable it permanently.
         return nullptr;
     }
@@ -217,16 +220,19 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
     ir::mark_bounded_counter_adds(irFuncs, this->global_const_ints, length_method_name_idx_);
 
     // resolve a Call site to a single pinned closure, or return {ok=false
-    std::vector<ir::Ty> slot_types; 
-    // MakeArray initializers and CallMethod push args are typed before analyze_int_array_slots() inspects
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, nullptr, spec);
+    std::vector<ir::Ty> slot_types;
+    // Initial inference without int-array info. This types MakeArray and push
+    // arguments before slot analysis.
+    ir::infer_types(irFuncs, slot_types, &this->global_const_types, nullptr, spec, nullptr, &this->global_const_ints);
     // identify slots that statically hold an int-only array.
     // Requires value types from the previous infer_types() to check that init values and push args are Int48.
     ir::IntArraySlots int_arr_slots = ir::int_array_candidates(irFuncs);
     ir::mark_fixed_array_bounded_reads(irFuncs, int_arr_slots, length_method_name_idx_);
-    ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_);
+    ir::IntArraySlots filled_array_slots = ir::mark_filled_array_bounded_reads(irFuncs, push_method_name_idx_, nullptr);
     ir::IntArraySlots readonly_int_arr_slots = ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
+    ir::infer_types(
+        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
+    );
     for (int it = 0; it < 8; it++) {
         ir::IntArraySlots next = ir::analyze_int_array_slots(irFuncs, push_method_name_idx_, length_method_name_idx_);
         ir::IntArraySlots next_ro = ir::analyze_array_of_int_arrays_and_length_loops(irFuncs, push_method_name_idx_, length_method_name_idx_);
@@ -235,11 +241,15 @@ AsmJITMethodCompiler::ir_compile(const nari::bytecode::Chunk &chunk, uint32_t ch
         }
         int_arr_slots = std::move(next);
         readonly_int_arr_slots = std::move(next_ro);
-        ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
+        ir::infer_types(
+            irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
+        );
     }
     ir::mark_bounded_binary_accumulators(irFuncs, filled_array_slots, push_method_name_idx_);
-    ir::infer_types(irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots);
-    ir::specialize_types(irFuncs);
+    ir::infer_types(
+        irFuncs, slot_types, &this->global_const_types, &int_arr_slots, spec, &readonly_int_arr_slots, &this->global_const_ints, length_method_name_idx_
+    );
+    ir::specialize_types(irFuncs, &this->global_const_ints);
     if (!ir::verify_checked_arithmetic(irFuncs)) {
         return nullptr;
     }
