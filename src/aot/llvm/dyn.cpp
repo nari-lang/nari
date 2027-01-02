@@ -2,6 +2,7 @@
 #include "aot/llvm/dyn.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -62,7 +63,10 @@ struct LlvmApi {
     LLVMBool (*TargetMachineEmitToFile)(LLVMTargetMachineRef, LLVMModuleRef, const char *, int, char **) = nullptr;
     LLVMPassBuilderOptionsRef (*CreatePassBuilderOptions)() = nullptr;
     void (*DisposePassBuilderOptions)(LLVMPassBuilderOptionsRef) = nullptr;
-    void (*SetLoopUnrolling)(LLVMPassBuilderOptionsRef, LLVMBool) = nullptr;
+    void (*SetLoopVectorization)(LLVMPassBuilderOptionsRef, LLVMBool) = nullptr;
+    void (*SetSLPVectorization)(LLVMPassBuilderOptionsRef, LLVMBool) = nullptr;
+    void (*SetLoopInterleaving)(LLVMPassBuilderOptionsRef, LLVMBool) = nullptr;
+    void (*ParseCommandLineOptions)(int, const char *const *, const char *) = nullptr;
     LLVMErrorRef (*RunPasses)(LLVMModuleRef, const char *, LLVMTargetMachineRef, LLVMPassBuilderOptionsRef) = nullptr;
     char *(*GetErrorMessage)(LLVMErrorRef) = nullptr;
     void (*DisposeErrorMessage)(char *) = nullptr;
@@ -118,6 +122,46 @@ bool resolve_symbol(void *handle, const char *name, Fn &out) {
     std::memcpy(&out, &sym, sizeof(out));
 #endif
     return true;
+}
+
+static int llvm_path_version(const std::string &path) {
+    std::string lower = path;
+    for (char &c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    int best = -1;
+    size_t pos = 0;
+    while ((pos = lower.find("llvm-", pos)) != std::string::npos) {
+        size_t digits = pos + 5;
+        int value = 0;
+        bool found = false;
+        while (digits < lower.size() && std::isdigit(static_cast<unsigned char>(lower[digits]))) {
+            value = value * 10 + (lower[digits] - '0');
+            digits++;
+            found = true;
+        }
+        if (found) {
+            best = std::max(best, value);
+        }
+        pos += 5;
+    }
+    const size_t slash = lower.find_last_of('/');
+    const std::string name = slash == std::string::npos ? lower : lower.substr(slash + 1);
+    const size_t so = name.find("llvm.so.");
+    if (so != std::string::npos) {
+        size_t digits = so + 8;
+        int value = 0;
+        bool found = false;
+        while (digits < name.size() && std::isdigit(static_cast<unsigned char>(name[digits]))) {
+            value = value * 10 + (name[digits] - '0');
+            digits++;
+            found = true;
+        }
+        if (found) {
+            best = std::max(best, value);
+        }
+    }
+    return best;
 }
 
 std::vector<std::string> library_candidates() {
@@ -195,6 +239,18 @@ std::vector<std::string> library_candidates() {
     if (!exe_dir.empty()) {
         add_glob(exe_dir + "libLLVM*.so*");
     }
+    std::vector<std::string> system_paths;
+    auto add_system_glob = [&](const std::string &pattern) {
+        glob_t g{};
+        if (::glob(pattern.c_str(), 0, nullptr, &g) == 0) {
+            for (size_t i = 0; i < g.gl_pathc; ++i) {
+                if (g.gl_pathv[i]) {
+                    system_paths.emplace_back(g.gl_pathv[i]);
+                }
+            }
+        }
+        ::globfree(&g);
+    };
     for (const char *pattern : {
              "/usr/lib/llvm-*/lib/libLLVM*.so*",
              "/usr/lib/*-linux-gnu/libLLVM*.so*",
@@ -203,8 +259,12 @@ std::vector<std::string> library_candidates() {
              "/lib/*-linux-gnu/libLLVM*.so*",
              "/usr/local/lib/libLLVM*.so*",
          }) {
-        add_glob(pattern);
+        add_system_glob(pattern);
     }
+    std::stable_sort(system_paths.begin(), system_paths.end(), [](const std::string &a, const std::string &b) {
+        return llvm_path_version(a) > llvm_path_version(b);
+    });
+    paths.insert(paths.end(), system_paths.begin(), system_paths.end());
 #endif
     paths.push_back("libLLVM.so");
     for (int version = 23; version >= 18; --version) {
@@ -294,7 +354,10 @@ bool load_backend_locked(std::string &error) {
               required(api.InitAsmPrinter, init_names.asm_printer);
     optional(api.GetDefaultTargetTriple, "LLVMGetDefaultTargetTriple");
     optional(api.GetHostCPUFeatures, "LLVMGetHostCPUFeatures");
-    optional(api.SetLoopUnrolling, "LLVMPassBuilderOptionsSetLoopUnrolling");
+    optional(api.SetLoopVectorization, "LLVMPassBuilderOptionsSetLoopVectorization");
+    optional(api.SetSLPVectorization, "LLVMPassBuilderOptionsSetSLPVectorization");
+    optional(api.SetLoopInterleaving, "LLVMPassBuilderOptionsSetLoopInterleaving");
+    optional(api.ParseCommandLineOptions, "LLVMParseCommandLineOptions");
     if (!ok) {
         return false;
     }
@@ -303,6 +366,10 @@ bool load_backend_locked(std::string &error) {
     api.InitTarget();
     api.InitTargetMC();
     api.InitAsmPrinter();
+    if (api.ParseCommandLineOptions) {
+        const char *cl_args[] = {"nari-aot", "-unroll-runtime=false"};
+        api.ParseCommandLineOptions(2, cl_args, nullptr);
+    }
 
     g_backend.handle = handle;
     g_backend.api = api;
@@ -459,9 +526,14 @@ bool llvm_dyn_compile_module(const std::string &ir_text, const std::string &obje
         const std::string pipeline = "default<O" + std::to_string(pipeline_level) + ">";
         for (int pass = 0; pass < pass_count; ++pass) {
             LLVMPassBuilderOptionsRef options = api.CreatePassBuilderOptions();
-            // The first pass disables runtime unrolling before later passes clean up inlined helpers.
-            if (pass == 0 && pass_count > 1 && api.SetLoopUnrolling) {
-                api.SetLoopUnrolling(options, 0);
+            if (api.SetLoopVectorization) {
+                api.SetLoopVectorization(options, 1);
+            }
+            if (api.SetSLPVectorization) {
+                api.SetSLPVectorization(options, 1);
+            }
+            if (api.SetLoopInterleaving) {
+                api.SetLoopInterleaving(options, 1);
             }
             LLVMErrorRef pass_error = api.RunPasses(module, pipeline.c_str(), target_machine, options);
             api.DisposePassBuilderOptions(options);
