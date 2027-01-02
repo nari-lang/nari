@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Nari is pre-1.0 (current language version `0.4.0`, stdlib `0.4.0`). Only the
+Nari is pre-1.0 (current language version `0.6.0`, stdlib `0.6.0`). Only the
 `main` branch and the most recent tagged release receive security fixes.
 
 | Version  | Supported  |

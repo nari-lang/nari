@@ -5,7 +5,7 @@ project(
     # The codebase is exception-free. Let Meson select the compiler-specific
     # flags, including /EHs-c- for MSVC and -fno-exceptions for GCC/Clang.
     default_options: ['cpp_std=c++17', 'c_std=c11', 'cpp_eh=none'],
-    version: '0.5.0',
+    version: '0.6.0',
 )
 
 is_linux = host_machine.system() == 'linux'

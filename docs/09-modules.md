@@ -210,7 +210,7 @@ standard library is imported explicitly:
 // - Ok, Err, Some, None
 
 print(Math.sqrt(16));        // 4
-print(stdlib_version);       // release version, e.g. "0.5.0"
+print(stdlib_version);       // release version, e.g. "0.6.0"
 
 // Standard modules use explicit imports:
 import { JSON } from "std/serialization";
