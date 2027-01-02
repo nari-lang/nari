@@ -54,8 +54,9 @@ naric script.nari -o script.naric
 nari script.naric
 ```
 
-On Linux (x86-64 and aarch64) and Windows (x86-64 and arm64), compile a
-script directly to a native executable with `naric --aot`:
+On Linux (x86-64 and aarch64), Windows (x86-64 and arm64), and macOS
+(x86-64 and arm64), compile a script directly to a native executable with
+`naric --aot`:
 
 ```bash
 naric --aot script.nari -o script
@@ -68,6 +69,10 @@ install or run `nariup install --with-llvm` to enable `naric --aot`.
 On Linux, `naric --aot` prefers `mold` when available, then falls back to
 `ld.lld` and GNU `ld`. Set `NARI_AOT_LINKER` to `mold`, `lld`, or `ld`
 (or a linker path) to force a specific linker.
+On macOS, `naric --aot` loads LLVM 18+ from `NARI_LLVM_DYLIB`, the install
+prefix, or Homebrew/MacPorts locations, and links directly with the macOS SDK
+linker. Xcode Command Line Tools are required. Set `NARI_AOT_SDKROOT` or
+`NARI_AOT_LINKER` to override the SDK or linker.
 Fully native programs that do not reference runtime `eval()` link the smaller
 interpreter-free runtime, while programs with interpreter fallbacks or `eval()`
 link the full runtime. Use `--strict-aot` to reject interpreter fallbacks and `--verbose` to list them.

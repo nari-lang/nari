@@ -727,7 +727,8 @@ endif
 aot_msvc_libs = is_windows and cc.get_argument_syntax() == 'msvc'
 # AOT runtime archives are linked directly by naric, not by Meson's LTCG
 # link step. Keeping MSVC /GL objects would make the shipped archives huge.
-aot_lto_override = aot_msvc_libs ? ['b_lto=false'] : []
+# macOS also disables LTO here so direct ld64 linking does not need libLTO.
+aot_lto_override = (aot_msvc_libs or is_darwin) ? ['b_lto=false'] : []
 
 nari_common = static_library(
     'nari_common',
@@ -739,7 +740,7 @@ nari_common = static_library(
     dependencies: all_deps,
     cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
     override_options: aot_lto_override,
-    install: is_linux,
+    install: is_linux or is_darwin,
 )
 
 nari_runtime = static_library(
@@ -753,14 +754,14 @@ nari_runtime = static_library(
     cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
     dependencies: all_deps,
     override_options: aot_lto_override,
-    install: is_linux,
+    install: is_linux or is_darwin,
 )
 
 aot_supported_arch = host_machine.cpu_family() == 'x86_64' or host_machine.cpu_family() == 'aarch64'
 # AOT runtime archives are linked directly by naric without sanitizer runtimes so i can't use asan
 aot_sanitized = get_option('b_sanitize') != 'none'
 aot_supported = (
-    is_linux or aot_msvc_libs
+    is_linux or is_darwin or aot_msvc_libs
 ) and aot_supported_arch and not disable_jit and not is_wasm and not aot_sanitized
 if aot_supported
     # self-contained static AOT runtime libraries
@@ -798,6 +799,7 @@ if aot_supported
         ] + aot_section_args
         nari_aot_opt_tiny_cpp_args = nari_aot_opt_cold_cpp_args
     else
+        aot_pic_args = is_darwin ? ['-fPIC'] : ['-fno-pic', '-fno-pie']
         nari_aot_min_cpp_args = [
             '-DNARI_AOT_NO_INTERPRETER',
             '-DDISABLE_HTTP',
@@ -806,9 +808,7 @@ if aot_supported
             '-fno-asynchronous-unwind-tables',
             '-fno-unwind-tables',
             '-Oz',
-            '-fno-pic',
-            '-fno-pie',
-        ] + aot_no_libcxx_args
+        ] + aot_pic_args + aot_no_libcxx_args
         nari_aot_min_cold_cpp_args = nari_aot_min_cpp_args + ['-Oz']
         nari_aot_opt_cpp_args = [
             '-DNARI_AOT_NO_INTERPRETER',
@@ -817,9 +817,7 @@ if aot_supported
             '-fno-asynchronous-unwind-tables',
             '-fno-unwind-tables',
             '-Os',
-            '-fno-pic',
-            '-fno-pie',
-        ] + aot_no_libcxx_args
+        ] + aot_pic_args + aot_no_libcxx_args
         nari_aot_opt_cold_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
         nari_aot_opt_tiny_cpp_args = nari_aot_opt_cpp_args + ['-Oz']
     endif
@@ -854,7 +852,7 @@ if aot_supported
         'src/jit/runtime/session.cpp',
         'src/jit/jit_tls.cpp',
     ]
-    if is_linux
+    if is_linux or is_darwin
         nari_runtime_min_tiny_sources += ['src/aot/aot_weak_stubs.cpp']
         if aot_uses_libcxx_shim
             nari_runtime_min_tiny_sources += ['src/aot/aot_cxx_shim.cpp']
@@ -890,7 +888,7 @@ if aot_supported
         cpp_pch: aot_msvc_libs ? [] : 'src/nari_common_pch.h',
         override_options: aot_lto_override,
         cpp_args: nari_aot_min_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_runtime_min_cold = static_library(
         'nari_runtime_min_cold',
@@ -944,7 +942,7 @@ if aot_supported
         cpp_pch: aot_msvc_libs ? [] : 'src/nari_pch.h',
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_aot_opt_regex = static_library(
         'nari_aot_opt_regex',
@@ -953,7 +951,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     aot_opt_http_args = nari_aot_opt_cold_cpp_args
     if is_windows
@@ -970,7 +968,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_opt_archive_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_aot_opt_ffi = static_library(
         'nari_aot_opt_ffi',
@@ -979,7 +977,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_aot_opt_hash = static_library(
         'nari_aot_opt_hash',
@@ -988,7 +986,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_aot_opt_http = static_library(
         'nari_aot_opt_http',
@@ -997,7 +995,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_opt_http_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     nari_aot_opt_io = static_library(
         'nari_aot_opt_io',
@@ -1006,7 +1004,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: nari_aot_opt_cold_cpp_args + ['-DDISABLE_HTTP'],
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
     aot_full_entry_cpp_args = aot_uses_msvc_flags ? ['/Gy', '/Gw'] : ['-ffunction-sections', '-fdata-sections']
     nari_aot_full_entry = static_library(
@@ -1016,7 +1014,7 @@ if aot_supported
         dependencies: all_deps,
         override_options: aot_lto_override,
         cpp_args: aot_full_entry_cpp_args,
-        install: is_linux,
+        install: is_linux or is_darwin,
     )
 endif
 

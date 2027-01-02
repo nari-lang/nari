@@ -40,6 +40,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #ifdef __linux__
 #include <glob.h>
 #endif
@@ -197,6 +200,14 @@ static std::string aot_executable_dir() {
     DWORD n = GetModuleFileNameA(nullptr, exe_path, sizeof(exe_path));
     if (n > 0 && n < sizeof(exe_path)) {
         return aot_path_dirname(std::string(exe_path, n));
+    }
+#elif defined(__APPLE__)
+    char raw_path[4096];
+    uint32_t size = sizeof(raw_path);
+    if (_NSGetExecutablePath(raw_path, &size) == 0) {
+        char resolved_path[4096];
+        const char *exe_path = ::realpath(raw_path, resolved_path) ? resolved_path : raw_path;
+        return aot_path_dirname(std::string(exe_path));
     }
 #else
     char exe_path[4096];
@@ -644,6 +655,179 @@ static bool resolve_linux_link_tools(const char *argv0, LinuxLinkTools &tools, s
     tools.kind = selected.kind;
     tools.linker_args = std::move(selected.extra_args);
     tools.lib_dirs = std::move(dirs);
+    return true;
+}
+#endif
+
+#if defined(__APPLE__)
+struct DarwinLinkTools {
+    std::string linker;
+    std::string sdk_root;
+    std::string sdk_version;
+    std::string min_version;
+    std::string arch;
+};
+
+static std::string darwin_find_on_path(const char *name) {
+    const char *env = std::getenv("PATH");
+    if (!env || !*env) {
+        return {};
+    }
+    const std::string value(env);
+    size_t start = 0;
+    while (start <= value.size()) {
+        const size_t end = value.find(':', start);
+        const std::string dir = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!dir.empty()) {
+            const std::string candidate = aot_path_join(dir, name);
+            if (aot_path_executable(candidate)) {
+                return candidate;
+            }
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
+static std::string darwin_capture_command(const char *command) {
+    FILE *pipe = ::popen(command, "r");
+    if (!pipe) {
+        return {};
+    }
+    std::string out;
+    char buffer[1024];
+    while (std::fgets(buffer, sizeof(buffer), pipe)) {
+        out += buffer;
+    }
+    const int rc = ::pclose(pipe);
+    if (rc != 0) {
+        return {};
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ' || out.back() == '\t')) {
+        out.pop_back();
+    }
+    return out;
+}
+
+static std::string darwin_sdk_version_from_root(const std::string &sdk_root) {
+    const size_t slash = sdk_root.find_last_of('/');
+    const std::string base = slash == std::string::npos ? sdk_root : sdk_root.substr(slash + 1);
+    const std::string prefix = "MacOSX";
+    if (base.rfind(prefix, 0) == 0) {
+        std::string version;
+        for (size_t i = prefix.size(); i < base.size(); ++i) {
+            const char c = base[i];
+            if ((c >= '0' && c <= '9') || c == '.') {
+                version.push_back(c);
+            } else {
+                break;
+            }
+        }
+        if (!version.empty()) {
+            return version;
+        }
+    }
+    return {};
+}
+
+static bool resolve_darwin_link_tools(DarwinLinkTools &tools, std::string &error) {
+#if defined(__aarch64__)
+    tools.arch = "arm64";
+#elif defined(__x86_64__)
+    tools.arch = "x86_64";
+#else
+    error = "macOS AOT is only supported on x86_64 and arm64";
+    return false;
+#endif
+    if (const char *env = std::getenv("NARI_AOT_LINKER")) {
+        if (*env) {
+            const std::string spec(env);
+            if (spec.find('/') != std::string::npos) {
+                if (aot_path_executable(spec)) {
+                    tools.linker = spec;
+                }
+            } else {
+                tools.linker = darwin_find_on_path(spec.c_str());
+            }
+            if (tools.linker.empty()) {
+                error = "requested AOT linker not found: " + spec;
+                return false;
+            }
+        }
+    }
+    if (tools.linker.empty() && aot_path_executable("/usr/bin/ld")) {
+        tools.linker = "/usr/bin/ld";
+    }
+    if (tools.linker.empty()) {
+        for (const char *name : {"ld", "ld64.lld"}) {
+            tools.linker = darwin_find_on_path(name);
+            if (!tools.linker.empty()) {
+                break;
+            }
+        }
+    }
+    if (tools.linker.empty()) {
+        const std::string dyn_lib = llvm_dyn_library_path();
+        if (!dyn_lib.empty()) {
+            const std::string dir = aot_path_dirname(dyn_lib);
+            for (const std::string &candidate : {
+                     aot_path_join(dir, "ld64.lld"),
+                     aot_path_join(aot_path_dirname(dir), "bin/ld64.lld"),
+                 }) {
+                if (aot_path_executable(candidate)) {
+                    tools.linker = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    if (tools.linker.empty()) {
+        error = "macOS AOT linker not found (need Xcode Command Line Tools /usr/bin/ld or ld64.lld, or set NARI_AOT_LINKER)";
+        return false;
+    }
+
+    if (const char *env = std::getenv("NARI_AOT_SDKROOT")) {
+        if (*env && aot_path_is_dir(env)) {
+            tools.sdk_root = env;
+        }
+    }
+    if (tools.sdk_root.empty()) {
+        tools.sdk_root = darwin_capture_command("/usr/bin/xcrun --sdk macosx --show-sdk-path 2>/dev/null");
+    }
+    if (tools.sdk_root.empty() || !aot_path_is_dir(tools.sdk_root)) {
+        for (const char *candidate : {
+                 "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+                 "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+             }) {
+            if (aot_path_is_dir(candidate)) {
+                tools.sdk_root = candidate;
+                break;
+            }
+        }
+    }
+    if (tools.sdk_root.empty()) {
+        error = "macOS SDK not found (install Xcode Command Line Tools or set NARI_AOT_SDKROOT)";
+        return false;
+    }
+
+    tools.sdk_version = darwin_capture_command("/usr/bin/xcrun --sdk macosx --show-sdk-version 2>/dev/null");
+    if (tools.sdk_version.empty()) {
+        tools.sdk_version = darwin_sdk_version_from_root(tools.sdk_root);
+    }
+    if (const char *env = std::getenv("MACOSX_DEPLOYMENT_TARGET")) {
+        if (*env) {
+            tools.min_version = env;
+        }
+    }
+    if (tools.min_version.empty()) {
+        tools.min_version = "11.0";
+    }
+    if (tools.sdk_version.empty()) {
+        tools.sdk_version = tools.min_version;
+    }
     return true;
 }
 #endif
@@ -1966,6 +2150,137 @@ static bool build_aot_link_command(
     cmd.push_back("-lgcc");
     cmd.push_back(linux_tools.crtend);
     cmd.push_back(linux_tools.crtn);
+    return true;
+#elif defined(__APPLE__)
+    DarwinLinkTools mac_tools;
+    if (!resolve_darwin_link_tools(mac_tools, error)) {
+        return false;
+    }
+    cmd.clear();
+    cmd.push_back(mac_tools.linker);
+    cmd.push_back("-arch");
+    cmd.push_back(mac_tools.arch);
+    cmd.push_back("-platform_version");
+    cmd.push_back("macos");
+    cmd.push_back(mac_tools.min_version);
+    cmd.push_back(mac_tools.sdk_version);
+    cmd.push_back("-syslibroot");
+    cmd.push_back(mac_tools.sdk_root);
+    cmd.push_back("-e");
+    cmd.push_back("_main");
+    cmd.push_back("-pie");
+    cmd.push_back("-dead_strip");
+    cmd.push_back("-o");
+    cmd.push_back(output_path);
+
+    auto add_conan_or_flag = [&](const char *conan_rel, const char *fallback) {
+        std::string p = find_conan_lib(conan_rel);
+        if (!p.empty()) {
+            cmd.push_back(p);
+        } else if (fallback && *fallback) {
+            cmd.push_back(fallback);
+        }
+    };
+    auto add_apple_http_system = [&]() {
+        cmd.push_back("-lresolv");
+        cmd.push_back("-framework");
+        cmd.push_back("CoreFoundation");
+        cmd.push_back("-framework");
+        cmd.push_back("SystemConfiguration");
+        cmd.push_back("-framework");
+        cmd.push_back("Security");
+    };
+
+    if (!needs_interpreter) {
+        std::string rt_min = find_runtime_library(argv0, "nari_runtime_min");
+        std::string cm_min = find_runtime_library(argv0, "nari_common_min");
+        if (rt_min.empty() || cm_min.empty()) {
+            error = "static AOT runtime archives (libnari_runtime_min.a / libnari_common_min.a) not found";
+            return false;
+        }
+        std::vector<std::string> opt_libs;
+        auto add_opt = [&](const char *lib_name) {
+            std::string p = find_runtime_library(argv0, lib_name);
+            if (!p.empty()) {
+                opt_libs.push_back(p);
+            }
+        };
+        if (usage.uses_regex) {
+            add_opt("nari_aot_opt_regex");
+        }
+        if (usage.uses_archive) {
+            add_opt("nari_aot_opt_archive");
+        }
+        if (usage.uses_ffi) {
+            add_opt("nari_aot_opt_ffi");
+        }
+        if (usage.uses_hash) {
+            add_opt("nari_aot_opt_hash");
+        }
+        if (usage.uses_http) {
+            add_opt("nari_aot_opt_http");
+        } else if (usage.uses_io) {
+            add_opt("nari_aot_opt_io");
+        }
+        for (const std::string &p : opt_libs) {
+            cmd.push_back("-force_load");
+            cmd.push_back(p);
+        }
+        cmd.push_back(rt_min);
+        cmd.push_back(cm_min);
+        if (usage.uses_http) {
+            add_conan_or_flag("libcurl/lib/libcurl.a", "-lcurl");
+            add_conan_or_flag("c-ares/lib/libcares.a", "-lcares");
+            add_conan_or_flag("mbedtls/lib/libmbedtls.a", "-lmbedtls");
+            add_conan_or_flag("mbedtls/lib/libmbedx509.a", "-lmbedx509");
+            add_conan_or_flag("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+            add_conan_or_flag("zlib/lib/libz.a", "-lz");
+            add_apple_http_system();
+        }
+        if (usage.uses_archive) {
+            add_conan_or_flag("libarchive/lib/libarchive.a", "-larchive");
+            add_conan_or_flag("zlib/lib/libz.a", "-lz");
+        }
+        if (usage.uses_hash && !usage.uses_http) {
+            add_conan_or_flag("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+        }
+        if (usage.uses_ffi) {
+            add_conan_or_flag("libffi/lib/libffi.a", "-lffi");
+        }
+    } else {
+        std::string full_entry = find_runtime_library(argv0, "nari_aot_full_entry");
+        std::string rt_full = find_runtime_library(argv0, "nari_runtime");
+        std::string cm_full = find_runtime_library(argv0, "nari_common");
+        if (full_entry.empty() || rt_full.empty() || cm_full.empty()) {
+            error = "full static AOT runtime archives not found";
+            return false;
+        }
+        cmd.push_back(full_entry);
+        cmd.push_back(rt_full);
+        cmd.push_back(cm_full);
+        std::string asmjit_lib = find_conan_lib("asmjit/lib/libasmjit.a");
+        if (asmjit_lib.empty()) {
+            asmjit_lib = find_runtime_library(argv0, "asmjit");
+        }
+        if (!asmjit_lib.empty()) {
+            cmd.push_back(asmjit_lib);
+        } else {
+            cmd.push_back("-lasmjit");
+        }
+        add_conan_or_flag("libcurl/lib/libcurl.a", "-lcurl");
+        add_conan_or_flag("c-ares/lib/libcares.a", "-lcares");
+        add_conan_or_flag("mbedtls/lib/libmbedtls.a", "-lmbedtls");
+        add_conan_or_flag("mbedtls/lib/libmbedx509.a", "-lmbedx509");
+        add_conan_or_flag("mbedtls/lib/libmbedcrypto.a", "-lmbedcrypto");
+        add_conan_or_flag("libffi/lib/libffi.a", "-lffi");
+        add_conan_or_flag("libarchive/lib/libarchive.a", "-larchive");
+        add_conan_or_flag("zlib/lib/libz.a", "-lz");
+        add_conan_or_flag("replxx/lib/libreplxx.a", nullptr);
+        add_apple_http_system();
+    }
+
+    cmd.push_back("-lSystem");
+    cmd.push_back("-lc++");
     return true;
 #elif defined(_WIN32)
     WindowsLinkTools win_tools;
@@ -3589,6 +3904,8 @@ bool compile_chunk_to_elf(const nari::bytecode::Chunk &orig_chunk, const AotComp
             static_cast<unsigned long long>(h2),
 #if defined(_WIN32)
             "_win"
+#elif defined(__APPLE__)
+            "_macho"
 #else
             "_elf"
 #endif

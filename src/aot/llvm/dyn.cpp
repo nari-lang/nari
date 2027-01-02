@@ -21,7 +21,10 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
-#ifdef __linux__
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#if defined(__linux__) || defined(__APPLE__)
 #include <glob.h>
 #endif
 #endif
@@ -133,35 +136,38 @@ static int llvm_path_version(const std::string &path) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     int best = -1;
-    size_t pos = 0;
-    while ((pos = lower.find("llvm-", pos)) != std::string::npos) {
-        size_t digits = pos + 5;
+    auto parse_at = [&](size_t pos, int &out) {
         int value = 0;
         bool found = false;
-        while (digits < lower.size() && std::isdigit(static_cast<unsigned char>(lower[digits]))) {
-            value = value * 10 + (lower[digits] - '0');
-            digits++;
+        while (pos < lower.size() && std::isdigit(static_cast<unsigned char>(lower[pos]))) {
+            value = value * 10 + (lower[pos] - '0');
+            pos++;
             found = true;
         }
+        out = found ? value : 0;
         if (found) {
             best = std::max(best, value);
         }
-        pos += 5;
-    }
+    };
+    auto scan_prefix = [&](const char *needle) {
+        size_t pos = 0;
+        const size_t len = std::strlen(needle);
+        while ((pos = lower.find(needle, pos)) != std::string::npos) {
+            int value = 0;
+            parse_at(pos + len, value);
+            pos += len;
+        }
+    };
+    scan_prefix("llvm-");
+    scan_prefix("llvm@");
+    scan_prefix("llvm/");
     const size_t slash = lower.find_last_of('/');
     const std::string name = slash == std::string::npos ? lower : lower.substr(slash + 1);
-    const size_t so = name.find("llvm.so.");
-    if (so != std::string::npos) {
-        size_t digits = so + 8;
-        int value = 0;
-        bool found = false;
-        while (digits < name.size() && std::isdigit(static_cast<unsigned char>(name[digits]))) {
-            value = value * 10 + (name[digits] - '0');
-            digits++;
-            found = true;
-        }
-        if (found) {
-            best = std::max(best, value);
+    for (const char *prefix : {"llvm.so.", "llvm.", "llvm-"}) {
+        const size_t pos = name.find(prefix);
+        if (pos != std::string::npos) {
+            int value = 0;
+            parse_at(pos + std::strlen(prefix), value);
         }
     }
     return best;
@@ -199,11 +205,29 @@ std::vector<std::string> library_candidates() {
     paths.push_back("LLVM-C.dll");
 #else
     char exe_path[4096];
+    bool have_exe = false;
+#ifdef __APPLE__
+    char raw_path[4096];
+    uint32_t exe_size = sizeof(raw_path);
+    if (_NSGetExecutablePath(raw_path, &exe_size) == 0) {
+        char resolved_path[4096];
+        if (::realpath(raw_path, resolved_path)) {
+            std::snprintf(exe_path, sizeof(exe_path), "%s", resolved_path);
+        } else {
+            std::snprintf(exe_path, sizeof(exe_path), "%s", raw_path);
+        }
+        have_exe = true;
+    }
+#else
     ssize_t n = ::readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
-    std::string exe_dir;
-    std::string prefix_dir;
     if (n > 0) {
         exe_path[n] = '\0';
+        have_exe = true;
+    }
+#endif
+    std::string exe_dir;
+    std::string prefix_dir;
+    if (have_exe) {
         std::string exe(exe_path);
         size_t slash = exe.find_last_of('/');
         if (slash != std::string::npos) {
@@ -213,47 +237,56 @@ std::vector<std::string> library_candidates() {
             if (parent_slash != std::string::npos) {
                 prefix_dir = root.substr(0, parent_slash + 1);
             }
+#ifdef __APPLE__
+            paths.push_back(exe_dir + "libLLVM.dylib");
+            paths.push_back(exe_dir + "libLLVM-C.dylib");
+#else
             paths.push_back(exe_dir + "libLLVM.so");
             paths.push_back(exe_dir + "libLLVM-C.so");
+#endif
         }
     }
     if (!prefix_dir.empty()) {
+#ifdef __APPLE__
+        paths.push_back(prefix_dir + "lib/llvm/libLLVM.dylib");
+        paths.push_back(prefix_dir + "lib/libLLVM.dylib");
+#else
         paths.push_back(prefix_dir + "lib/llvm/libLLVM.so");
         paths.push_back(prefix_dir + "lib/llvm/libLLVM.so.1");
         paths.push_back(prefix_dir + "lib/libLLVM.so");
         paths.push_back(prefix_dir + "lib/libLLVM.so.1");
+#endif
     }
-#ifdef __linux__
-    auto add_glob = [&](const std::string &pattern) {
+#if defined(__linux__) || defined(__APPLE__)
+    auto add_glob = [&](const std::string &pattern, std::vector<std::string> &out) {
         glob_t g{};
         if (::glob(pattern.c_str(), 0, nullptr, &g) == 0) {
             for (size_t i = 0; i < g.gl_pathc; ++i) {
                 if (g.gl_pathv[i]) {
-                    paths.emplace_back(g.gl_pathv[i]);
+                    out.emplace_back(g.gl_pathv[i]);
                 }
             }
         }
         ::globfree(&g);
     };
     if (!prefix_dir.empty()) {
-        add_glob(prefix_dir + "lib/llvm/libLLVM*.so*");
-        add_glob(prefix_dir + "lib/libLLVM*.so*");
+#ifdef __APPLE__
+        add_glob(prefix_dir + "lib/llvm/libLLVM*.dylib", paths);
+        add_glob(prefix_dir + "lib/libLLVM*.dylib", paths);
+#else
+        add_glob(prefix_dir + "lib/llvm/libLLVM*.so*", paths);
+        add_glob(prefix_dir + "lib/libLLVM*.so*", paths);
+#endif
     }
     if (!exe_dir.empty()) {
-        add_glob(exe_dir + "libLLVM*.so*");
+#ifdef __APPLE__
+        add_glob(exe_dir + "libLLVM*.dylib", paths);
+#else
+        add_glob(exe_dir + "libLLVM*.so*", paths);
+#endif
     }
     std::vector<std::string> system_paths;
-    auto add_system_glob = [&](const std::string &pattern) {
-        glob_t g{};
-        if (::glob(pattern.c_str(), 0, nullptr, &g) == 0) {
-            for (size_t i = 0; i < g.gl_pathc; ++i) {
-                if (g.gl_pathv[i]) {
-                    system_paths.emplace_back(g.gl_pathv[i]);
-                }
-            }
-        }
-        ::globfree(&g);
-    };
+#ifdef __linux__
     for (const char *pattern : {
              "/usr/lib/llvm-*/lib/libLLVM*.so*",
              "/usr/lib/*-linux-gnu/libLLVM*.so*",
@@ -262,13 +295,36 @@ std::vector<std::string> library_candidates() {
              "/lib/*-linux-gnu/libLLVM*.so*",
              "/usr/local/lib/libLLVM*.so*",
          }) {
-        add_system_glob(pattern);
+        add_glob(pattern, system_paths);
     }
+#elif defined(__APPLE__)
+    for (const char *pattern : {
+             "/opt/homebrew/opt/llvm/lib/libLLVM*.dylib",
+             "/opt/homebrew/opt/llvm@*/lib/libLLVM*.dylib",
+             "/opt/homebrew/Cellar/llvm/*/lib/libLLVM*.dylib",
+             "/opt/homebrew/Cellar/llvm@*/*/lib/libLLVM*.dylib",
+             "/opt/homebrew/lib/libLLVM*.dylib",
+             "/usr/local/opt/llvm/lib/libLLVM*.dylib",
+             "/usr/local/opt/llvm@*/lib/libLLVM*.dylib",
+             "/usr/local/Cellar/llvm/*/lib/libLLVM*.dylib",
+             "/usr/local/Cellar/llvm@*/*/lib/libLLVM*.dylib",
+             "/usr/local/lib/libLLVM*.dylib",
+             "/opt/local/libexec/llvm-*/lib/libLLVM*.dylib",
+             "/opt/local/lib/libLLVM*.dylib",
+             "/Library/Developer/CommandLineTools/usr/lib/libLLVM*.dylib",
+             "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libLLVM*.dylib",
+         }) {
+        add_glob(pattern, system_paths);
+    }
+#endif
     std::stable_sort(system_paths.begin(), system_paths.end(), [](const std::string &a, const std::string &b) {
         return llvm_path_version(a) > llvm_path_version(b);
     });
     paths.insert(paths.end(), system_paths.begin(), system_paths.end());
 #endif
+#ifdef __APPLE__
+    paths.push_back("libLLVM.dylib");
+#else
     paths.push_back("libLLVM.so");
     for (int version = 23; version >= 18; --version) {
         paths.push_back("libLLVM.so." + std::to_string(version));
@@ -276,8 +332,6 @@ std::vector<std::string> library_candidates() {
         paths.push_back("libLLVM-" + std::to_string(version) + ".so");
         paths.push_back("libLLVM-" + std::to_string(version) + ".so.1");
     }
-#ifdef __APPLE__
-    paths.push_back("libLLVM.dylib");
 #endif
 #endif
     return paths;
